@@ -117,6 +117,11 @@ class SynthWorkerTest(unittest.TestCase):
         self.assertEqual(lines[4], {"done": True})
         self.assertEqual(len(lines), 5)
 
+    def test_sentence_offsets_in_submitted_text(self):
+        _, lines = self.run_worker("  Раз.\n\nДва. Раз.")
+        spans = [(line["start"], line["end"]) for line in lines if "index" in line]
+        self.assertEqual(spans, [(2, 6), (8, 12), (13, 17)])
+
     def test_persona_from_config(self):
         self.run_worker("Раз. Два.")
         calls = self.log.read_text().splitlines()

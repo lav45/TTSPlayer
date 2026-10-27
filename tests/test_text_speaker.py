@@ -68,7 +68,9 @@ for step in PLAN:
             w.setsampwidth(2)
             w.setframerate(8000)
             w.writeframes(b"\\x00\\x00" * int(8000 * seconds))
-        emit({{"index": index, "path": str(path), "duration": seconds}})
+        start, end = step[3:5] if len(step) > 3 else (0, 0)
+        emit({{"index": index, "path": str(path), "duration": seconds,
+               "start": start, "end": end}})
     elif kind == "done":
         emit({{"done": True}})
     elif kind == "error":
@@ -234,13 +236,13 @@ class TextSpeakerPlayTest(TextSpeakerCase):
         self.assertEqual(["hold", "release", "hold", "release"], self.player.calls)
 
     def test_pause_during_synthesis_keeps_synthesizing(self) -> None:
-        speaker = self.make([["count", 1], ["sleep", 0.3], ["wav", 0, 0.2], ["done"]])
+        speaker = self.make([["count", 1], ["sleep", 0.3], ["wav", 0, 0.2, 0, 4], ["done"]])
         speaker.set_text("Раз.")
         speaker.toggle_play_pause()
         speaker.toggle_play_pause()
         self.assertEqual("paused", self.status())
         self.run_until(lambda: speaker._complete)
-        self.assertEqual(TextState("paused", 0.0, 0.2, ""), speaker.state())
+        self.assertEqual(TextState("paused", 0.0, 0.2, "", 0), speaker.state())
         self.assertEqual([], self.plays)
         speaker.toggle_play_pause()
         self.run_until(lambda: self.status() == "stopped")
@@ -505,8 +507,8 @@ class TextSpeakerDictationTest(TextSpeakerCase):
 
     def play_second_sentence(self) -> TextSpeaker:
         """Звучит второе предложение (начало — 0.3 с), уже не с его начала."""
-        speaker = self.make([["count", 2], ["wav", 0, 0.3], ["wav", 1, 1.0], ["done"]],
-                            dictation=self.gate)
+        speaker = self.make([["count", 2], ["wav", 0, 0.3, 0, 4], ["wav", 1, 1.0, 5, 9],
+                             ["done"]], dictation=self.gate)
         speaker.set_text("Раз. Два.")
         speaker.toggle_play_pause()
         self.run_until(lambda: speaker.state().position_s > 0.5)
@@ -535,13 +537,14 @@ class TextSpeakerDictationTest(TextSpeakerCase):
 
     def test_first_sentence_waits_for_gate(self) -> None:
         self.gate.set_dictating(True)
-        speaker = self.make([["count", 1], ["wav", 0, 0.2], ["done"]], dictation=self.gate)
+        speaker = self.make([["count", 1], ["wav", 0, 0.2, 0, 4], ["done"]],
+                            dictation=self.gate)
         speaker.set_text("Раз.")
         speaker.toggle_play_pause()
         self.assertEqual("synthesizing", self.status())
         self.run_until(lambda: speaker._complete)
         self.assertEqual([], self.plays)
-        self.assertEqual(TextState("playing", 0.0, 0.2, ""), speaker.state())
+        self.assertEqual(TextState("playing", 0.0, 0.2, "", 0), speaker.state())
         self.assertEqual(["hold"], self.player.calls)
         self.gate.set_dictating(False)
         self.assertEqual([("0.wav", 0.0)], [play[:2] for play in self.plays])
@@ -579,7 +582,7 @@ class TextSpeakerDictationTest(TextSpeakerCase):
         plays = len(self.plays)
         speaker.seek(0.1)
         self.assertEqual(plays, len(self.plays))
-        self.assertEqual(TextState("playing", 0.1, 1.3, ""), speaker.state())
+        self.assertEqual(TextState("playing", 0.1, 1.3, "", 0), speaker.state())
         self.gate.set_dictating(False)
         self.assertEqual(("0.wav", 0.1), self.plays[-1][:2])
 
@@ -675,3 +678,34 @@ class TextSpeakerSharedDictationTest(TextSpeakerCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TextSpeakerMarksTest(TextSpeakerCase):
+    """Курсор звучащего места: начало слова под позицией, примерно."""
+
+    def paused_at(self, position_s: float) -> TextState:
+        # «Раз два.» — 0.7 с: «Раз» (3 символа) — первые 0.3 с, «два.» (4) — остальные 0.4;
+        # «Три.» — 1.0 с
+        speaker = self.make([["count", 2], ["wav", 0, 0.7, 0, 8], ["wav", 1, 1.0, 9, 13],
+                             ["done"]])
+        speaker.set_text("Раз два. Три.")
+        speaker.toggle_play_pause()
+        self.run_until(lambda: speaker._complete)
+        speaker.toggle_play_pause()
+        speaker.seek(position_s)
+        return speaker.state()
+
+    def test_word_by_share_of_characters(self) -> None:
+        self.assertEqual(0, self.paused_at(0.2).cursor)
+        self.assertEqual(4, self.paused_at(0.4).cursor)
+
+    def test_second_sentence(self) -> None:
+        self.assertEqual(9, self.paused_at(1.0).cursor)
+
+    def test_no_cursor_when_stopped_or_empty(self) -> None:
+        speaker = self.make([["count", 1], ["wav", 0, 0.1, 0, 4], ["done"]])
+        self.assertIsNone(speaker.state().cursor)
+        speaker.set_text("Раз.")
+        speaker.toggle_play_pause()
+        self.run_until(lambda: self.status() == "stopped")
+        self.assertIsNone(speaker.state().cursor)

@@ -310,6 +310,7 @@ class PlayerWindow(Gtk.Window):
                                       left_margin=TEXT_PADDING, right_margin=TEXT_PADDING,
                                       top_margin=TEXT_PADDING, bottom_margin=TEXT_PADDING)
         self.text_view.get_buffer().connect("changed", self._on_text_changed)
+        self._shown_cursor: int | None = None  # TextState.cursor, уже поставленный в поле
         self.text_slider = SeekSlider(self._text_speaker.seek)
         self.text_scale = self.text_slider.scale
         self.text_error = self._status_label()
@@ -406,6 +407,20 @@ class PlayerWindow(Gtk.Window):
         # ошибка бывает и при playing/paused: готовое доигрывает после сбоя синтеза
         self.text_error.set_text(state.error)
         self.text_error.set_visible(bool(state.error))
+        self._show_cursor(state.cursor)
+
+    def _show_cursor(self, cursor: int | None) -> None:
+        """Курсор поля — на звучащем слове, поле прокручивается к нему. Ставится, только когда
+        слово сменилось: поставленный рукой курсор живёт до следующего слова. Курсор не меняет
+        текст: «changed» не приходит."""
+        if cursor == self._shown_cursor:
+            return
+        self._shown_cursor = cursor
+        if cursor is None:
+            return
+        buffer = self.text_view.get_buffer()
+        buffer.place_cursor(buffer.get_iter_at_offset(cursor))
+        self.text_view.scroll_mark_onscreen(buffer.get_insert())
 
     def _open_settings(self) -> None:
         """Каждый вход читает настройки заново: несохранённое с прошлого раза не остаётся.

@@ -1156,6 +1156,27 @@ class TextScreenTest(unittest.TestCase):
         w._refresh()
         self.assertEqual(3.0, w.text_scale.get_value())
 
+    def test_cursor_follows_speaking_word(self) -> None:
+        """Курсор поля встаёт на звучащее слово; поставленный рукой живёт до смены слова."""
+        w = self.window
+        buffer = w.text_view.get_buffer()
+        buffer.set_text("Раз два. Три.")
+        calls = len(self.text.calls)
+
+        def cursor() -> int:
+            return buffer.get_iter_at_mark(buffer.get_insert()).get_offset()
+
+        self.text.change(TextState("playing", 0.5, 2.0, "", 4))
+        self.assertEqual(4, cursor())
+        buffer.place_cursor(buffer.get_start_iter())
+        w._refresh()
+        self.assertEqual(0, cursor())
+        self.text.change(TextState("playing", 1.0, 2.0, "", 9))
+        self.assertEqual(9, cursor())
+        self.text.change(text_state("stopped"))
+        self.assertEqual(9, cursor())
+        self.assertEqual(calls, len(self.text.calls))  # курсор текст не меняет
+
 
 class TrayMenuTest(unittest.TestCase):
     def test_quit_item_calls_quit(self) -> None:

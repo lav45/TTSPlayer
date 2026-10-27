@@ -4,8 +4,9 @@
 скрипта не в sys.path). Процесс — лидер своей группы: плеер гасит группу целиком.
 Текст читается из stdin целиком, UTF-8. В stdout идут строки JSON в UTF-8 (каждая сразу
 сбрасывается):
-{"count": k}, затем {"index": i, "path": ..., "duration": ...} по порядку, затем
-{"done": true}; при сбое синтеза предложения — {"error": ...} и выход с кодом 1.
+{"count": k}, затем {"index": i, "path": ..., "duration": ..., "start": ..., "end": ...} по
+порядку (start/end — смещения предложения в символах присланного текста, для подсветки
+звучащего места), затем {"done": true}; при сбое синтеза предложения — {"error": ...} и выход с кодом 1.
 Выход 2 — не удалось импортировать claude_code_tts. Импортирует только stdlib и
 claude_code_tts: tts_player в окружении claude-tts недоступен.
 """
@@ -53,6 +54,21 @@ def synthesize(sentence: str, persona: str, path: Path, synthesize_speech) -> fl
     return duration
 
 
+def sentence_spans(text: str, sentences: list[str]) -> list[tuple[int, int]]:
+    """Смещения предложений в тексте: каждое ищется после конца предыдущего, как в
+    claude_code_tts.bridge.build_marks; не нашлось — пустой отрезок там, где кончилось прошлое."""
+    spans = []
+    search_from = 0
+    for sentence in sentences:
+        start = text.find(sentence, search_from)
+        if start < 0:
+            spans.append((search_from, search_from))
+            continue
+        search_from = start + len(sentence)
+        spans.append((start, search_from))
+    return spans
+
+
 def protect_protocol() -> None:
     """Протокол — в копию fd 1; сам fd 1 и sys.stdout — в stderr.
 
@@ -93,6 +109,7 @@ def main(argv: list[str]) -> int:
         if not isinstance(persona, str) or not persona:
             emit({"error": "голос не определён: active_persona пуст или не строка"})
             return EXIT_SYNTH_FAILED
+        spans = sentence_spans(text, sentences)
         for index, sentence in enumerate(sentences):
             path = out_dir / f"{index}.wav"
             try:
@@ -100,7 +117,9 @@ def main(argv: list[str]) -> int:
             except Exception as error:
                 emit({"error": f"предложение {index}: {error}"})
                 return EXIT_SYNTH_FAILED
-            emit({"index": index, "path": str(path), "duration": duration})
+            start, end = spans[index]
+            emit({"index": index, "path": str(path), "duration": duration,
+                  "start": start, "end": end})
     emit({"done": True})
     return EXIT_OK
 
