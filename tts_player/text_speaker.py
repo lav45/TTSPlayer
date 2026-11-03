@@ -3,7 +3,6 @@
 import json
 import logging
 import os
-import re
 import shutil
 import signal
 import threading
@@ -29,9 +28,8 @@ TextStatus = Literal["empty", "synthesizing", "playing", "paused", "stopped", "e
 # свой текст звучит или вот-вот зазвучит: в этих статусах главный плеер в удержании, а стрелка
 # назад и команда stop ставят текст на паузу
 SOUNDING_STATUSES: tuple[TextStatus, ...] = ("playing", "synthesizing")
-# курсор поля показывает звучащее место, пока текст звучит или стоит на паузе посреди
+# поле подсвечивает звучащее предложение, пока текст звучит или стоит на паузе посреди
 MARKED_STATUSES: tuple[TextStatus, ...] = ("playing", "paused")
-WORD = re.compile(r"\S+")
 
 Span = tuple[int, int]  # [начало, конец) в символах текста
 
@@ -40,13 +38,13 @@ Span = tuple[int, int]  # [начало, конец) в символах тек�
 class TextState:
     """Снимок для экрана «Свой текст». empty — текста нет; synthesizing — play нажат, первое
     предложение ещё не готово; error — синтез или воспроизведение не удались, текст в error.
-    cursor — начало звучащего слова в символах текста, примерно: время предложения под позицией
-    делится между его словами по числу символов; None — показывать нечего."""
+    sentence — предложение под позицией, [начало, конец) в символах текста; None — показывать
+    нечего."""
     status: TextStatus
     position_s: float
     length_s: float  # сумма duration пришедших предложений
     error: str
-    cursor: int | None = None
+    sentence: Span | None = None
 
 
 @dataclass(frozen=True)
@@ -206,7 +204,7 @@ class TextSpeaker:
 
     def state(self) -> TextState:
         now = self._now()
-        return TextState(self._status, now, self._length(), self._error, self._cursor(now))
+        return TextState(self._status, now, self._length(), self._error, self._sentence(now))
 
     def set_text(self, text: str) -> None:
         """Текст изменился: синтез отменён, звук стоп, каталог удалён; пустой — empty, иначе stopped."""
@@ -481,28 +479,16 @@ class TextSpeaker:
     def _length(self) -> float:
         return sum(s.duration for s in self._sentences)
 
-    def _cursor(self, now: float) -> int | None:
-        """Начало слова, которое звучит в момент now, примерно."""
+    def _sentence(self, now: float) -> Span | None:
+        """Место в тексте предложения, которое звучит в момент now."""
         if self._status not in MARKED_STATUSES:
             return None
         offset = 0.0
         for sentence in self._sentences:
             if now < offset + sentence.duration:
-                return self._word_start(sentence.span, (now - offset) / sentence.duration)
+                return sentence.span
             offset += sentence.duration
         return None
-
-    def _word_start(self, span: Span, share: float) -> int:
-        """Начало слова, на которое приходится доля share времени предложения: время делится
-        между словами по числу символов. Слов нет — начало предложения."""
-        start, end = span
-        words = [m.span() for m in WORD.finditer(self._text, start, end)]
-        passed = share * sum(b - a for a, b in words)
-        for a, b in words:
-            passed -= b - a
-            if passed < 0:
-                return a
-        return words[-1][0] if words else start
 
     def _now(self) -> float:
         if self._index is None:

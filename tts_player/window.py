@@ -41,6 +41,10 @@ STATUS_BAR = "bar"  # полоса во всю ширину окна у нижн
 SCREEN_MARGIN = 12
 TEXT_PADDING = 8  # текст в поле «Свой текст» не прижат к рамке
 # блок результата на экране настроек: провайдер ставится только на этот Label
+SPEAKING_TAG = "speaking"
+# доля высоты поля сверху и снизу, куда прокрутка не ставит начало звучащего предложения
+SPEAKING_MARGIN = 0.2
+SPEAKING_ALPHA = 0.3
 STATUS_CSS = b"""
 label.success, label.error { padding: 6px 8px; border-radius: 4px; }
 label.success { background-color: alpha(#2e7d32, 0.25); border: 1px solid alpha(#2e7d32, 0.4); }
@@ -309,8 +313,11 @@ class PlayerWindow(Gtk.Window):
         self.text_view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR,  # длинное слово — по буквам
                                       left_margin=TEXT_PADDING, right_margin=TEXT_PADDING,
                                       top_margin=TEXT_PADDING, bottom_margin=TEXT_PADDING)
-        self.text_view.get_buffer().connect("changed", self._on_text_changed)
-        self._shown_cursor: int | None = None  # TextState.cursor, уже поставленный в поле
+        buffer = self.text_view.get_buffer()
+        buffer.connect("changed", self._on_text_changed)
+        self._speaking_tag = buffer.create_tag(SPEAKING_TAG, background_rgba=self._speaking_color())
+        self._speaking_mark = buffer.create_mark(SPEAKING_TAG, buffer.get_start_iter(), True)
+        self._shown_sentence: tuple[int, int] | None = None  # TextState.sentence, уже в поле
         self.text_slider = SeekSlider(self._text_speaker.seek)
         self.text_scale = self.text_slider.scale
         self.text_error = self._status_label()
@@ -407,20 +414,33 @@ class PlayerWindow(Gtk.Window):
         # ошибка бывает и при playing/paused: готовое доигрывает после сбоя синтеза
         self.text_error.set_text(state.error)
         self.text_error.set_visible(bool(state.error))
-        self._show_cursor(state.cursor)
+        self._show_sentence(state.sentence)
 
-    def _show_cursor(self, cursor: int | None) -> None:
-        """Курсор поля — на звучащем слове, поле прокручивается к нему. Ставится, только когда
-        слово сменилось: поставленный рукой курсор живёт до следующего слова. Курсор не меняет
-        текст: «changed» не приходит."""
-        if cursor == self._shown_cursor:
+    def _show_sentence(self, sentence: tuple[int, int] | None) -> None:
+        """Звучащее предложение подсвечено фоном; поле прокручивается так, чтобы его начало было
+        не у края. Подсветка видна без фокуса, не трогает курсор и выделение и не меняет текст:
+        «changed» не приходит."""
+        if sentence == self._shown_sentence:
             return
-        self._shown_cursor = cursor
-        if cursor is None:
-            return
+        self._shown_sentence = sentence
         buffer = self.text_view.get_buffer()
-        buffer.place_cursor(buffer.get_iter_at_offset(cursor))
-        self.text_view.scroll_mark_onscreen(buffer.get_insert())
+        start, end = buffer.get_bounds()
+        buffer.remove_tag(self._speaking_tag, start, end)
+        if sentence is None:
+            return
+        start = buffer.get_iter_at_offset(sentence[0])
+        end = buffer.get_iter_at_offset(sentence[1])
+        buffer.apply_tag(self._speaking_tag, start, end)
+        buffer.move_mark(self._speaking_mark, start)
+        self.text_view.scroll_to_mark(self._speaking_mark, SPEAKING_MARGIN, False, 0.0, 0.0)
+
+    def _speaking_color(self) -> Gdk.RGBA:
+        """Цвет выделения темы, полупрозрачный: текст читается и в светлой, и в тёмной теме."""
+        found, color = self.text_view.get_style_context().lookup_color("theme_selected_bg_color")
+        if not found:
+            color = Gdk.RGBA(1.0, 0.8, 0.0, 1.0)
+        color.alpha = SPEAKING_ALPHA
+        return color
 
     def _open_settings(self) -> None:
         """Каждый вход читает настройки заново: несохранённое с прошлого раза не остаётся.
