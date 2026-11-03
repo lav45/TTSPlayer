@@ -32,6 +32,7 @@ from tts_player.daemon_settings import DaemonSettings  # noqa: E402
 from tts_player.dictation_gate import DictationGate  # noqa: E402
 from tts_player.dictation_watch import DictationWatch  # noqa: E402
 from tts_player.instance import Instance  # noqa: E402
+from tts_player.media_keys import MediaKeys  # noqa: E402
 from tts_player.mpris_pause import MprisPause  # noqa: E402
 from tts_player.output_idle import OutputIdle  # noqa: E402
 from tts_player.player import Player  # noqa: E402
@@ -173,13 +174,27 @@ def run_gui(player: Player, settings: DaemonSettings, prefs: PlayerSettings,
 
     from tts_player.window import PlayerWindow, TrayIcon
 
+    keys = media_keys()
     window = PlayerWindow(player, settings, prefs, text_speaker,
                           pause_others_available=pause_others_available,
-                          dictation_available=dictation_available())
+                          dictation_available=dictation_available(), media_keys=keys)
     tray = TrayIcon(window, Gtk.main_quit)  # noqa: F841 — значок живёт, пока жива ссылка
     if show:
         window.present()
-    run(player, Gtk.main, Gtk.main_quit, text_speaker)
+    try:
+        run(player, Gtk.main, Gtk.main_quit, text_speaker)
+    finally:
+        if keys is not None:
+            keys.stop()
+
+
+def media_keys() -> MediaKeys | None:
+    """Медиакнопки рабочего стола на сессионной шине; шины нет — без них."""
+    try:
+        connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    except GLib.Error:
+        return None
+    return MediaKeys(connection)
 
 
 def run(player: Player, main_loop: Callable[[], None], quit_loop: Callable[[], None],

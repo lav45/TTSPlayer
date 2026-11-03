@@ -17,11 +17,13 @@ except (ValueError, ImportError):
     XApp = None
 
 from tts_player.daemon_settings import DaemonSettings, Voice  # noqa: E402
+from tts_player.media_keys import MediaKeys  # noqa: E402
 from tts_player.model import Message  # noqa: E402
 from tts_player.player import PlayerState  # noqa: E402
 from tts_player.player_settings import PlayerSettings, Prefs  # noqa: E402
 from tts_player.settings_error import SettingsError  # noqa: E402
-from tts_player.text_speaker import SOUNDING_STATUSES, TextSpeaker, TextState  # noqa: E402
+from tts_player.text_speaker import (MARKED_STATUSES, SOUNDING_STATUSES,  # noqa: E402
+                                     TextSpeaker, TextState)
 from tts_player.view import (MessageRow, SessionRow, clear_enabled,  # noqa: E402
                              play_pause_enabled, play_pause_label, position_label,
                              stop_enabled, text_play_enabled,
@@ -41,6 +43,14 @@ STATUS_BAR = "bar"  # полоса во всю ширину окна у нижн
 SCREEN_MARGIN = 12
 TEXT_PADDING = 8  # текст в поле «Свой текст» не прижат к рамке
 # блок результата на экране настроек: провайдер ставится только на этот Label
+# медиакнопки захвачены, пока главный плеер в одном из этих статусов или свой текст — в
+# SOUNDING_STATUSES или MARKED_STATUSES
+MAIN_HOLD_STATUSES = ("playing", "paused")
+PLAY_KEY = "Play"
+PAUSE_KEY = "Pause"
+# пробел с этими модификаторами — не горячая клавиша
+SPACE_MODIFIERS = (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK
+                   | Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.SUPER_MASK)
 SPEAKING_TAG = "speaking"
 # доля высоты поля сверху и снизу, куда прокрутка не ставит начало звучащего предложения
 SPEAKING_MARGIN = 0.2
@@ -125,6 +135,11 @@ class PlayerWindow(Gtk.Window):
     не начинает, пока экран открыт; стрелка назад ставит звучащий свой текст на паузу и
     возвращает прежнюю активную сессию; мусорка «Очистить» стирает поле.
 
+    Пробел и медиакнопка Play (клавиатура, гарнитура) — play/pause видимого экрана: «text» —
+    свой текст, иначе главный плеер; Pause — только пауза. Пробел не перехватывается в поле
+    ввода и на экране настроек. Медиакнопки (MediaKeys) захвачены, пока озвучка звучит или
+    стоит на паузе; в остальное время они достаются другим плеерам.
+
     Один звук за раз: play/pause главного экрана при звучащем своём тексте сначала ставит его
     на паузу. Обновляется по on_change плеера и TextSpeaker и, пока окно видно, таймером
     REFRESH_MS — позиция играющего файла сама on_change не вызывает. Закрытие прячет окно в трей.
@@ -138,8 +153,12 @@ class PlayerWindow(Gtk.Window):
 
     def __init__(self, player, settings: DaemonSettings, prefs: PlayerSettings,
                  text_speaker: TextSpeaker, *, pause_others_available: bool = True,
-                 dictation_available: bool = True) -> None:
+                 dictation_available: bool = True,
+                 media_keys: MediaKeys | None = None) -> None:
         super().__init__(title="TTS Player")
+        self._media_keys = media_keys
+        self._main_status = "idle"
+        self._text_status = "empty"
         self._pause_others_available = pause_others_available
         self._dictation_available = dictation_available
         self._player = player
@@ -212,6 +231,9 @@ class PlayerWindow(Gtk.Window):
         self.connect("delete-event", self._on_delete)
         self.connect("show", self._on_show)
         self.connect("hide", self._on_hide)
+        self.connect("key-press-event", self._on_key_press)
+        if media_keys is not None:
+            media_keys.on_key = self._on_media_key
         player.on_change = self._show_state
         text_speaker.on_change = self._show_text
         self._show_state(player.state())
@@ -415,6 +437,8 @@ class PlayerWindow(Gtk.Window):
         self.text_error.set_text(state.error)
         self.text_error.set_visible(bool(state.error))
         self._show_sentence(state.sentence)
+        self._text_status = state.status
+        self._hold_media_keys()
 
     def _show_sentence(self, sentence: tuple[int, int] | None) -> None:
         """Звучащее предложение подсвечено фоном; поле прокручивается так, чтобы его начало было
@@ -534,7 +558,44 @@ class PlayerWindow(Gtk.Window):
     def _show_main(self) -> None:
         self.stack.set_visible_child_name("main")
 
+    def _hold_media_keys(self) -> None:
+        if self._media_keys is None:
+            return
+        text = self._text_status in SOUNDING_STATUSES + MARKED_STATUSES
+        self._media_keys.hold(text or self._main_status in MAIN_HOLD_STATUSES)
+
+    def _on_media_key(self, key: str) -> None:
+        if key == PLAY_KEY:
+            self._toggle_visible()
+        elif key == PAUSE_KEY:
+            self._pause_visible()
+
+    def _on_key_press(self, _window, event: Gdk.EventKey) -> bool:
+        """Пробел — play/pause видимого экрана; в поле ввода и на настройках — как обычно."""
+        if event.keyval != Gdk.KEY_space or event.state & SPACE_MODIFIERS:
+            return False
+        if self.stack.get_visible_child_name() == "settings":
+            return False
+        if isinstance(self.get_focus(), (Gtk.TextView, Gtk.Editable)):
+            return False
+        self._toggle_visible()
+        return True
+
+    def _toggle_visible(self) -> None:
+        if self.stack.get_visible_child_name() == "text":
+            self._text_speaker.toggle_play_pause()
+        else:
+            self._toggle_main()
+
+    def _pause_visible(self) -> None:
+        if self.stack.get_visible_child_name() == "text":
+            self._pause_text()
+        elif self._main_status == "playing":
+            self._toggle_main()
+
     def _show_state(self, state: PlayerState) -> None:
+        self._main_status = state.status
+        self._hold_media_keys()
         self.position_label_widget.set_text(position_label(state))
         self.play_pause_button.set_label(play_pause_label(state))
         self.play_pause_button.set_sensitive(play_pause_enabled(state))

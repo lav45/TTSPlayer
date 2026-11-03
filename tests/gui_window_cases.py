@@ -1181,6 +1181,89 @@ class TextScreenTest(unittest.TestCase):
         self.assertEqual(calls, len(self.text.calls))  # подсветка текст не меняет
 
 
+class FakeMediaKeys:
+    """Контракт MediaKeys для окна: hold() записывает, нужен ли захват; on_key ставит окно."""
+
+    def __init__(self) -> None:
+        self.held = False
+        self.on_key = lambda _key: None
+
+    def hold(self, wanted: bool) -> None:
+        self.held = wanted
+
+
+def space(state: Gdk.ModifierType = Gdk.ModifierType(0)) -> Gdk.EventKey:
+    event = Gdk.Event.new(Gdk.EventType.KEY_PRESS).key
+    event.keyval = Gdk.KEY_space
+    event.state = state
+    return event
+
+
+class HotkeysTest(unittest.TestCase):
+    """Пробел и медиакнопки — play/pause видимого экрана; захват кнопок — пока озвучка идёт."""
+
+    def setUp(self) -> None:
+        self.player = FakePlayer(state("idle", None, []))
+        self.text = FakeTextSpeaker()
+        self.keys = FakeMediaKeys()
+        self.window = PlayerWindow(self.player, FakeSettings(voice_settings()),
+                                   FakePrefs(Prefs(tail=7)), self.text, media_keys=self.keys)
+        self.addCleanup(self.window.destroy)
+
+    def press(self, event: Gdk.EventKey | None = None) -> bool:
+        return self.window._on_key_press(self.window, event or space())
+
+    def test_space_toggles_main(self) -> None:
+        self.window.play_pause_button.grab_focus()
+        self.assertTrue(self.press())
+        self.assertEqual([("toggle_play_pause",)], self.player.calls)
+
+    def test_space_with_modifier_or_on_settings_ignored(self) -> None:
+        self.assertFalse(self.press(space(Gdk.ModifierType.CONTROL_MASK)))
+        self.window.settings_button.clicked()
+        self.assertFalse(self.press())
+        self.assertEqual([], self.player.calls)
+
+    def test_space_in_text_field_types(self) -> None:
+        w = self.window
+        w.text_button.clicked()
+        self.assertFalse(self.press())  # фокус в поле: пробел печатается
+        self.text.change(text_state("stopped"))  # кнопка активна и берёт фокус
+        w.text_play_button.grab_focus()
+        self.assertTrue(self.press())
+        self.assertEqual([("toggle_play_pause",)], self.text.calls)
+
+    def test_play_key_toggles_pause_key_only_pauses(self) -> None:
+        self.keys.on_key("Play")
+        self.assertEqual([("toggle_play_pause",)], self.player.calls)
+        self.keys.on_key("Pause")  # idle: пауза ничего не делает
+        self.player.change(state("playing", None, []))
+        self.keys.on_key("Pause")
+        self.keys.on_key("Next")
+        self.assertEqual(2, len(self.player.calls))
+
+    def test_keys_on_text_screen_go_to_text(self) -> None:
+        self.window.text_button.clicked()
+        self.text.change(text_state("playing"))
+        self.keys.on_key("Pause")
+        self.keys.on_key("Pause")
+        self.assertEqual([("toggle_play_pause",)], self.text.calls)
+        self.assertEqual([], [c for c in self.player.calls if c[0] == "toggle_play_pause"])
+
+    def test_hold_while_sounding_or_paused(self) -> None:
+        self.assertFalse(self.keys.held)
+        self.player.change(state("playing", None, []))
+        self.assertTrue(self.keys.held)
+        self.player.change(state("paused", None, []))
+        self.assertTrue(self.keys.held)
+        self.player.change(state("stopped", None, []))
+        self.assertFalse(self.keys.held)
+        self.text.change(text_state("synthesizing"))
+        self.assertTrue(self.keys.held)
+        self.text.change(text_state("stopped"))
+        self.assertFalse(self.keys.held)
+
+
 class TrayMenuTest(unittest.TestCase):
     def test_quit_item_calls_quit(self) -> None:
         calls = []
