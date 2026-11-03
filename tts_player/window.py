@@ -1,7 +1,6 @@
 """Окно плеера и значок в трее. Что показывать — решает tts_player.view над player.state();
 команды уходят в Player только через его методы."""
 import logging
-from dataclasses import replace
 from typing import Callable
 
 import gi
@@ -125,7 +124,7 @@ class PlayerWindow(Gtk.Window):
     "main" сверху вниз: ряд служебных значков — слева «Настройки», «Очистить сообщения
     активной сессии» (активна, пока есть активная сессия), справа «Озвучить свой текст»; дерево сессий — папки (открыта одна или ни одной: открытая —
     активная), дорожки открытой — под её заголовком с отступом; ползунок позиции; ряд со
-    временем слева, play/pause и ⏩ автовоспроизведения справа (⏩ — крайняя справа).
+    временем слева, ⏹ и play/pause справа (play/pause — крайняя справа).
     "settings": хвост очереди (PlayerSettings), голос и скорость claude-tts
     (DaemonSettings); «Сохранить» пишет их и остаётся на экране, итог — в блоке внизу; стрелка
     назад возвращает без записи. Пауза других плееров и её тишина (pause_others_available) и
@@ -188,17 +187,9 @@ class PlayerWindow(Gtk.Window):
         self.text_button = self._icon_button("text-x-generic-symbolic", "Озвучить свой текст",
                                              self._open_text)
 
-        self.autoplay_button = Gtk.ToggleButton()
-        self.autoplay_button.set_image(
-            Gtk.Image.new_from_icon_name("media-seek-forward-symbolic", Gtk.IconSize.BUTTON))
-        self.autoplay_button.set_tooltip_text(
-            "Автовоспроизведение: следующая дорожка и новые ответы")
-        self._autoplay_handler = self.autoplay_button.connect("toggled", self._on_autoplay_toggled)
-
-        # время слева, справа play/pause и за ним ⏩ автовоспроизведения (крайняя справа)
+        # время слева, справа ⏹ и за ней play/pause (крайняя справа)
         buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         buttons.pack_start(self.position_label_widget, False, False, 0)
-        buttons.pack_end(self.autoplay_button, False, False, 0)
         buttons.pack_end(self.play_pause_button, False, False, 0)
         buttons.pack_end(self.stop_button, False, False, 0)
 
@@ -405,23 +396,6 @@ class PlayerWindow(Gtk.Window):
         трогают."""
         self._player.toggle_play_pause()
 
-    def _on_autoplay_toggled(self, button: Gtk.ToggleButton) -> None:
-        """Клик пользователя по ⏩: положение пишется в файл плеера и применяется к плееру.
-        Сбой записи — WARNING в лог, режим всё равно применяется: до перезапуска плеер ведёт
-        себя как показано на кнопке. PlayerSettings.load не бросает (на порче — умолчания)."""
-        prefs = replace(self._prefs.load(), autoplay=button.get_active())
-        try:
-            self._prefs.save(prefs)
-        except SettingsError as e:
-            log.warning("Автовоспроизведение не сохранено: %s", e)
-        self._player.apply_prefs(prefs)
-
-    def _show_autoplay(self, active: bool) -> None:
-        """Показ состояния плеера: свой обработчик заблокирован, это не клик пользователя."""
-        self.autoplay_button.handler_block(self._autoplay_handler)
-        self.autoplay_button.set_active(active)
-        self.autoplay_button.handler_unblock(self._autoplay_handler)
-
     def _on_text_changed(self, buffer: Gtk.TextBuffer) -> None:
         start, end = buffer.get_bounds()
         self._text_speaker.set_text(buffer.get_text(start, end, False))
@@ -509,7 +483,6 @@ class PlayerWindow(Gtk.Window):
             self.gap_spin.update()
             self.dictation_gap_spin.update()
             prefs = Prefs(tail=self.tail_spin.get_value_as_int(),
-                          autoplay=self.autoplay_button.get_active(),
                           pause_others=self.pause_others_check.get_active(),
                           gap_ms=self.gap_spin.get_value_as_int(),
                           dictation_gap_ms=self.dictation_gap_spin.get_value_as_int())
@@ -603,7 +576,6 @@ class PlayerWindow(Gtk.Window):
         self.scale.set_sensitive(state.current is not None)
         self.slider.show(state.position_s, state.length_s)
         self.clear_button.set_sensitive(clear_enabled(state))
-        self._show_autoplay(state.autoplay)
         self._shown_messages = state.messages
         self._show_rows(tree_rows(state))
 

@@ -420,26 +420,31 @@ class PlayerE2ETest(PlayerProcessCase):
         self.assertIn("графическ", result.stderr)
         self.assertFalse(self.inbox.exists())
 
-    def assert_autoplay_off(self) -> None:
-        """Кнопка автовоспроизведения отжата в файле: задача хука откладывается, а не уходит
-        в демон."""
-        hook_id = self.put_hook_task(self.session)
-        self.next_line(f"task {hook_id} {self.session} deferred")
+    def assert_tail_1(self) -> None:
+        """Хвост 1 из файла: у закрытой папки второй ответ вытесняет первый (по умолчанию
+        хвост 5 — оба остались бы)."""
+        first = self.put_hook_task(self.session)
+        self.next_line(f"task {first} {self.session} deferred")
+        second = self.put_hook_task(self.session)
+        self.next_line(f"task {second} {self.session} deferred")
+        self.next_line(f"сообщение {self.session}/")
 
     def test_settings_file_option_is_read(self) -> None:
         settings = self.tmp / "prefs" / "settings.json"
         settings.parent.mkdir()
-        settings.write_text(json.dumps({"tail": 5, "autoplay": False}))
+        settings.write_text(json.dumps({"tail": 1}))
+        self.write_sessions(None, [self.session])
         self.start_player("fakesink", "--settings-file", str(settings))
-        self.assert_autoplay_off()
+        self.assert_tail_1()
 
     def test_settings_default_to_xdg_config_home(self) -> None:
         """Без --settings-file файл берётся из XDG_CONFIG_HOME подпроцесса."""
         settings = self.config / "tts-player" / "settings.json"
         settings.parent.mkdir(parents=True)
-        settings.write_text(json.dumps({"tail": 5, "autoplay": False}))
+        settings.write_text(json.dumps({"tail": 1}))
+        self.write_sessions(None, [self.session])
         self.start_player()
-        self.assert_autoplay_off()
+        self.assert_tail_1()
 
     def counted(self) -> tuple[str, str]:
         """Счётчик предложений в окружении «claude-tts»: поддельный claude_code_tts под текущим

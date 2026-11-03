@@ -1,10 +1,10 @@
 """Собственные настройки плеера: сколько последних реплик озвучивать (tail),
-автовоспроизведение (autoplay), пауза других проигрывателей на время речи (pause_others) и
+пауза других проигрывателей на время речи (pause_others) и
 тишина до и после речи, пока они стоят (gap_ms), и через сколько после диктовки в Claude Code
 звук продолжается (dictation_gap_ms).
 
 Файл $XDG_CONFIG_HOME/tts-player/settings.json (иначе ~/.config/tts-player/settings.json):
-{"tail": <целое 1-20>, "autoplay": <true|false>, "pause_others": <true|false>,
+{"tail": <целое 1-20>, "pause_others": <true|false>,
  "gap_ms": <целое 0-10000>, "dictation_gap_ms": <целое 0-10000>}.
 Лишние ключи игнорируются. Чтение не бросает:
 на любой порче возвращаются значения по умолчанию и пишется предупреждение в лог (stderr).
@@ -27,7 +27,6 @@ FILE_NAME = "settings.json"
 @dataclass(frozen=True)
 class Prefs:
     tail: int = 5
-    autoplay: bool = True
     pause_others: bool = True
     gap_ms: int = 3000
     dictation_gap_ms: int = 3000
@@ -64,13 +63,8 @@ class PlayerSettings:
             log.warning("%s: tail %r вне %d-%d или не целое, взято %d",
                         self._path, tail, self.TAIL_MIN, self.TAIL_MAX, defaults.tail)
             tail = defaults.tail
-        autoplay = data.get("autoplay", defaults.autoplay)
-        if not isinstance(autoplay, bool):  # 0/1 — тоже не bool
-            log.warning("%s: autoplay %r не true/false, взято %s",
-                        self._path, autoplay, str(defaults.autoplay).lower())
-            autoplay = defaults.autoplay
         pause_others = data.get("pause_others", defaults.pause_others)
-        if not isinstance(pause_others, bool):
+        if not isinstance(pause_others, bool):  # 0/1 — тоже не bool
             log.warning("%s: pause_others %r не true/false, взято %s",
                         self._path, pause_others, str(defaults.pause_others).lower())
             pause_others = defaults.pause_others
@@ -85,7 +79,7 @@ class PlayerSettings:
                         self._path, dictation_gap_ms, self.DICTATION_GAP_MIN_MS,
                         self.DICTATION_GAP_MAX_MS, defaults.dictation_gap_ms)
             dictation_gap_ms = defaults.dictation_gap_ms
-        return Prefs(tail=tail, autoplay=autoplay, pause_others=pause_others, gap_ms=gap_ms,
+        return Prefs(tail=tail, pause_others=pause_others, gap_ms=gap_ms,
                      dictation_gap_ms=dictation_gap_ms)
 
     def save(self, prefs: Prefs) -> None:
@@ -102,8 +96,7 @@ class PlayerSettings:
                 f"dictation_gap_ms {prefs.dictation_gap_ms!r} вне диапазона "
                 f"{self.DICTATION_GAP_MIN_MS}-{self.DICTATION_GAP_MAX_MS}"
             )
-        data = {"tail": prefs.tail, "autoplay": prefs.autoplay,
-                "pause_others": prefs.pause_others, "gap_ms": prefs.gap_ms,
+        data = {"tail": prefs.tail, "pause_others": prefs.pause_others, "gap_ms": prefs.gap_ms,
                 "dictation_gap_ms": prefs.dictation_gap_ms}
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)

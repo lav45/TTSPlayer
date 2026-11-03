@@ -1037,7 +1037,7 @@ class PlayerPrefsTest(PlayerCase):
         self.assertEqual((B0, 0.0), self.playback.starts[-1])
 
     def test_manual_end_of_last_message_clears_current(self) -> None:
-        """Без автовоспроизведения доиграно последнее — тоже как ⏹: текущего нет, idle."""
+        """Плеер сам не начинает, доиграно последнее — тоже как ⏹: текущего нет, idle."""
         self.manual()
         self.start_with(A0, A1)
         self.player.toggle_play_pause()
@@ -1050,7 +1050,7 @@ class PlayerPrefsTest(PlayerCase):
         self.assertEqual([A0, A1], self.playback.played)
 
     def end_last_manually(self) -> None:
-        """Без автовоспроизведения доиграно последнее сообщение aa: текущего нет, idle."""
+        """Плеер сам не начинает, доиграно последнее сообщение aa: текущего нет, idle."""
         self.manual()
         self.start_with(A0, A1)
         self.player.toggle_play_pause()
@@ -1119,7 +1119,7 @@ class PlayerPrefsTest(PlayerCase):
         self.assertEqual((A0, 0.0), self.playback.starts[-1])
 
     def stop_on_bb_manually(self, tail: int = 5) -> None:
-        """Без автовоспроизведения доиграно aa: текущее — bb, не начатое (stopped на 0)."""
+        """Плеер сам не начинает, доиграно aa: текущее — bb, не начатое (stopped на 0)."""
         self.manual()
         self.start_with(A0, B0, C0)
         self.play_first(tail)
@@ -1177,6 +1177,13 @@ class PlayerPrefsTest(PlayerCase):
         self.player.toggle_play_pause()
         self.assertEqual(("playing", "cc"), (self.state().status, self.task()))
         self.assertEqual([(C0, 0.0)], self.playback.starts)
+
+    def test_paused_new_answer_waits(self) -> None:
+        self.start_with(A0)
+        self.player.toggle_play_pause()
+        self.arrive(B0)
+        self.assertEqual(("paused", "aa"), (self.state().status, self.task()))
+        self.assertEqual(1, len(self.playback.starts))
 
     def test_on_change_after_play_pause(self) -> None:
         self.start_with(A0, B0)
@@ -2017,156 +2024,8 @@ class PlayerDictationTest(PlayerCase):
                                              len(self.playback.starts)))
 
 
-class PlayerAutoplayTest(PlayerCase):
-    """Кнопка автовоспроизведения (контракт (6), Prefs.autoplay): отжата — конец дорожки
-    stopped, задача хука отложена, история копится, пока папка открыта; нажатие и отжатие звук
-    не трогают."""
-
-    def autoplay(self, on: bool, tail: int = 5) -> None:
-        self.player.apply_prefs(Prefs(tail=tail, autoplay=on))
-
-    def test_state_autoplay_is_on_by_default_and_follows_apply_prefs(self) -> None:
-        self.assertTrue(self.state().autoplay)
-        self.autoplay(False)
-        self.assertFalse(self.state().autoplay)
-        self.assertFalse(self.states[-1].autoplay)
-        self.autoplay(True)
-        self.assertTrue(self.state().autoplay)
-
-    def test_off_end_of_track_stops_on_following_at_start(self) -> None:
-        self.start_with(A0, B0)
-        self.autoplay(False)
-        self.end_by_count()
-        self.finish()
-        state = self.state()
-        self.assertEqual(("stopped", "bb", 0.0), (state.status, self.task(), state.position_s))
-        self.assertEqual([A0], self.playback.played)
-        self.assertIsNone(self.playback.playing)
-
-    def test_unpressing_while_playing_keeps_sound(self) -> None:
-        self.start_with(A0, B0)
-        stops = self.playback.stops
-        self.autoplay(False)
-        self.assertEqual(("playing", "aa"), (self.state().status, self.task()))
-        self.assertEqual((self.path(A0), stops), (self.playback.playing, self.playback.stops))
-
-    def test_off_hook_task_of_active_session_is_deferred(self) -> None:
-        self.player.start()
-        self.autoplay(False)
-        with self.assertLogs("tts_player.player", "INFO") as logs:
-            self.announce("aa")
-        self.assertEqual([], self.daemon.puts)
-        [message] = self.state().messages
-        self.assertTrue(message.deferred)
-        self.assertIn("task hook-aa S deferred", [r.getMessage() for r in logs.records])
-
-    def hook_tasks(self, *hook_ids: str) -> None:
-        for hook_id in hook_ids:
-            self.player._on_hook_task(HookTask(hook_id, 1.0, "S", "proj", f"text {hook_id}",
-                                               "p", 1.0, {"id": hook_id}))
-
-    def test_off_keeps_paused_queue_beyond_tail(self) -> None:
-        self.start_with(A0, B0, C0)
-        self.player.toggle_play_pause()
-        self.autoplay(False, tail=1)
-        state = self.state()
-        self.assertEqual(["aa", "bb", "cc"], [self.task_of(m) for m in state.messages])
-        self.assertEqual(("paused", "aa"), (state.status, self.task()))
-
-    def test_off_deferred_answers_accumulate_beyond_tail(self) -> None:
-        self.start_with(A0)
-        self.player.toggle_play_pause()
-        self.autoplay(False, tail=2)
-        self.hook_tasks("h1", "h2", "h3")
-        state = self.state()
-        self.assertEqual(["text aa", "text h1", "text h2", "text h3"],
-                         [m.text for m in state.messages])
-        self.assertEqual(("paused", "aa"), (state.status, self.task()))
-
-    def test_off_end_of_last_track_and_stop_keep_queue(self) -> None:
-        """Отжата: ни конец последней дорожки, ни ⏹ историю не режут — копится, пока открыта."""
-        self.start_with(A0, B0, C0)
-        self.autoplay(False, tail=2)
-        self.play_at(2)
-        self.end_by_count("cc")
-        self.finish()
-        self.player.stop()
-        self.hook_tasks("h1")
-        state = self.state()
-        self.assertEqual(("idle", None), (state.status, state.current))
-        self.assertEqual(["text aa", "text bb", "text cc", "text h1"],
-                         [m.text for m in state.messages])
-
-    def test_off_closing_folder_trims_to_tail(self) -> None:
-        self.start_with(A0)
-        self.player.toggle_play_pause()
-        self.autoplay(False, tail=2)
-        self.hook_tasks("h1", "h2", "h3")
-        self.player.close_session()
-        self.assertEqual(["text h2", "text h3"],
-                         [m.text for m in self.player._queues["S"].messages])
-
-    def test_pressing_while_waiting_without_current_trims_to_tail(self) -> None:
-        """Нажатие ⏩ в ожидании без текущего — правило нажатой кнопки: фокуса нет, обрезка."""
-        self.player.start()
-        self.autoplay(False, tail=2)
-        self.hook_tasks("h1", "h2", "h3")
-        self.assertEqual(3, len(self.state().messages))
-        self.autoplay(True, tail=2)
-        self.assertEqual(["text h2", "text h3"], [m.text for m in self.state().messages])
-
-    def test_off_sentence_of_sent_answer_in_idle_does_not_start(self) -> None:
-        self.player.start()
-        self.announce("aa")
-        self.autoplay(False)
-        self.arrive(A0)
-        self.assertEqual("idle", self.state().status)
-        self.assertEqual([], self.playback.starts)
-
-    def test_pressing_in_idle_starts_nothing(self) -> None:
-        self.player.start()
-        self.announce("aa")
-        self.autoplay(False)
-        self.arrive(A0)
-        self.announce("bb")
-        self.autoplay(True)
-        state = self.state()
-        self.assertEqual("idle", state.status)
-        self.assertEqual([], self.playback.starts)
-        self.assertEqual([False, True], [m.deferred for m in state.messages])
-
-    def test_answer_sent_before_release_starts_by_itself_when_pressed_again(self) -> None:
-        self.player.start()
-        self.announce("aa")
-        self.autoplay(False)
-        self.arrive(A0)
-        self.assertEqual("idle", self.state().status)
-        self.assertEqual([], self.playback.starts)
-        self.autoplay(True)
-        self.assertEqual([], self.playback.starts)
-        self.arrive(A1)
-        self.assertEqual(("playing", "aa"), (self.state().status, self.task()))
-        self.assertEqual([A0], [name for name, _ in self.playback.starts])
-
-    def test_pressing_in_stopped_starts_nothing(self) -> None:
-        self.start_with(A0, B0)
-        self.autoplay(False)
-        self.end_by_count()
-        self.finish()
-        self.autoplay(True)
-        self.assertEqual(("stopped", "bb"), (self.state().status, self.task()))
-        self.assertEqual([A0], [name for name, _ in self.playback.starts])
-
-    def test_on_and_paused_new_answer_waits(self) -> None:
-        self.start_with(A0)
-        self.player.toggle_play_pause()
-        self.arrive(B0)
-        self.assertEqual(("paused", "aa"), (self.state().status, self.task()))
-        self.assertEqual(1, len(self.playback.starts))
-
-
 class PlayerStopTest(PlayerCase):
-    """Кнопка ⏹ (Player.stop): звук стоп, текущего нет, idle; при нажатой ⏩ сам играет ответ
+    """Кнопка ⏹ (Player.stop): звук стоп, текущего нет, idle; сам играет ответ
     новее остановленного, а остановленный — нет, пока не начата дорожка."""
     B1 = "1000000000000000006_bb_tts_queue_S_bb_s1.wav"
 
@@ -2201,17 +2060,6 @@ class PlayerStopTest(PlayerCase):
         self.player.stop()
         self.arrive(B0)
         self.assertEqual(("playing", "bb"), (self.state().status, self.task()))
-
-    def test_after_stop_with_autoplay_off_new_answer_is_deferred(self) -> None:
-        self.start_with(A0)
-        self.player.apply_prefs(Prefs(autoplay=False))
-        self.player.stop()
-        self.player._on_hook_task(HookTask("h1", 1.0, "S", "proj", "text h1", "p", 1.0,
-                                           {"id": "h1"}))
-        state = self.state()
-        self.assertEqual(("idle", None), (state.status, state.current))
-        self.assertTrue(state.messages[-1].deferred)
-        self.assertEqual(1, len(self.daemon.puts))
 
     def test_stopped_growing_message_does_not_restart_on_its_next_sentence(self) -> None:
         self.start_with(A0)
@@ -2508,7 +2356,7 @@ class PlayerRevoiceTest(PlayerCase):
         self.assertEqual(self.revoice_fields("q", 1.0), self.daemon.puts[-1])
         self.assertEqual("playing", self.state().status)
 
-    def test_autoplay_transition_revoices_stale_next(self) -> None:
+    def test_auto_transition_revoices_stale_next(self) -> None:
         self.start_with(A0, B0)
         self.finish()
         self.finish()
@@ -2523,7 +2371,7 @@ class PlayerRevoiceTest(PlayerCase):
         self.assertEqual(self.revoice_fields("q", 1.0, "bb"), self.daemon.puts[-1])
         self.assertEqual(("playing", "ff"), (self.state().status, self.task()))
 
-    def test_silent_message_is_skipped_by_autoplay_and_voiced_on_user_play(self) -> None:
+    def test_silent_message_is_skipped_by_auto_transition_and_voiced_on_user_play(self) -> None:
         """Задача A не дала звука, первое предложение B пришло в idle: играет само B, автозапуск
         через A не идёт и в демон её заново не ставит (A не прослушано); play пользователя на A
         переозвучивает."""
@@ -2540,7 +2388,7 @@ class PlayerRevoiceTest(PlayerCase):
         self.assertEqual(self.revoice_fields("p", 1.0), self.daemon.puts[-1])
         self.assertEqual((a, "ee", False), (self.state().current, self.task(), a.heard))
 
-    def test_silent_next_message_is_skipped_at_autoplay_transition(self) -> None:
+    def test_silent_next_message_is_skipped_at_auto_transition(self) -> None:
         self.start_with(A0)
         self.announce("bb")
         self.announce("cc")
@@ -2736,7 +2584,7 @@ class PlayerSessionsTest(PlayerCase):
         self.assertEqual("1000000000000000013_b3_tts_queue_B_b3_s0.wav", self.playback.played[-1])
         self.assertEqual((False, True), (b1.heard, b1.deferred))
 
-    def test_autoplay_transition_to_deferred_sends_it_and_waits(self) -> None:
+    def test_auto_transition_to_deferred_sends_it_and_waits(self) -> None:
         self.player.start()
         self.arrive(A0)
         self.player.hold()
@@ -3516,10 +3364,10 @@ class PlayerByPiecesTest(PlayerCase):
         self.assertEqual(("idle", None, True), (self.state().status, self.state().current,
                                                 d.deferred))
 
-    def test_autoplay_off_defers_new_answers_but_feeds_current(self) -> None:
+    def test_held_defers_new_answers_but_feeds_current(self) -> None:
         a = self.hook("ha")
         self.deliver(a, 0)
-        self.player.apply_prefs(Prefs(autoplay=False))
+        self.player.hold()
         b = self.hook("hb")
         self.deliver(a, 1)
         self.assertEqual((True, {}), (b.deferred, b.pieces))

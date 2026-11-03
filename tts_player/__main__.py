@@ -69,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
                              " переозвучка), очередь демона queue/")
     parser.add_argument("--settings-file",
                         default=str(PlayerSettings.default_path(os.environ)),
-                        help="файл настроек плеера: хвост, автовоспроизведение")
+                        help="файл настроек плеера: хвост, пауза других плееров")
     parser.add_argument("--tts-python", default=None,
                         help="интерпретатор окружения claude-tts: синтез своего текста и"
                              " счёт предложений сообщения; по умолчанию — из скрипта"
