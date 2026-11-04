@@ -21,8 +21,7 @@ from tts_player.model import Message  # noqa: E402
 from tts_player.player import PlayerState  # noqa: E402
 from tts_player.player_settings import PlayerSettings, Prefs  # noqa: E402
 from tts_player.settings_error import SettingsError  # noqa: E402
-from tts_player.text_speaker import (MARKED_STATUSES, SOUNDING_STATUSES,  # noqa: E402
-                                     TextSpeaker, TextState)
+from tts_player.text_speaker import SOUNDING_STATUSES, TextSpeaker, TextState  # noqa: E402
 from tts_player.view import (MessageRow, SessionRow, clear_enabled,  # noqa: E402
                              play_pause_enabled, play_pause_label, position_label,
                              stop_enabled, text_play_enabled,
@@ -43,8 +42,9 @@ SCREEN_MARGIN = 12
 TEXT_PADDING = 8  # текст в поле «Свой текст» не прижат к рамке
 # блок результата на экране настроек: провайдер ставится только на этот Label
 # медиакнопки захвачены, пока главный плеер в одном из этих статусов или свой текст — в
-# SOUNDING_STATUSES или MARKED_STATUSES
-MAIN_HOLD_STATUSES = ("playing", "paused")
+# SOUNDING_STATUSES. На паузе — нет: после неё снова играет музыка (MprisPause), и следующее
+# нажатие — её
+MAIN_HOLD_STATUSES = ("playing",)
 PLAY_KEY = "Play"
 PAUSE_KEY = "Pause"
 # пробел с этими модификаторами — не горячая клавиша
@@ -136,8 +136,8 @@ class PlayerWindow(Gtk.Window):
 
     Пробел и медиакнопка Play (клавиатура, гарнитура) — play/pause видимого экрана: «text» —
     свой текст, иначе главный плеер; Pause — только пауза. Пробел не перехватывается в поле
-    ввода и на экране настроек. Медиакнопки (MediaKeys) захвачены, пока озвучка звучит или
-    стоит на паузе; в остальное время они достаются другим плеерам.
+    ввода и на экране настроек. Медиакнопки (MediaKeys) захвачены, только пока озвучка звучит:
+    на паузе и в тишине они достаются другим плеерам, продолжает озвучку пробел или кнопка окна.
 
     Один звук за раз: play/pause главного экрана при звучащем своём тексте сначала ставит его
     на паузу. Обновляется по on_change плеера и TextSpeaker и, пока окно видно, таймером
@@ -534,7 +534,7 @@ class PlayerWindow(Gtk.Window):
     def _hold_media_keys(self) -> None:
         if self._media_keys is None:
             return
-        text = self._text_status in SOUNDING_STATUSES + MARKED_STATUSES
+        text = self._text_status in SOUNDING_STATUSES
         self._media_keys.hold(text or self._main_status in MAIN_HOLD_STATUSES)
 
     def _on_media_key(self, key: str) -> None:
