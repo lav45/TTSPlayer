@@ -1183,18 +1183,20 @@ class HotkeysTest(unittest.TestCase):
         self.assertEqual([("toggle_play_pause",)], self.text.calls)
         self.assertEqual([], [c for c in self.player.calls if c[0] == "toggle_play_pause"])
 
-    def test_hold_only_while_sounding(self) -> None:
-        """На паузе кнопки отпущены: после паузы снова играет музыка, второе нажатие — её."""
+    def test_hold_while_sounding_or_paused(self) -> None:
+        """Пауза — для всего: кнопки у плеера и на паузе, следующее нажатие продолжает озвучку."""
         self.assertFalse(self.keys.held)
         self.player.change(state("playing", None, []))
         self.assertTrue(self.keys.held)
         self.player.change(state("paused", None, []))
+        self.assertTrue(self.keys.held)
+        self.player.change(state("stopped", None, []))
         self.assertFalse(self.keys.held)
         self.text.change(text_state("synthesizing"))
         self.assertTrue(self.keys.held)
-        self.text.change(text_state("playing"))
-        self.assertTrue(self.keys.held)
         self.text.change(text_state("paused"))
+        self.assertTrue(self.keys.held)
+        self.text.change(text_state("stopped"))
         self.assertFalse(self.keys.held)
 
 

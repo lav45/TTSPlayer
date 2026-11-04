@@ -1197,9 +1197,11 @@ class PlayerPrefsTest(PlayerCase):
 
 class PlayerPauseOthersTest(PlayerCase):
     """Пауза других плееров (контракт (9')): начало речи — pause_playing, звук ждёт ответа;
-    кто-то встал — звук через gap_ms, ничего не встало — сразу; тишина — resume через те же
-    gap_ms, речь снова до них — таймер снят, новой паузы нет. Таймеры — мок GLib, различаются
-    колбэком: GAP — тишина до речи, RESUME — после."""
+    кто-то встал — звук через gap_ms, ничего не встало — сразу; озвучка кончилась или
+    остановлена (⏹, конец очереди) — resume через те же gap_ms, речь снова до них — таймер
+    снят, новой паузы нет. Пауза пользователя (⏸ сообщения, keep_others своего текста) —
+    тоже речь для других: они стоят, таймера продолжения нет, ▶ звучит без новой паузы и
+    тишины. Таймеры — мок GLib, различаются колбэком: GAP — тишина до речи, RESUME — после."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -1258,7 +1260,7 @@ class PlayerPauseOthersTest(PlayerCase):
         self.player.apply_prefs(Prefs(gap_ms=800))
         self.assertEqual([], self.removed())
         self.fire(GAP)
-        self.player.toggle_play_pause()
+        self.player.stop()
         self.assertEqual([(GAP, 3000), (RESUME, 800)], self.delays())
 
     def test_start_of_speech_pauses_once_and_sound_waits_for_answer(self) -> None:
@@ -1291,7 +1293,7 @@ class PlayerPauseOthersTest(PlayerCase):
         self.assertEqual(("playing", "aa", 0.0), (state.status, self.task(), state.position_s))
         self.assertEqual(self.states[-1], state)
 
-    def test_user_pause_during_gap_no_sound_and_others_resume_after_5s(self) -> None:
+    def test_user_pause_during_gap_no_sound_others_stay_paused_until_stop(self) -> None:
         self.start_with(A0, A1)
         self.pause.answer(True)
         self.player.toggle_play_pause()
@@ -1299,6 +1301,8 @@ class PlayerPauseOthersTest(PlayerCase):
         self.fire(GAP)
         self.assertEqual([], self.playback.played)
         self.assertEqual(["pause_playing"], self.pause.calls)
+        self.assertEqual([], self.timers(RESUME))
+        self.player.stop()
         self.fire(RESUME)
         self.assertEqual(["pause_playing", "resume"], self.pause.calls)
 
@@ -1314,17 +1318,16 @@ class PlayerPauseOthersTest(PlayerCase):
         self.assertEqual([(B0, 0.0)], self.playback.starts)
         self.assertEqual(["pause_playing"], self.pause.calls)
 
-    def test_new_pause_during_gap_keeps_same_gap(self) -> None:
-        """В тишине до речи другой плеер больше не держится (пользователь сам его тронул), ⏸ —
-        продолжать некого; ▶ в ту же тишину — новая пауза, но отсчёт прежний."""
+    def test_user_pause_and_play_during_gap_keeps_same_gap_without_new_pause(self) -> None:
+        """⏸ и ▶ в тишине до речи: другие всё это время стоят — новой паузы нет, звук по
+        прежнему отсчёту."""
         self.start_with(A0, A1)
         self.pause.answer(True)
-        self.pause.holding = False
         self.player.toggle_play_pause()
         self.assertEqual([], self.timers(RESUME))
         self.player.toggle_play_pause()
-        self.assertEqual(["pause_playing", "pause_playing"], self.pause.calls)
-        self.pause.answer(True)
+        self.assertEqual(["pause_playing"], self.pause.calls)
+        self.assertEqual([], self.playback.played)
         self.assertEqual(1, len(self.timers(GAP)))
         self.fire(GAP)
         self.assertEqual([(A0, 0.0)], self.playback.starts)
@@ -1341,12 +1344,31 @@ class PlayerPauseOthersTest(PlayerCase):
         self.assertEqual(A1, self.playback.starts[-1][0])
         self.assertAlmostEqual(0.2, self.playback.starts[-1][1])
 
-    def test_pause_then_resume_timer_and_speech_again_cancels_it(self) -> None:
+    def test_user_pause_keeps_others_paused_and_play_continues_without_new_pause(self) -> None:
         self.speak_after_gap(A0, A1)
         self.player.toggle_play_pause()
-        self.assertEqual(1, len(self.timers(RESUME)))
-        self.assertEqual(["pause_playing"], self.pause.calls)
+        self.assertEqual("paused", self.state().status)
+        self.assertEqual([], self.timers(RESUME))
         self.player.toggle_play_pause()
+        self.assertEqual("playing", self.state().status)
+        self.assertEqual(["pause_playing"], self.pause.calls)
+        self.assertEqual([(GAP, 3000)], self.delays())  # ни продолжения, ни новой тишины
+        self.assertEqual([A0, A0], self.playback.played)
+
+    def test_user_pause_then_stop_resumes_after_gap(self) -> None:
+        self.speak_after_gap(A0, A1)
+        self.player.toggle_play_pause()
+        self.player.stop()
+        self.assertEqual("idle", self.state().status)
+        self.assertEqual(["pause_playing"], self.pause.calls)
+        self.fire(RESUME)
+        self.assertEqual(["pause_playing", "resume"], self.pause.calls)
+
+    def test_stop_then_speech_again_within_gap_cancels_resume_timer(self) -> None:
+        self.speak_after_gap(A0, A1)
+        self.player.stop()
+        self.assertEqual(1, len(self.timers(RESUME)))
+        self.player.play_message(self.player._queue.messages[0])
         self.assertIn(self.timers(RESUME)[0][0], self.removed())
         self.assertEqual(["pause_playing"], self.pause.calls)
         self.assertEqual([A0, A0], self.playback.played)
@@ -1362,13 +1384,13 @@ class PlayerPauseOthersTest(PlayerCase):
         self.speak_after_gap(A0, A1)
         self.player.apply_prefs(Prefs(pause_others=False))
         self.assertEqual(["pause_playing", "resume"], self.pause.calls)
-        self.player.toggle_play_pause()
+        self.player.stop()
         self.assertEqual([], self.timers(RESUME))
         self.assertEqual(["pause_playing", "resume"], self.pause.calls)
 
     def test_unchecked_during_5s_after_speech_resumes_once_and_removes_timer(self) -> None:
         self.speak_after_gap(A0, A1)
-        self.player.toggle_play_pause()
+        self.player.stop()
         timer_id = self.timers(RESUME)[0][0]
         self.player.apply_prefs(Prefs(pause_others=False))
         self.assertIn(timer_id, self.removed())
@@ -1413,10 +1435,10 @@ class PlayerPauseOthersTest(PlayerCase):
         self.assertEqual([(A0, 0.0)], self.playback.starts)
         self.player.apply_prefs(Prefs(pause_others=True))
         self.assertEqual([], self.pause.calls)
-        self.player.toggle_play_pause()
+        self.player.stop()
         self.assertEqual([], self.pause.calls)
         self.assertEqual([], self.timers(RESUME))
-        self.player.toggle_play_pause()
+        self.player.play_message(self.player._queue.messages[0])
         self.assertEqual(["pause_playing"], self.pause.calls)
 
     def test_unchecked_during_hold_with_answer_pending_resumes_on_answer(self) -> None:
@@ -1487,25 +1509,35 @@ class PlayerPauseOthersTest(PlayerCase):
         self.assertEqual([], self.timers(RESUME))
         self.assertEqual(["pause_playing"], self.pause.calls)
 
-    def test_row_click_while_paused_within_5s_sounds_at_once_without_new_pause(self) -> None:
+    def test_row_click_while_user_paused_sounds_at_once_without_new_pause(self) -> None:
         self.speak_after_gap(A0, B0)
         self.player.toggle_play_pause()
         self.player.play_message(self.player._queue.messages[1])
         self.assertEqual(("playing", "bb"), (self.state().status, self.task()))
+        self.assertEqual((B0, 0.0), self.playback.starts[-1])
+        self.assertEqual([], self.timers(RESUME))
+        self.assertEqual(["pause_playing"], self.pause.calls)
+
+    def test_row_click_within_5s_after_stop_sounds_at_once_without_new_pause(self) -> None:
+        self.speak_after_gap(A0, B0)
+        self.player.stop()
+        self.player.play_message(self.player._queue.messages[1])
+        self.assertEqual(("playing", "bb"), (self.state().status, self.task()))
+        self.assertEqual((B0, 0.0), self.playback.starts[-1])
         self.assertIn(self.timers(RESUME)[0][0], self.removed())
         self.assertEqual(["pause_playing"], self.pause.calls)
 
     def test_speech_after_resume_pauses_again(self) -> None:
         self.speak_after_gap(A0, A1)
-        self.player.toggle_play_pause()
+        self.player.stop()
         self.fire(RESUME)
-        self.player.toggle_play_pause()
+        self.player.play_message(self.player._queue.messages[0])
         self.assertEqual(["pause_playing", "resume", "pause_playing"], self.pause.calls)
 
     def test_nothing_held_no_resume_timer(self) -> None:
         self.start_with(A0, A1)
         self.pause.answer(False)
-        self.player.toggle_play_pause()
+        self.player.stop()
         self.assertEqual([], self.timers(RESUME))
 
     def test_waiting_for_sentence_of_growing_message_keeps_others_paused(self) -> None:
@@ -1519,7 +1551,7 @@ class PlayerPauseOthersTest(PlayerCase):
 
     def test_speech_stops_before_answer_then_answer_starts_resume_timer(self) -> None:
         self.start_with(A0, A1)
-        self.player.toggle_play_pause()
+        self.player.stop()
         self.assertEqual([], self.timers(RESUME))
         self.pause.answer(True)
         self.assertEqual([], self.timers(GAP))
@@ -1558,6 +1590,75 @@ class PlayerPauseOthersTest(PlayerCase):
         self.fire(RESUME)
         self.assertEqual(["pause_playing", "resume"], self.pause.calls)
 
+    # Пауза своего текста (keep_others): TextSpeaker отпускает плеер, но другие стоят.
+
+    def test_keep_others_keeps_others_paused_after_release(self) -> None:
+        self.player.start()
+        self.player.hold()
+        self.pause.answer(True)
+        self.player.keep_others(True)  # свой текст на ⏸: TextSpeaker — до release
+        self.player.release()
+        self.assertEqual([], self.timers(RESUME))
+        self.player.hold()  # ▶ своего текста: hold, затем keep_others(False)
+        self.player.keep_others(False)
+        self.assertEqual(["pause_playing"], self.pause.calls)
+        self.player.release()  # текст доиграл
+        self.fire(RESUME)
+        self.assertEqual(["pause_playing", "resume"], self.pause.calls)
+
+    def test_keep_others_off_while_released_resumes_after_gap(self) -> None:
+        self.player.start()
+        self.player.hold()
+        self.pause.answer(True)
+        self.player.keep_others(True)
+        self.player.release()
+        self.player.keep_others(False)  # текст на паузе изменили или стёрли
+        self.assertEqual(["pause_playing"], self.pause.calls)
+        self.fire(RESUME)
+        self.assertEqual(["pause_playing", "resume"], self.pause.calls)
+
+    def test_keep_others_with_nobody_held_no_second_pause(self) -> None:
+        """Никто не встал (pause.holding пуст): ⏸ своего текста не ставит других на паузу
+        заново — после ответа пользователь мог сам включить музыку."""
+        self.player.start()
+        self.player.hold()
+        self.pause.answer(False)
+        self.player.keep_others(True)
+        self.player.release()
+        self.player.hold()
+        self.player.keep_others(False)
+        self.assertEqual(["pause_playing"], self.pause.calls)
+
+    def test_keep_others_cleared_when_player_plays_then_stop_resumes_after_gap(self) -> None:
+        self.player.start()
+        self.player.hold()
+        self.pause.answer(True)
+        self.player.keep_others(True)
+        self.player.release()
+        self.arrive(A0)  # свой текст на паузе, плеер сам начал ответ
+        self.assertEqual("playing", self.state().status)
+        self.assertEqual([], self.timers(GAP))  # другие уже стоят: тишины до речи нет
+        self.assertEqual([A0], self.playback.played)
+        self.player.stop()
+        self.assertEqual(["pause_playing"], self.pause.calls)
+        self.fire(RESUME)
+        self.assertEqual(["pause_playing", "resume"], self.pause.calls)
+
+    def test_open_text_pause_is_not_user_pause_others_resume_after_gap(self) -> None:
+        self.speak_after_gap(A0, A1)
+        self.player.open_text()
+        self.assertEqual("paused", self.state().status)
+        self.fire(RESUME)
+        self.assertEqual(["pause_playing", "resume"], self.pause.calls)
+
+    def test_open_text_after_user_pause_resumes_others_after_gap(self) -> None:
+        self.speak_after_gap(A0, A1)
+        self.player.toggle_play_pause()
+        self.assertEqual([], self.timers(RESUME))
+        self.player.open_text()
+        self.fire(RESUME)
+        self.assertEqual(["pause_playing", "resume"], self.pause.calls)
+
     def test_shutdown_resumes_at_once_and_stops(self) -> None:
         self.speak_after_gap(A0)
         self.player.shutdown()
@@ -1566,7 +1667,7 @@ class PlayerPauseOthersTest(PlayerCase):
 
     def test_shutdown_removes_resume_timer(self) -> None:
         self.speak_after_gap(A0, A1)
-        self.player.toggle_play_pause()
+        self.player.stop()
         self.player.shutdown()
         self.assertIn(self.timers(RESUME)[0][0], self.removed())
         self.assertEqual(["pause_playing", "resume", "stop"], self.pause.calls)
@@ -1811,8 +1912,8 @@ class PlayerDictationTest(PlayerCase):
         self.gate.set_dictating(False)
         self.assertEqual("paused", self.state().status)
         self.assertEqual(2, len(self.playback.starts))
-        self.player.toggle_play_pause()
-        self.pause.answer(False)  # ▶ — новое начало речи
+        self.player.toggle_play_pause()  # ▶ — пауза пользователя держала других: новой паузы нет
+        self.assertEqual(["pause_playing"], self.pause.calls)
         self.assertEqual([(A1, 0.0)], self.playback.starts[2:])
 
     def test_seek_while_closed_plays_from_new_position_after_open(self) -> None:
@@ -1910,12 +2011,23 @@ class PlayerDictationTest(PlayerCase):
         self.resume_timers()[-1]()
         self.assertEqual(["pause_playing", "resume"], self.pause.calls)
 
-    def test_dictation_in_paused_pauses_others(self) -> None:
+    def test_dictation_in_paused_by_text_screen_pauses_others(self) -> None:
         self.sounding_second_sentence()
-        self.player.toggle_play_pause()
+        self.player.open_text()
+        self.assertEqual("paused", self.state().status)
         self.assertEqual(["pause_playing"], self.pause.calls)
         self.gate.set_dictating(True)
         self.assertEqual(["pause_playing", "pause_playing"], self.pause.calls)
+
+    def test_dictation_in_user_pause_no_second_pause_others_stay_paused(self) -> None:
+        self.start_with(A0, A1)
+        self.pause.answer(True)
+        self.player._gap_over()
+        self.player.toggle_play_pause()
+        self.gate.set_dictating(True)
+        self.gate.set_dictating(False)
+        self.assertEqual(["pause_playing"], self.pause.calls)
+        self.assertEqual([], self.resume_timers())
 
     def test_dictation_during_speech_no_second_pause_resume_after_speech_ends(self) -> None:
         self.start_with(A0, A1)
@@ -1935,7 +2047,7 @@ class PlayerDictationTest(PlayerCase):
         self.resume_timers()[-1]()
         self.assertEqual(["pause_playing", "resume"], self.pause.calls)
 
-    def test_pause_during_dictation_others_resume_only_after_open_and_gap(self) -> None:
+    def test_pause_during_dictation_others_stay_paused_until_stop(self) -> None:
         self.start_with(A0, A1)
         self.pause.answer(True)
         self.player._gap_over()
@@ -1944,6 +2056,8 @@ class PlayerDictationTest(PlayerCase):
         self.assertEqual("paused", self.state().status)
         self.assertEqual([], self.resume_timers())
         self.gate.set_dictating(False)
+        self.assertEqual([], self.resume_timers())
+        self.player.stop()
         self.assertEqual(1, len(self.resume_timers()))
         self.assertEqual(["pause_playing"], self.pause.calls)
         self.resume_timers()[-1]()

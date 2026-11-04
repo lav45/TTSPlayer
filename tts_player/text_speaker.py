@@ -183,6 +183,7 @@ class TextSpeaker:
         self._text = ""
         self._status: TextStatus = "empty"
         self._holding = False  # player.hold() вызван, release() ещё нет
+        self._paused = False  # последнее, что ушло в player.keep_others()
         self._serial = 0  # номер последнего каталога <n>
         self._dir: Path | None = None
         self._run: _Synthesis | None = None
@@ -497,7 +498,14 @@ class TextSpeaker:
         return self._position if at is None else self._file_base + at
 
     def _changed(self) -> None:
-        """Каждая смена статуса доходит сюда: сначала удержание главного плеера, затем экран."""
+        """Каждая смена статуса доходит сюда: сначала удержание главного плеера, затем экран.
+        keep_others(True) — до release, keep_others(False) — после hold: на ⏸ и ▶ своего текста
+        главный плеер для других не замолкает ни на миг — иначе release без keep_others
+        запустил бы продолжение, а следующий keep_others — новую паузу других."""
+        paused = self._status == "paused"
+        if paused and not self._paused:
+            self._paused = True
+            self._player.keep_others(True)
         holding = self._status in SOUNDING_STATUSES
         if holding != self._holding:
             self._holding = holding
@@ -505,6 +513,9 @@ class TextSpeaker:
                 self._player.hold()
             else:
                 self._player.release()
+        if not paused and self._paused:
+            self._paused = False
+            self._player.keep_others(False)
         try:
             self.on_change(self.state())
         except Exception:

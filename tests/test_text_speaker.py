@@ -92,6 +92,9 @@ class FakePlayer:
     def release(self) -> None:
         self.calls.append("release")
 
+    def keep_others(self, paused: bool) -> None:
+        self.calls.append(f"keep_others {paused}")
+
 
 class FakePause:
     """Подменяет MprisPause: журнал вызовов; pause_playing отвечает сразу: кто-то встал."""
@@ -219,7 +222,9 @@ class TextSpeakerPlayTest(TextSpeakerCase):
         self.assertEqual(["0.wav", "0.wav"], [name for name, _, _ in self.plays])
         self.assertEqual(["hold", "release", "hold", "release"], self.player.calls)
 
-    def test_pause_releases_and_resume_continues_from_position(self) -> None:
+    def test_pause_releases_keeps_others_and_resume_continues_from_position(self) -> None:
+        """⏸ — главный плеер отпущен, но другие остаются на паузе: keep_others(True) раньше
+        release; ▶ — hold раньше keep_others(False): для других озвучка не замолкает."""
         speaker = self.make([["count", 1], ["wav", 0, 1.0], ["done"]])
         speaker.set_text("Раз.")
         speaker.toggle_play_pause()
@@ -227,13 +232,37 @@ class TextSpeakerPlayTest(TextSpeakerCase):
         speaker.toggle_play_pause()
         state = speaker.state()
         self.assertEqual("paused", state.status)
-        self.assertEqual(["hold", "release"], self.player.calls)
+        self.assertEqual(["hold", "keep_others True", "release"], self.player.calls)
         speaker.toggle_play_pause()
         self.assertEqual("playing", self.status())
-        self.assertEqual(["hold", "release", "hold"], self.player.calls)
+        self.assertEqual(["hold", "keep_others True", "release", "hold", "keep_others False"],
+                         self.player.calls)
         self.assertAlmostEqual(state.position_s, self.plays[-1][1], places=2)
         self.run_until(lambda: self.status() == "stopped")
-        self.assertEqual(["hold", "release", "hold", "release"], self.player.calls)
+        self.assertEqual(["hold", "keep_others True", "release", "hold", "keep_others False",
+                          "release"], self.player.calls)
+
+    def test_edit_while_paused_stops_keeping_others(self) -> None:
+        speaker = self.make([["count", 1], ["wav", 0, 1.0], ["done"]])
+        speaker.set_text("Раз.")
+        speaker.toggle_play_pause()
+        self.run_until(lambda: speaker.state().position_s > 0.2)
+        speaker.toggle_play_pause()
+        speaker.set_text("Два.")
+        self.assertEqual("stopped", self.status())
+        self.assertEqual(["hold", "keep_others True", "release", "keep_others False"],
+                         self.player.calls)
+
+    def test_clear_while_paused_stops_keeping_others(self) -> None:
+        speaker = self.make([["count", 1], ["wav", 0, 1.0], ["done"]])
+        speaker.set_text("Раз.")
+        speaker.toggle_play_pause()
+        self.run_until(lambda: speaker.state().position_s > 0.2)
+        speaker.toggle_play_pause()
+        speaker.set_text("")
+        self.assertEqual("empty", self.status())
+        self.assertEqual(["hold", "keep_others True", "release", "keep_others False"],
+                         self.player.calls)
 
     def test_pause_during_synthesis_keeps_synthesizing(self) -> None:
         speaker = self.make([["count", 1], ["sleep", 0.3], ["wav", 0, 0.2, 0, 4], ["done"]])
@@ -574,7 +603,7 @@ class TextSpeakerDictationTest(TextSpeakerCase):
         self.gate.set_dictating(False)
         self.assertEqual(plays, len(self.plays))
         self.assertEqual("paused", self.status())
-        self.assertEqual(["hold", "release"], self.player.calls)
+        self.assertEqual(["hold", "keep_others True", "release"], self.player.calls)
 
     def test_seek_while_closed_does_not_sound(self) -> None:
         speaker = self.play_second_sentence()

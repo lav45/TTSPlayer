@@ -114,7 +114,9 @@ class Player:
 
     Пауза других плееров (pause, контракт (9')): плеер начал звучать (_speaking стал True) —
     pause.pause_playing, и звук ждёт ответа: кто-то встал на паузу — первый звук через
-    gap_ms тишины, никто — сразу. Замолчал, и пауза кого-то держит, — pause.resume через
+    gap_ms тишины, никто — сразу. Пауза пользователя — ⏸ сообщения (_user_paused) или своего
+    текста (keep_others) — пауза для всего: для других плеер звучит, после ▶ новой паузы и
+    тишины нет. Замолчал (stop, конец, idle), и пауза кого-то держит, — pause.resume через
     те же gap_ms тишины; речь снова до них — таймер снят, новой паузы нет, звук сразу
     (если тишина до речи уже прошла). Ожидание предложения растущего сообщения — тоже playing:
     другие стоят. Удержание (hold, контракт (10)) — звучит свой текст: плеер на паузе, а для
@@ -219,6 +221,10 @@ class Player:
         self._due = False  # _file запомнен, Playback.play ещё не звали (ворота звука)
         self._pause = pause
         self._spoke = False  # _speaking() на прошлом _follow_status
+        # пауза пользователя держит других на паузе: своя — пока статус paused, своего текста —
+        # пока он на паузе (keep_others) и сам плеер не начал звучать
+        self._user_paused = False
+        self._text_paused = False
         self._pausing = False  # pause_playing вызван, ответа ещё нет
         self._gap_id = 0  # таймер тишины до речи (_gap_ms): идёт — звук ждёт
         self._resume_id = 0  # таймер тишины после речи (_gap_ms) до pause.resume
@@ -258,6 +264,7 @@ class Player:
         плеер сам не начинает ни следующее, ни новое сообщение. Команды пользователя
         работают как обычно."""
         self._held = True
+        self._user_paused = False
         if self._status == "playing":
             self._position = self._now()
             self._halt()
@@ -269,12 +276,20 @@ class Player:
         self._held = False
         self._changed()
 
+    def keep_others(self, paused: bool) -> None:
+        """Свой текст на паузе (paused) — другие плееры остаются на паузе, как при паузе
+        сообщения: пользователь ставит на паузу всё. Снимается, когда текст ушёл с паузы или
+        начал звучать сам плеер."""
+        self._text_paused = paused
+        self._changed()
+
     def open_text(self) -> None:
         """Переход на экран своего текста — как в другую сессию: playing → paused с
         запомненной позицией; пока экран открыт, плеер сам не начинает ни следующее, ни новое
         сообщение, даже когда свой текст молчит. Активная сессия и курсор остаются, другим
         плеерам плеер на паузе не звучит (в отличие от hold)."""
         self._text_open = True
+        self._user_paused = False
         if self._status == "playing":
             self._position = self._now()
             self._halt()
@@ -546,6 +561,7 @@ class Player:
             self._position = self._now()
             self._halt()
             self._status = "paused"
+            self._user_paused = True
         elif self._status == "paused":
             self._status = "playing"
             self._play_at(self._position)
@@ -1023,6 +1039,10 @@ class Player:
         диктовки открыты. Флажок pause_others снят — сначала другие отпущены (_release_others)."""
         if not self._pause_others:
             self._release_others()
+        if self._status != "paused":
+            self._user_paused = False
+        if self._status == "playing":
+            self._text_paused = False
         speaking = self._speaking()
         if speaking != self._spoke:
             self._spoke = speaking
@@ -1051,9 +1071,12 @@ class Player:
         self._changed()
 
     def _speaking(self) -> bool:
-        """Для других плееров плеер звучит: играет сам, держит паузу ради своего текста или
-        закрыты ворота диктовки (пользователь диктует и ещё их тишину после)."""
-        return self._status == "playing" or self._held or self._dictating()
+        """Для других плееров плеер звучит: играет сам, держит паузу ради своего текста,
+        закрыты ворота диктовки (пользователь диктует и ещё их тишину после) или пользователь
+        поставил озвучку на паузу — сообщение или свой текст: пауза — для всего, музыка не
+        возвращается, пока озвучку не остановят или она не доиграет."""
+        return (self._status == "playing" or self._held or self._dictating()
+                or self._user_paused or self._text_paused)
 
     def _speech_started(self) -> None:
         """Таймер продолжения идёт — другие ещё стоят: снять его. Ответа ждут — паузу не
