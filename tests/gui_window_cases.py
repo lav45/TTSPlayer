@@ -48,10 +48,10 @@ def message(task: str) -> Message:
 
 def state(status: str, current: Message | None, messages: list[Message],
           position_s: float = 0.0, sessions: tuple = (),
-          active: str | None = None) -> PlayerState:
+          active: str | None = None, filled: frozenset = frozenset()) -> PlayerState:
     length = 0.0 if current is None else 10.0
     return PlayerState(status, current, position_s, length, messages, False,
-                       [10.0] * len(messages), list(sessions), active)
+                       [10.0] * len(messages), list(sessions), active, frozenset(filled))
 
 
 class FakePlayer:
@@ -83,8 +83,8 @@ class FakePlayer:
     def seek(self, position_s: float) -> None:
         self.calls.append(("seek", position_s))
 
-    def clear(self) -> None:
-        self.calls.append(("clear",))
+    def clear(self, session_id: str) -> None:
+        self.calls.append(("clear", session_id))
 
     def play_message(self, message: Message) -> None:
         self.calls.append(("play_message", message))
@@ -219,28 +219,59 @@ class PlayerWindowTest(unittest.TestCase):
                    messages: list[Message] | None = None, position_s: float = 3.0) -> PlayerState:
         messages = [self.a, self.b, self.c] if messages is None else messages
         return state(status, current, messages, position_s, sessions=SESSIONS,
-                     active=SESSIONS[0].id)
+                     active=SESSIONS[0].id, filled={SESSIONS[0].id} if messages else set())
 
-    def test_buttons_call_player_commands(self) -> None:
-        w = self.window
-        for button, call in ((w.play_pause_button, "toggle_play_pause"), (w.clear_button, "clear")):
-            self.player.calls.clear()
-            button.clicked()
-            self.assertEqual([(call,)], self.player.calls, call)
+    def test_play_pause_button_calls_player(self) -> None:
+        self.player.calls.clear()
+        self.window.play_pause_button.clicked()
+        self.assertEqual([("toggle_play_pause",)], self.player.calls)
 
-    def test_top_row_has_settings_and_clear_only_no_end_session(self) -> None:
+    def test_top_row_has_settings_and_text_only(self) -> None:
         w = self.window
-        self.assertEqual("Очистить сообщения активной сессии", w.clear_button.get_tooltip_text())
-        row = w.clear_button.get_parent()
-        self.assertEqual([w.settings_button, w.clear_button, w.text_button], row.get_children())
-        self.assertFalse(hasattr(w, "end_session_button"))
+        row = w.settings_button.get_parent()
+        self.assertEqual([w.settings_button, w.text_button], row.get_children())
+        self.assertFalse(hasattr(w, "clear_button"))
 
-    def test_clear_button_disabled_without_active_session_even_while_playing(self) -> None:
-        w = self.window
-        self.assertTrue(w.clear_button.get_sensitive())
-        self.player.change(state("playing", self.b, [self.a, self.b, self.c], 3.0,
-                                 sessions=SESSIONS))
-        self.assertFalse(w.clear_button.get_sensitive())
+    def session_button(self, index: int) -> Gtk.Button:
+        """Кнопка справа в строке папки."""
+        box = self.row_box(index)
+        buttons = [child for child in box.get_children() if isinstance(child, Gtk.Button)]
+        self.assertEqual(1, len(buttons))
+        self.assertEqual(Gtk.PackType.END, box.child_get_property(buttons[0], "pack-type"))
+        return buttons[0]
+
+    def test_session_with_messages_has_broom_that_clears_it(self) -> None:
+        button = self.session_button(0)
+        self.assertEqual(("edit-clear-all-symbolic", "Очистить сообщения сессии"),
+                         (icon_name(button), button.get_tooltip_text()))
+        self.player.calls.clear()
+        button.clicked()
+        self.assertEqual([("clear", SESSIONS[0].id)], self.player.calls)  # папка не закрыта
+
+    def test_empty_session_has_trash_that_removes_it(self) -> None:
+        button = self.session_button(4)
+        self.assertEqual(("user-trash-symbolic", "Удалить сессию"),
+                         (icon_name(button), button.get_tooltip_text()))
+        self.player.calls.clear()
+        button.clicked()
+        self.assertEqual([("remove_session", SESSIONS[1].id)], self.player.calls)
+
+    def test_closed_session_with_messages_has_broom(self) -> None:
+        self.player.change(state("idle", None, [], sessions=SESSIONS, filled={SESSIONS[1].id}))
+        self.assertEqual(["user-trash-symbolic", "edit-clear-all-symbolic"],
+                         [icon_name(self.session_button(i)) for i in (0, 1)])
+        self.player.calls.clear()
+        self.session_button(1).clicked()
+        self.assertEqual([("clear", SESSIONS[1].id)], self.player.calls)
+
+    def test_second_click_after_clear_removes_session(self) -> None:
+        """Метла очистила — на её месте корзина: второй щелчок убирает сессию."""
+        self.player.calls.clear()
+        self.session_button(0).clicked()
+        self.player.change(self.open_first(None, "idle", messages=[]))
+        self.session_button(0).clicked()
+        self.assertEqual([("clear", SESSIONS[0].id), ("remove_session", SESSIONS[0].id)],
+                         self.player.calls)
 
     def row_box(self, index: int) -> Gtk.Box:
         return self.window.tree.get_row_at_index(index).get_child()
@@ -288,17 +319,10 @@ class PlayerWindowTest(unittest.TestCase):
         self.assertEqual(["▸", "▸"], [self.texts(i)[0] for i in (0, 1)])
         self.assertEqual(2, len(self.window.tree.get_children()))
 
-    def test_clear_button_follows_active_session(self) -> None:
-        w = self.window
-        self.assertTrue(w.clear_button.get_sensitive())
-        self.player.change(state("idle", None, [], sessions=SESSIONS))
-        self.assertFalse(w.clear_button.get_sensitive())
-
-    def test_no_sessions_empty_tree_and_disabled_buttons(self) -> None:
+    def test_no_sessions_empty_tree(self) -> None:
         w = self.window
         self.player.change(state("idle", None, []))
         self.assertEqual([], w.tree.get_children())
-        self.assertFalse(w.clear_button.get_sensitive())
 
     def test_tree_rebuilds_only_on_change(self) -> None:
         w = self.window
@@ -453,7 +477,7 @@ class PlayerWindowTest(unittest.TestCase):
     def test_main_screen_order_top_to_bottom(self) -> None:
         w = self.window
         main = w.stack.get_child_by_name("main")
-        tools = w.clear_button.get_parent()
+        tools = w.settings_button.get_parent()
         scrolled = w.tree.get_parent()
         while scrolled.get_parent() is not main:  # ListBox в ScrolledWindow через Viewport
             scrolled = scrolled.get_parent()
@@ -510,19 +534,14 @@ class SettingsScreenTest(unittest.TestCase):
 
     def test_icon_buttons_without_text_first_in_one_row(self) -> None:
         w = self.window
-        clear_tooltip = "Очистить сообщения активной сессии"
-        for button, icon, tooltip in ((w.settings_button, "emblem-system-symbolic", "Настройки"),
-                                      (w.clear_button, "user-trash-symbolic", clear_tooltip)):
-            self.assertFalse(button.get_label(), tooltip)
-            self.assertEqual(icon, icon_name(button))
-            self.assertEqual(tooltip, button.get_tooltip_text())
-        row = w.clear_button.get_parent()
-        self.assertIs(row, w.settings_button.get_parent())
+        button = w.settings_button
+        self.assertFalse(button.get_label())
+        self.assertEqual("emblem-system-symbolic", icon_name(button))
+        self.assertEqual("Настройки", button.get_tooltip_text())
+        row = button.get_parent()
         self.assertEqual(Gtk.Orientation.HORIZONTAL, row.get_orientation())
-        self.assertEqual([w.settings_button, w.clear_button], row.get_children()[:2])
-        for button in (w.settings_button, w.clear_button):
-            self.assertEqual(Gtk.PackType.START,
-                             row.child_get_property(button, "pack-type"))
+        self.assertIs(button, row.get_children()[0])
+        self.assertEqual(Gtk.PackType.START, row.child_get_property(button, "pack-type"))
 
     def test_main_screen_at_start(self) -> None:
         self.assertEqual("main", self.window.stack.get_visible_child_name())
@@ -898,8 +917,8 @@ class TextScreenTest(unittest.TestCase):
         self.assertFalse(button.get_label())
         self.assertEqual("text-x-generic-symbolic", icon_name(button))
         self.assertEqual("Озвучить свой текст", button.get_tooltip_text())
-        row = w.clear_button.get_parent()
-        self.assertEqual([w.settings_button, w.clear_button, button], row.get_children())
+        row = w.settings_button.get_parent()
+        self.assertEqual([w.settings_button, button], row.get_children())
         self.assertEqual(Gtk.PackType.END, row.child_get_property(button, "pack-type"))
 
     def test_click_opens_text_screen(self) -> None:

@@ -47,6 +47,8 @@ class PlayerState:
     lengths: list[float]  # queue.length(m) для каждого из messages, в том же порядке
     sessions: list[Session]  # порядок списка (Sessions.sessions)
     active: str | None  # активная сессия; None — не выбрана
+    # сессии с сообщениями (любой папки, не только открытой): метла или корзина в строке
+    filled: frozenset[str] = frozenset()
 
 
 class Player:
@@ -229,10 +231,6 @@ class Player:
         self._gap_id = 0  # таймер тишины до речи (_gap_ms): идёт — звук ждёт
         self._resume_id = 0  # таймер тишины после речи (_gap_ms) до pause.resume
         self._pause_others = defaults.pause_others  # флажок паузы других (apply_prefs)
-        # cwd очищенной `/clear` активной сессии: сессия оттуда станет активной вместо неё.
-        # Инвариант: ожидание замены => активной сессии нет (ставится только при снятии
-        # активной, любая активация его снимает)
-        self._replace_cwd: str | None = None
         # Отданные демону в этом запуске (_send) и ещё живые в очередях: только они, пока
         # синтезируются, дают фокус в idle (_focused); восстановленные из messages.json — нет
         self._sent_in_run: set[Message] = set()
@@ -348,40 +346,34 @@ class Player:
         return frozenset(s.path for m in messages for s in m.sentences)
 
     def add_session(self, session_id: str, cwd: str) -> None:
-        """Запрос `session add`: у новой сессии пустая очередь; активной сама не становится
-        (её открывает пользователь), кроме замены очищенной `/clear` активной из того же cwd:
-        тогда она активна как после клика по папке (текущего нет, idle), ожидание снято. Строки
-        журнала (их читает e2e) пишет только настоящая смена."""
+        """Запрос `session add` (новая сессия, `/clear`, `/resume` сессии не из списка): у неё
+        пустая очередь, и она сразу активна, как после клика по папке (текущего нет, idle):
+        прежняя активная закрывается, звук стоп, новые ответы играют уже в новой. Строку журнала
+        (её читает e2e) пишет только настоящая смена."""
         if not self._sessions.add(session_id, cwd):
             return
-        log.info("session add %s", session_id)
         self._queues[session_id] = self._new_queue()
-        if cwd == self._replace_cwd:
-            self._replace_cwd = None
-            self._activate(session_id)
-            log.info("session replace %s", session_id)
+        self._activate(session_id)
+        # после активации: по строке журнала e2e читает sessions.json уже с новой активной
+        log.info("session add %s", session_id)
         self._changed()
 
     def remove_session(self, session_id: str) -> None:
-        """Запрос `session remove` (хук `SessionEnd`): файлы и тексты сессии удалены, её поздние
-        предложения — чужие. Была активной — звук стоп, активной нет, пока пользователь не
-        выберет сессию: текущего нет, статус idle. Замены не ждёт. Строка журнала — только при
-        настоящей смене."""
+        """Запрос `session remove` (хук `SessionEnd`) и корзина в строке сессии: файлы и тексты
+        сессии удалены, её поздние предложения — чужие, задачи хука — не из списка. Была
+        активной — звук стоп, активной нет, пока пользователь не выберет сессию: текущего нет,
+        статус idle. Строка журнала — только при настоящей смене."""
         if self._end_session(session_id) is not None:
             log.info("session remove %s", session_id)
             self._changed()
 
     def clear_session(self, session_id: str, cwd: str) -> None:
-        """Запрос `session clear` (`/clear` в Claude Code): сессия кончилась как при remove.
-        Была активной — следующая сессия из cwd станет активной вместо неё (add_session).
+        """Запрос `session clear` (`/clear` в Claude Code): сессия кончилась как при remove;
+        новая, что придёт следом, станет активной сама (add_session), поэтому cwd не нужен.
         Нет в списке — ничего. Строка журнала — только при настоящей смене."""
-        was_active = self._end_session(session_id)
-        if was_active is None:
-            return
-        log.info("session clear %s", session_id)
-        if was_active:
-            self._replace_cwd = cwd
-        self._changed()
+        if self._end_session(session_id) is not None:
+            log.info("session clear %s", session_id)
+            self._changed()
 
     def _end_session(self, session_id: str) -> bool | None:
         """Общая часть remove и clear: сессия и её очередь убраны, была активной — звук стоп,
@@ -398,10 +390,9 @@ class Player:
     def select_session(self, session_id: str) -> None:
         """Клик по закрытой папке: активная или не из списка — ничего. Иначе звук стоп, она
         активна, фокуса нет (текущего нет, idle): играть начнёт ▶, клик по строке или её новое
-        сообщение. Выбор пользователя снимает ожидание замены после `/clear`."""
+        сообщение."""
         if session_id == self._sessions.active or not self._sessions.has(session_id):
             return
-        self._replace_cwd = None
         self._activate(session_id)
         log.info("session select %s", session_id)
         self._changed()
@@ -547,9 +538,10 @@ class Player:
         messages = self._queue.messages
         lengths = [self._queue.length(m) for m in messages]
         sessions = self._sessions.sessions
+        filled = frozenset(sid for sid, queue in self._queues.items() if queue.messages)
         return PlayerState(self._status, current, self._now(), length,
                            messages, self._output_down, lengths,
-                           sessions, self._sessions.active)
+                           sessions, self._sessions.active, filled)
 
     def toggle_play_pause(self) -> None:
         """Кнопка play/pause: playing — пауза с запомненной позицией; paused — с неё дальше;
@@ -643,12 +635,18 @@ class Player:
                 self._position = position
         self._changed()
 
-    def clear(self) -> None:
-        """«Очистить» активную сессию: звук стоп, её файлы и тексты удалены, сессия остаётся;
-        новые предложения играют как обычно. Очереди других сессий не трогаются."""
-        self._halt()
-        self._queue.clear()
-        self._reset_cursor()
+    def clear(self, session_id: str) -> None:
+        """Метла в строке сессии: её файлы и тексты удалены, сессия остаётся и собирает новые
+        ответы. Активная — ещё звук стоп, текущего нет (idle). Очереди других сессий не
+        трогаются; сессии нет в списке — ничего."""
+        queue = self._queues.get(session_id)
+        if queue is None:
+            return
+        if session_id == self._sessions.active:
+            self._halt()
+            self._reset_cursor()
+        queue.clear()
+        log.info("session clear messages %s", session_id)
         self._changed()
 
     def _reset_cursor(self) -> None:

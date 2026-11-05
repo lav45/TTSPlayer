@@ -71,7 +71,8 @@ def session_remove(session_id: str) -> int:
 
 
 def session_clear(session_id: str, cwd: str) -> int:
-    """`/clear` в Claude Code: плеер убирает сессию, как remove, и ждёт замену из того же cwd."""
+    """`/clear` в Claude Code: плеер убирает сессию, как remove; новая сессия, что придёт следом
+    (`add`), откроется сама, как любая новая. cwd в запросе плеер больше не использует."""
     return submit_drop(session_id, {"op": "clear", "session": session_id, "cwd": cwd})
 
 

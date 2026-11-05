@@ -86,8 +86,8 @@ class Sessions:
             self._active, self._sessions = None, []
 
     def add(self, session_id: str, cwd: str) -> bool:
-        """False — сессия уже в списке, файл не пишется. Новая сессия активной не становится,
-        даже первая: активная играет, а её выбирает пользователь (select)."""
+        """False — сессия уже в списке, файл не пишется. Активной сессию делает плеер (select)
+        сразу после добавления."""
         if self.has(session_id):
             return False
         self._sessions.append(Session(session_id, Path(cwd).name))

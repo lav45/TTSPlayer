@@ -23,7 +23,7 @@ from tts_player.player_settings import PlayerSettings, Prefs  # noqa: E402
 from tts_player.settings_error import SettingsError  # noqa: E402
 from tts_player.text_speaker import (MARKED_STATUSES, SOUNDING_STATUSES,  # noqa: E402
                                      TextSpeaker, TextState)
-from tts_player.view import (MessageRow, SessionRow, clear_enabled,  # noqa: E402
+from tts_player.view import (MessageRow, SessionRow,  # noqa: E402
                              play_pause_enabled, play_pause_label, position_label,
                              stop_enabled, text_play_enabled,
                              text_play_pause_label, text_position_label, tree_rows)
@@ -35,6 +35,12 @@ FOLDER_OPEN_ARROW = "▾"
 FOLDER_CLOSED_ARROW = "▸"
 FOLDER_OPEN_ICON = "folder-open-symbolic"
 FOLDER_CLOSED_ICON = "folder-symbolic"
+# кнопка в строке сессии: есть сообщения — метла, после очистки на её месте корзина,
+# второй щелчок убирает сессию из списка
+CLEAR_SESSION_ICON = "edit-clear-all-symbolic"
+CLEAR_SESSION_TIP = "Очистить сообщения сессии"
+REMOVE_SESSION_ICON = "user-trash-symbolic"
+REMOVE_SESSION_TIP = "Удалить сессию"
 SAVED_TEXT = "Настройки сохранены"
 STATUS_SUCCESS = "success"
 STATUS_ERROR = "error"
@@ -122,9 +128,10 @@ class SeekSlider:
 class PlayerWindow(Gtk.Window):
     """Три экрана в одном Gtk.Stack.
 
-    "main" сверху вниз: ряд служебных значков — слева «Настройки», «Очистить сообщения
-    активной сессии» (активна, пока есть активная сессия), справа «Озвучить свой текст»; дерево сессий — папки (открыта одна или ни одной: открытая —
-    активная), дорожки открытой — под её заголовком с отступом; ползунок позиции; ряд со
+    "main" сверху вниз: ряд служебных значков — слева «Настройки», справа «Озвучить свой
+    текст»; дерево сессий — папки (открыта одна или ни одной: открытая — активная), справа в
+    строке папки — метла «Очистить» (у сессии есть сообщения) или корзина «Удалить сессию»
+    (сообщений нет), дорожки открытой — под её заголовком с отступом; ползунок позиции; ряд со
     временем слева, ⏹ и play/pause справа (play/pause — крайняя справа).
     "settings": хвост очереди (PlayerSettings), голос и скорость claude-tts
     (DaemonSettings); «Сохранить» пишет их и остаётся на экране, итог — в блоке внизу; стрелка
@@ -181,8 +188,6 @@ class PlayerWindow(Gtk.Window):
 
         self.stop_button = self._button("⏹", player.stop)
         self.play_pause_button = self._button("", self._toggle_main)
-        self.clear_button = self._icon_button(
-            "user-trash-symbolic", "Очистить сообщения активной сессии", player.clear)
         self.settings_button = self._icon_button("emblem-system-symbolic", "Настройки",
                                                  self._open_settings)
         self.text_button = self._icon_button("text-x-generic-symbolic", "Озвучить свой текст",
@@ -202,8 +207,7 @@ class PlayerWindow(Gtk.Window):
 
         # ряд служебных значков наверху: «Свой текст» прижат к правому краю
         tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        for button in (self.settings_button, self.clear_button):
-            tools.pack_start(button, False, False, 0)
+        tools.pack_start(self.settings_button, False, False, 0)
         tools.pack_end(self.text_button, False, False, 0)
 
         main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=SCREEN_MARGIN)
@@ -576,7 +580,6 @@ class PlayerWindow(Gtk.Window):
         self.stop_button.set_sensitive(stop_enabled(state))
         self.scale.set_sensitive(state.current is not None)
         self.slider.show(state.position_s, state.length_s)
-        self.clear_button.set_sensitive(clear_enabled(state))
         self._shown_messages = state.messages
         self._show_rows(tree_rows(state))
 
@@ -623,7 +626,8 @@ class PlayerWindow(Gtk.Window):
         label.set_attributes(attributes)
 
     def _folder_row(self, item: SessionRow) -> Gtk.Box:
-        """▾/▸, значок папки, «проект · id» (открытая — жирным)."""
+        """▾/▸, значок папки, «проект · id» (открытая — жирным), справа метла или корзина.
+        Щелчок по кнопке строку не активирует: папка не открывается и не закрывается."""
         arrow = Gtk.Label(label=FOLDER_OPEN_ARROW if item.open else FOLDER_CLOSED_ARROW)
         icon = Gtk.Image.new_from_icon_name(
             FOLDER_OPEN_ICON if item.open else FOLDER_CLOSED_ICON, Gtk.IconSize.MENU)
@@ -634,7 +638,17 @@ class PlayerWindow(Gtk.Window):
         line.pack_start(arrow, False, False, 0)
         line.pack_start(icon, False, False, 0)
         line.pack_start(title, True, True, 0)
+        line.pack_end(self._session_button(item), False, False, 0)
         return line
+
+    def _session_button(self, item: SessionRow) -> Gtk.Button:
+        """Метла чистит сообщения сессии; у пустой на её месте корзина — убрать сессию из
+        списка (Player.remove_session), даже если её чат ещё открыт."""
+        if item.empty:
+            return self._icon_button(REMOVE_SESSION_ICON, REMOVE_SESSION_TIP,
+                                     lambda: self._player.remove_session(item.id))
+        return self._icon_button(CLEAR_SESSION_ICON, CLEAR_SESSION_TIP,
+                                 lambda: self._player.clear(item.id))
 
     def _message_row(self, item: MessageRow) -> Gtk.Box:
         """С отступом под заголовком папки: первые слова, справа время и длительность."""

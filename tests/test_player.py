@@ -358,7 +358,7 @@ class PlayerOutputAndExitTest(PlayerCase):
         сообщение растёт, а не завершено с первого предложения."""
         self.start_with(A0, B0)
         self.arrive(C0)
-        self.player.clear()
+        self.player.clear("S")
         self.player.shutdown()
         self.restart()
         self.arrive("1000000000000000006_ee_tts_queue_S_ee_s0.wav")
@@ -843,7 +843,7 @@ class PlayerButtonsTest(PlayerCase):
     def test_play_message_not_in_queue_changes_nothing(self) -> None:
         self.start_with(A0, B0)
         stale = self.player._queue.messages[1]
-        self.player.clear()
+        self.player.clear("S")
         self.arrive(C0)
         starts = list(self.playback.starts)
         token = self.task()
@@ -914,7 +914,7 @@ class PlayerButtonsTest(PlayerCase):
 
     def test_clear_empties_store_and_next_sentence_plays(self) -> None:
         self.start_with(A0, A1, B0)
-        self.player.clear()
+        self.player.clear("S")
         state = self.state()
         self.assertEqual(("idle", None, []), (state.status, state.current, state.messages))
         self.assertIsNone(self.playback.playing)
@@ -927,7 +927,7 @@ class PlayerButtonsTest(PlayerCase):
         self.start_with(A0, A1, B0)
         commands = [self.player.toggle_play_pause, self.player.toggle_play_pause,
                     lambda: self.player.play_message(self.player._queue.messages[1]),
-                    lambda: self.player.seek(0.2), self.player.clear]
+                    lambda: self.player.seek(0.2), lambda: self.player.clear("S")]
         for command in commands:
             count = len(self.states)
             command()
@@ -2336,7 +2336,7 @@ class PlayerHookTasksTest(PlayerCase):
             self.player.add_session("u1", "/p/TTSReader")
         self.assertIn("session add u1", "\n".join(logs.output))
         data = json.loads(path.read_text())
-        self.assertEqual(("S", [{"id": "S", "project": "proj"},
+        self.assertEqual(("u1", [{"id": "S", "project": "proj"},
                                 {"id": "u1", "project": "TTSReader"}]),
                          (data["active"], data["sessions"]))
         with self.assertLogs("tts_player.player", "INFO") as logs:
@@ -2571,6 +2571,7 @@ class PlayerSessionsTest(PlayerCase):
     def setUp(self) -> None:
         super().setUp()
         self.player.add_session("B", "/w/other")
+        self.player.select_session("S")  # новая B открылась сама: активной снова S
 
     def hook(self, task_id: str, session: str, player: Player | None = None) -> None:
         """Задача хука; id задачи демона не запасён: в демон она уйти не должна."""
@@ -2843,7 +2844,7 @@ class PlayerSessionsTest(PlayerCase):
         b_file = self.b_playing()
         self.player.select_session("S")
         self.arrive(A0)
-        self.player.clear()
+        self.player.clear("S")
         self.assertEqual(([], False, "S"),
                          (self.state().messages, self.path(A0).exists(), self.state().active))
         self.assertEqual(["text b1"], [m.text for m in self.messages("B")])
@@ -2876,65 +2877,63 @@ class PlayerSessionsTest(PlayerCase):
         self.assertEqual(([Session("S", "proj"), Session("B", "other")], "S"),
                          (state.sessions, state.active))
 
-    def test_added_session_after_removed_active_is_not_active_while_list_not_empty(self) -> None:
-        self.player.remove_session("S")
-        self.player.add_session("D", "/w/d")
-        self.assertIsNone(self.state().active)
+    def test_added_session_becomes_active_and_previous_closes(self) -> None:
+        self.start_with(A0)
+        with self.assertLogs("tts_player.player", "INFO") as logs:
+            self.player.add_session("C", "/w/c")
+        state = self.state()
+        self.assertEqual(("C", "idle", None, None, []),
+                         (state.active, state.status, state.current, self.playback.playing,
+                          state.messages))
+        self.assertEqual(["session add C"], [m.split(":", 2)[2] for m in logs.output])
+        self.assertEqual(1, len(self.messages("S")))  # прежняя только закрыта
+        self.assertEqual("C", json.loads((self.runtime / "sessions.json").read_text())["active"])
 
-    def test_clear_active_then_add_from_same_cwd_makes_new_session_active(self) -> None:
+    def test_new_session_answers_play_in_it(self) -> None:
+        self.player.add_session("C", "/w/c")
+        puts = len(self.daemon.puts)
+        self.hook("c1", "C")
+        self.assertEqual(puts + 1, len(self.daemon.puts))  # не отложено: C активна
+
+    def test_clear_then_add_makes_new_session_active(self) -> None:
         with self.assertLogs("tts_player.player", "INFO") as logs:
             self.player.clear_session("S", "/w/proj")
-            self.player.add_session("C", "/w/proj")
-        state = self.state()
-        self.assertEqual(("C", "idle", None, None),
-                         (state.active, state.status, state.current, self.playback.playing))
-        self.assertEqual(["session clear S", "session add C", "session replace C"],
+            self.player.add_session("C", "/w/other-cwd")
+        self.assertEqual("C", self.state().active)
+        self.assertEqual(["session clear S", "session add C"],
                          [m.split(":", 2)[2] for m in logs.output])
 
-    def test_clear_active_then_add_from_other_cwd_waits_for_same_cwd(self) -> None:
-        self.player.clear_session("S", "/w/proj")
-        self.player.add_session("C", "/w/q")
-        self.assertIsNone(self.state().active)
-        self.player.add_session("D", "/w/proj")
-        self.assertEqual("D", self.state().active)
-
-    def test_replacement_is_one_shot(self) -> None:
-        self.player.clear_session("S", "/w/proj")
-        self.player.add_session("C", "/w/proj")
-        self.player.add_session("D", "/w/proj")
-        self.assertEqual("C", self.state().active)
-
-    def test_clear_inactive_keeps_active_and_sets_no_replacement(self) -> None:
-        self.player.clear_session("B", "/w/other")
-        self.player.add_session("C", "/w/other")
-        self.assertEqual("S", self.state().active)
-        self.assertNotIn("B", self.player._queues)
-
-    def test_select_session_drops_pending_replacement(self) -> None:
-        self.player.clear_session("S", "/w/proj")
-        self.player.select_session("B")
-        self.player.add_session("C", "/w/proj")
-        self.assertEqual("B", self.state().active)
-
-    def test_remove_active_sets_no_replacement(self) -> None:
+    def test_remove_active_leaves_no_active(self) -> None:
         self.player.remove_session("S")
-        self.player.add_session("C", "/w/proj")
         self.assertIsNone(self.state().active)
 
     def test_clear_unknown_session_does_nothing_and_logs_nothing(self) -> None:
         with self.assertNoLogs("tts_player.player", "INFO"):
             self.player.clear_session("nope", "/w/proj")
-        self.player.add_session("C", "/w/proj")
         self.assertEqual("S", self.state().active)
 
-    def test_first_session_in_empty_list_stays_closed(self) -> None:
+    def test_clear_messages_of_closed_session_keeps_active_playing(self) -> None:
+        b_file = self.b_playing()
+        self.player.select_session("S")
+        self.arrive(A0)
+        self.player.clear("B")
+        self.assertEqual([], self.messages("B"))
+        self.assertFalse(b_file.exists())
+        self.assertEqual(("playing", "S", self.path(A0)),
+                         (self.state().status, self.state().active, self.playback.playing))
+
+    def test_state_marks_sessions_with_messages(self) -> None:
+        self.b_playing()
+        self.player.select_session("S")
+        self.assertEqual(frozenset({"B"}), self.state().filled)
+        self.player.clear("B")
+        self.assertEqual(frozenset(), self.state().filled)
+
+    def test_first_session_in_empty_list_becomes_active(self) -> None:
         self.player.remove_session("S")
         self.player.remove_session("B")
         self.player.add_session("D", "/w/d")
-        self.hook("dd", "D")
-        self.assertEqual((None, [], ["text dd"]),
-                         (self.state().active, self.daemon.puts,
-                          [m.text for m in self.messages("D")]))
+        self.assertEqual("D", self.state().active)
 
     def test_restart_restores_messages_by_session_and_drops_unlisted(self) -> None:
         self.player.add_session("C", "/w/c")

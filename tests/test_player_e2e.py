@@ -542,10 +542,10 @@ class SingleInstanceTest(PlayerProcessCase):
         self.assertEqual("сессия передана плееру\n", added.stdout)
         self.next_line("session add u1")
         self.assertEqual(0, self.run_bin("session", "has", "u1").returncode)
-        self.assertEqual({"active": self.session,
+        self.assertEqual({"active": "u1",
                           "sessions": [{"id": self.session, "project": "proj"},
                                        {"id": "u1", "project": "TTSReader"}]},
-                         self.sessions_file())  # новая сессия закрыта
+                         self.sessions_file())  # новая сессия сразу открыта
         again = self.run_bin("session", "add", "u1", "/p/TTSReader")
         self.assertEqual(0, again.returncode)
         self.assertEqual("сессия уже в списке\n", again.stdout)
@@ -553,21 +553,18 @@ class SingleInstanceTest(PlayerProcessCase):
         self.assertEqual(0, removed.returncode)
         self.next_line("session remove u1")
         self.assertEqual(1, self.run_bin("session", "has", "u1").returncode)
-        self.assertEqual({"active": self.session,
+        self.assertEqual({"active": None,
                           "sessions": [{"id": self.session, "project": "proj"}]},
                          self.sessions_file())
 
-    def test_session_clear_hands_active_to_new_session_from_same_cwd(self) -> None:
+    def test_session_clear_then_new_session_is_active(self) -> None:
         self.start_player()
         self.wait_lock()
-        self.assertEqual(0, self.run_bin("session", "add", "b1", "/p/b").returncode)
-        self.next_line("session add b1")
-        self.assertEqual(self.session, self.sessions_file()["active"])
         self.assertEqual(0, self.run_bin("session", "clear", self.session, "/p/a").returncode)
         self.next_line(f"session clear {self.session}")
         self.assertIsNone(self.sessions_file()["active"])
         self.assertEqual(0, self.run_bin("session", "add", "c1", "/p/a").returncode)
-        self.next_line("session replace c1")
+        self.next_line("session add c1")
         self.assertEqual("c1", self.sessions_file()["active"])
 
     def test_session_add_without_player_is_executed_at_player_start(self) -> None:
@@ -644,18 +641,13 @@ class SingleInstanceTest(PlayerProcessCase):
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.02)
 
-    def add_session(self, session: str) -> None:
-        """`session add` через настоящий CLI; ждёт строку плеера, что сессия в списке."""
-        self.assertEqual(0, self.run_bin("session", "add", session, "/w/proj").returncode)
-        self.next_line(f"session add {session}")
-
     def daemon_tasks(self) -> set[Path]:
         return set(self.daemon_queue.glob("*.json"))
 
     def test_deferred_task_of_inactive_session_does_not_reach_daemon(self) -> None:
+        self.write_sessions(self.session, [self.session, "sessb"])  # sessb закрыта
         self.start_player()
         self.wait_lock()
-        self.add_session("sessb")
         self.assertEqual(self.session, self.sessions_file()["active"])
         before = self.daemon_tasks()
         hook_id = self.put_hook_task("sessb")
@@ -666,9 +658,9 @@ class SingleInstanceTest(PlayerProcessCase):
         self.assertEqual(1, len(self.daemon_tasks() - before))
 
     def test_task_of_session_not_in_list_is_dropped(self) -> None:
+        self.write_sessions(self.session, [self.session, "sessa"])  # sessa закрыта
         self.start_player()
         self.wait_lock()
-        self.add_session("sessa")
         before = self.daemon_tasks()
         hook_id = self.put_hook_task("ghost")
         self.assertEqual(f"task {hook_id} ghost dropped: not in list",
@@ -677,9 +669,9 @@ class SingleInstanceTest(PlayerProcessCase):
         self.assertFalse((self.hook_queue / f"{hook_id}.json").exists())
 
     def test_restart_keeps_messages_per_session_and_deferred_is_not_sent(self) -> None:
+        self.write_sessions(self.session, [self.session, "sessb"])  # sessb закрыта
         self.start_player()
         self.wait_lock()
-        self.add_session("sessb")
         self.drop(self.sentence(self.session, "aaaaaa", 0, seconds=3.0))
         self.drop(self.sentence(self.session, "aaaaaa", 1))
         self.drop(self.sentence(self.session, "cccccc", 0))
@@ -707,9 +699,9 @@ class SingleInstanceTest(PlayerProcessCase):
         return [(m["session_id"], m["deferred"]) for m in saved["messages"]]
 
     def test_session_remove_deletes_its_message_files(self) -> None:
+        self.write_sessions(self.session, [self.session, "sessa"])  # sessa закрыта
         self.start_player()
         self.wait_lock()
-        self.add_session("sessa")
         self.drop(self.sentence(self.session, "bbbbbb", 0, seconds=3.0))
         self.drop(self.sentence(self.session, "bbbbbb", 1))
         self.played(1)

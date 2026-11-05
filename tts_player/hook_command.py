@@ -116,7 +116,6 @@ def session_event(event: str, data: dict, home: Path, player_bin: Path) -> int:
         raise HookError("в JSON нет session_id")
     log = Log(state / "hook.log")
     # по строке события видно, с каким cwd пришли SessionEnd и следующий SessionStart
-    # (замена сессии при /clear сравнивает их каталоги)
     log(f"{time.strftime('%F %T')} {event} {session_id} source={field(data, 'source')}"
         f" reason={field(data, 'reason')} cwd={field(data, 'cwd')}")
     cwd = field(data, "cwd")

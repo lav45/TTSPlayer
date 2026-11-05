@@ -64,6 +64,7 @@ class SessionRow:
     title: str  # "<project> · <id[:8]>"; project пуст — NO_PROJECT
     open: bool
     id: str
+    empty: bool  # сообщений нет: в строке корзина «Удалить сессию», иначе метла «Очистить»
 
 
 def rows(state: PlayerState) -> list[MessageRow]:
@@ -87,6 +88,7 @@ def session_rows(state: PlayerState) -> list[SessionRow]:
             title=f"{session.project or NO_PROJECT} · {session.id[:8]}",
             open=session.id == state.active,
             id=session.id,
+            empty=session.id not in state.filled,
         )
         for session in state.sessions
     ]
@@ -100,11 +102,6 @@ def tree_rows(state: PlayerState) -> list[SessionRow | MessageRow]:
         if folder.open:
             tree += rows(state)
     return tree
-
-
-def clear_enabled(state: PlayerState) -> bool:
-    """Мусорка очищает активную сессию: без неё ей нечего делать."""
-    return state.active is not None
 
 
 def _clock(position_s: float, length_s: float) -> str:

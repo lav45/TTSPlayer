@@ -7,7 +7,7 @@ from tts_player.model import Message, Sentence
 from tts_player.player import PlayerState
 from tts_player.sessions import Session
 from tts_player.text_speaker import TextState
-from tts_player.view import (MessageRow, SessionRow, clear_enabled, play_pause_enabled,
+from tts_player.view import (MessageRow, SessionRow, play_pause_enabled,
                              play_pause_label, position_label, rows, session_rows,
                              stop_enabled, text_play_enabled,
                              text_play_pause_label, text_position_label, tree_rows)
@@ -24,11 +24,11 @@ def message(task="t", sentences=None, **kw) -> Message:
 
 
 def state(status="idle", current=None, position_s=0.0, length_s=0.0, messages=(),
-          lengths=None, sessions=(), active=None) -> PlayerState:
+          lengths=None, sessions=(), active=None, filled=frozenset()) -> PlayerState:
     messages = list(messages)
     lengths = [0.0] * len(messages) if lengths is None else lengths
     return PlayerState(status, current, position_s, length_s, messages, False, lengths,
-                       list(sessions), active)
+                       list(sessions), active, frozenset(filled))
 
 
 def sentence(recv_s: float) -> Sentence:
@@ -98,18 +98,18 @@ class SessionRowsTest(unittest.TestCase):
     SESSIONS = [Session("1dd2b064-b8fd-4c1e-9a77-000000000001", "TTSReader"),
                 Session("abcdef12-0000-4000-8000-000000000002", "")]
 
-    def test_titles_ids_and_open(self):
-        result = session_rows(state(sessions=self.SESSIONS, active=self.SESSIONS[0].id))
+    def test_titles_ids_open_and_empty(self):
+        """Пустота — по сообщениям сессии, а не по открытости: закрытая с сообщениями — не
+        пустая."""
+        result = session_rows(state(sessions=self.SESSIONS, active=self.SESSIONS[0].id,
+                                    filled={self.SESSIONS[1].id}))
         self.assertEqual(result, [
-            SessionRow("TTSReader · 1dd2b064", True, self.SESSIONS[0].id),
-            SessionRow("— · abcdef12", False, self.SESSIONS[1].id)])
-        self.assertTrue(clear_enabled(
-            state(sessions=self.SESSIONS, active=self.SESSIONS[0].id)))
+            SessionRow("TTSReader · 1dd2b064", True, self.SESSIONS[0].id, True),
+            SessionRow("— · abcdef12", False, self.SESSIONS[1].id, False)])
 
     def test_none_open(self):
         current = state(sessions=self.SESSIONS)
         self.assertEqual([r.open for r in session_rows(current)], [False, False])
-        self.assertFalse(clear_enabled(current))
 
     def test_empty(self):
         self.assertEqual(session_rows(state()), [])
