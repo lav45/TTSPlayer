@@ -1059,7 +1059,8 @@ class Player:
 
     def _on_dictation(self) -> None:
         """Ворота диктовки сменились. Закрылись, когда файл звучит (или ждёт повтора после
-        отказа вывода), — звук стоп, тот же файл запомнен с начала, статус playing; открылись —
+        отказа вывода), — звук стоп, тот же файл запомнен с начала, статус playing; закрылись в
+        любом статусе — играющие другие на паузу (_pause_playing_others); открылись —
         запомненное пускает _follow_status."""
         if self._shut:
             return
@@ -1069,6 +1070,16 @@ class Player:
             self._halt()
             self._start_file(path, base, base)
         self._changed()
+        if self._dictating():
+            self._pause_playing_others()
+
+    def _pause_playing_others(self) -> None:
+        """Диктовка началась: на паузу и тех, кто играет сейчас, хотя плеер уже звучал для
+        других (пауза сообщения или своего текста, удержание, таймер продолжения) — музыку могли
+        включить руками. Уже стоящих MprisPause не трогает; ответа ждут — не повторять."""
+        if self._pause is not None and self._pause_others and not self._pausing:
+            self._pausing = True
+            self._pause.pause_playing(self._on_others_paused)
 
     def _speaking(self) -> bool:
         """Для других плееров плеер звучит: играет сам, держит паузу ради своего текста,

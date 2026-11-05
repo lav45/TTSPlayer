@@ -1869,6 +1869,14 @@ class PlayerDictationTest(PlayerCase):
         self.playback = self.player._playback
         self.player.on_change = self.states.append
 
+    def dictate(self) -> None:
+        """Диктовка началась. Плеер уже звучал для других — её pause_playing (играющих на паузу)
+        отвечен: никто не играл; иначе ответ на паузу начала речи даёт тест."""
+        pending, spoke = len(self.pause._done), self.player._spoke
+        self.gate.set_dictating(True)
+        if len(self.pause._done) > pending and spoke:
+            self.pause.answer(False)
+
     def test_apply_prefs_sets_gate_gap_ms(self) -> None:
         self.player.apply_prefs(Prefs(dictation_gap_ms=4500))
         self.assertEqual(4500, self.gate.gap_ms)
@@ -1888,7 +1896,7 @@ class PlayerDictationTest(PlayerCase):
     def test_close_while_sounding_stops_at_sentence_start_still_playing(self) -> None:
         self.sounding_second_sentence()
         stops = self.playback.stops
-        self.gate.set_dictating(True)
+        self.dictate()
         state = self.state()
         self.assertGreater(self.playback.stops, stops)
         self.assertIsNone(self.playback.playing)
@@ -1898,27 +1906,28 @@ class PlayerDictationTest(PlayerCase):
 
     def test_open_plays_interrupted_sentence_from_its_start(self) -> None:
         self.sounding_second_sentence()
-        self.gate.set_dictating(True)
+        self.dictate()
         self.gate.set_dictating(False)
         self.assertEqual([(A0, 0.0), (A1, 0.0), (A1, 0.0)], self.playback.starts)
         self.assertEqual("playing", self.state().status)
 
     def test_pause_while_closed_stays_paused_after_open_then_play_from_sentence(self) -> None:
         self.sounding_second_sentence()
-        self.gate.set_dictating(True)
+        self.dictate()
         self.player.toggle_play_pause()
         self.assertEqual("paused", self.state().status)
         self.assertAlmostEqual(0.5, self.state().position_s)
         self.gate.set_dictating(False)
         self.assertEqual("paused", self.state().status)
         self.assertEqual(2, len(self.playback.starts))
-        self.player.toggle_play_pause()  # ▶ — пауза пользователя держала других: новой паузы нет
-        self.assertEqual(["pause_playing"], self.pause.calls)
+        self.player.toggle_play_pause()  # ▶ — пауза пользователя держала других: новой паузы нет,
+        # вторая pause_playing — от начала диктовки
+        self.assertEqual(["pause_playing", "pause_playing"], self.pause.calls)
         self.assertEqual([(A1, 0.0)], self.playback.starts[2:])
 
     def test_seek_while_closed_plays_from_new_position_after_open(self) -> None:
         self.sounding_second_sentence()
-        self.gate.set_dictating(True)
+        self.dictate()
         self.player.seek(0.3)
         self.assertEqual(("playing", 2), (self.state().status, len(self.playback.starts)))
         self.assertAlmostEqual(0.3, self.state().position_s)
@@ -1929,7 +1938,7 @@ class PlayerDictationTest(PlayerCase):
 
     def test_hold_while_closed_pauses_at_sentence_start_and_open_stays_silent(self) -> None:
         self.sounding_second_sentence()
-        self.gate.set_dictating(True)
+        self.dictate()
         self.player.hold()
         self.assertEqual("paused", self.state().status)
         self.assertAlmostEqual(0.5, self.state().position_s)
@@ -1939,11 +1948,12 @@ class PlayerDictationTest(PlayerCase):
 
     def test_play_while_still_closed_waits_for_open(self) -> None:
         self.sounding_second_sentence()
-        self.gate.set_dictating(True)
+        self.dictate()
         self.player.toggle_play_pause()
         self.player.toggle_play_pause()
-        # за закрытыми воротами для других плеер звучит: ⏸ и ▶ новой паузы не ставят
-        self.assertEqual(["pause_playing"], self.pause.calls)
+        # за закрытыми воротами для других плеер звучит: ⏸ и ▶ новой паузы не ставят (вторая —
+        # от начала диктовки)
+        self.assertEqual(["pause_playing", "pause_playing"], self.pause.calls)
         self.assertEqual("playing", self.state().status)
         self.assertEqual(2, len(self.playback.starts))
         self.gate.set_dictating(False)
@@ -1951,7 +1961,7 @@ class PlayerDictationTest(PlayerCase):
 
     def test_new_message_starting_by_itself_waits_for_open(self) -> None:
         self.player.start()
-        self.gate.set_dictating(True)
+        self.dictate()
         self.arrive(A0)
         self.pause.answer(False)
         self.assertEqual(("playing", "aa"), (self.state().status, self.task()))
@@ -1962,7 +1972,7 @@ class PlayerDictationTest(PlayerCase):
     def test_click_other_row_while_closed_plays_after_open(self) -> None:
         self.start_with(A0, B0)
         self.pause.answer(False)
-        self.gate.set_dictating(True)
+        self.dictate()
         self.player.play_message(self.state().messages[1])
         self.assertEqual(("playing", "bb"), (self.state().status, self.task()))
         self.assertEqual([A0], self.playback.played)
@@ -1974,7 +1984,7 @@ class PlayerDictationTest(PlayerCase):
         self.arrive(A0)
         self.pause.answer(False)
         self.finish()  # ждём следующее предложение: playing без звука
-        self.gate.set_dictating(True)
+        self.dictate()
         self.arrive(A1)
         self.assertEqual([A0], self.playback.played)
         self.gate.set_dictating(False)
@@ -1985,12 +1995,12 @@ class PlayerDictationTest(PlayerCase):
         self.pause.answer(True)
         self.player._gap_over()
         self.assertEqual([A0], self.playback.played)
-        self.gate.set_dictating(True)
-        self.assertEqual(["pause_playing"], self.pause.calls)
+        self.dictate()
+        self.assertEqual(["pause_playing", "pause_playing"], self.pause.calls)
         self.assertNotIn("_resume_others",
                          [c.args[1].__name__ for c in self.glib.timeout_add.call_args_list])
         self.gate.set_dictating(False)
-        self.assertEqual(["pause_playing"], self.pause.calls)
+        self.assertEqual(["pause_playing", "pause_playing"], self.pause.calls)
         self.assertEqual([A0, A0], self.playback.played)
 
     def resume_timers(self) -> list[Callable[[], bool]]:
@@ -2000,7 +2010,7 @@ class PlayerDictationTest(PlayerCase):
 
     def test_dictation_in_idle_pauses_others_and_resume_after_gap_when_open(self) -> None:
         self.player.start()
-        self.gate.set_dictating(True)
+        self.dictate()
         self.assertEqual(["pause_playing"], self.pause.calls)
         self.pause.answer(True)
         self.assertEqual([], self.glib.timeout_add.call_args_list)  # ни тишины до речи, ни продолжения
@@ -2016,26 +2026,27 @@ class PlayerDictationTest(PlayerCase):
         self.player.open_text()
         self.assertEqual("paused", self.state().status)
         self.assertEqual(["pause_playing"], self.pause.calls)
-        self.gate.set_dictating(True)
+        self.dictate()
         self.assertEqual(["pause_playing", "pause_playing"], self.pause.calls)
 
-    def test_dictation_in_user_pause_no_second_pause_others_stay_paused(self) -> None:
+    def test_dictation_in_user_pause_pauses_playing_others_and_no_resume(self) -> None:
         self.start_with(A0, A1)
         self.pause.answer(True)
         self.player._gap_over()
         self.player.toggle_play_pause()
-        self.gate.set_dictating(True)
+        self.gate.set_dictating(True)  # пауза пользователя, музыку включили руками — и её на паузу
+        self.assertEqual(["pause_playing", "pause_playing"], self.pause.calls)
+        self.pause.answer(True)
         self.gate.set_dictating(False)
-        self.assertEqual(["pause_playing"], self.pause.calls)
         self.assertEqual([], self.resume_timers())
 
-    def test_dictation_during_speech_no_second_pause_resume_after_speech_ends(self) -> None:
+    def test_dictation_during_speech_resume_after_speech_ends(self) -> None:
         self.start_with(A0, A1)
         self.pause.answer(True)
         self.player._gap_over()
-        self.gate.set_dictating(True)
+        self.dictate()
         self.gate.set_dictating(False)
-        self.assertEqual(["pause_playing"], self.pause.calls)
+        self.assertEqual(["pause_playing", "pause_playing"], self.pause.calls)
         self.assertEqual([A0, A0], self.playback.played)
         self.assertEqual([], self.resume_timers())
         self.finish()
@@ -2045,13 +2056,13 @@ class PlayerDictationTest(PlayerCase):
         self.assertEqual("idle", self.state().status)
         self.assertEqual(1, len(self.resume_timers()))
         self.resume_timers()[-1]()
-        self.assertEqual(["pause_playing", "resume"], self.pause.calls)
+        self.assertEqual(["pause_playing", "pause_playing", "resume"], self.pause.calls)
 
     def test_pause_during_dictation_others_stay_paused_until_stop(self) -> None:
         self.start_with(A0, A1)
         self.pause.answer(True)
         self.player._gap_over()
-        self.gate.set_dictating(True)
+        self.dictate()
         self.player.toggle_play_pause()
         self.assertEqual("paused", self.state().status)
         self.assertEqual([], self.resume_timers())
@@ -2059,15 +2070,15 @@ class PlayerDictationTest(PlayerCase):
         self.assertEqual([], self.resume_timers())
         self.player.stop()
         self.assertEqual(1, len(self.resume_timers()))
-        self.assertEqual(["pause_playing"], self.pause.calls)
+        self.assertEqual(["pause_playing", "pause_playing"], self.pause.calls)
         self.resume_timers()[-1]()
-        self.assertEqual(["pause_playing", "resume"], self.pause.calls)
+        self.assertEqual(["pause_playing", "pause_playing", "resume"], self.pause.calls)
 
     def test_new_message_during_dictation_sounds_after_open_others_wait_for_its_end(self) -> None:
         """Озвучка, начатая за воротами, — та же речь для других: второй паузы и тишины до
         речи нет, звук с открытием ворот, другие ждут конца озвучки."""
         self.player.start()
-        self.gate.set_dictating(True)
+        self.dictate()
         self.pause.answer(True)
         self.arrive(A0)
         self.assertEqual([], self.playback.played)
@@ -2088,7 +2099,7 @@ class PlayerDictationTest(PlayerCase):
         gate_glib.timeout_add.return_value = 7
         self.gate.gap_ms = 2000
         self.player.start()
-        self.gate.set_dictating(True)
+        self.dictate()
         self.pause.answer(True)
         self.gate.set_dictating(False)
         self.assertTrue(self.gate.closed())
@@ -2104,7 +2115,7 @@ class PlayerDictationTest(PlayerCase):
 
     def test_pause_others_unchecked_during_dictation_releases_at_once(self) -> None:
         self.player.start()
-        self.gate.set_dictating(True)
+        self.dictate()
         self.pause.answer(True)
         self.player.apply_prefs(Prefs(pause_others=False))
         self.assertEqual(["pause_playing", "resume"], self.pause.calls)
@@ -2115,14 +2126,14 @@ class PlayerDictationTest(PlayerCase):
     def test_pause_others_off_dictation_does_not_pause_others(self) -> None:
         self.player.apply_prefs(Prefs(pause_others=False))
         self.player.start()
-        self.gate.set_dictating(True)
+        self.dictate()
         self.gate.set_dictating(False)
         self.assertEqual([], self.pause.calls)
 
     def test_close_during_output_retry_cancels_retry_and_replays_sentence_after_open(self) -> None:
         self.sounding_second_sentence()
         self.playback.fail("no output", True)
-        self.gate.set_dictating(True)
+        self.dictate()
         self.glib.source_remove.assert_any_call(42)
         self.assertAlmostEqual(0.5, self.state().position_s)
         self.gate.set_dictating(False)
@@ -2132,7 +2143,7 @@ class PlayerDictationTest(PlayerCase):
         self.sounding_second_sentence()
         self.player.shutdown()
         stops, count = self.playback.stops, len(self.states)
-        self.gate.set_dictating(True)
+        self.dictate()
         self.gate.set_dictating(False)
         self.assertEqual((stops, count, 2), (self.playback.stops, len(self.states),
                                              len(self.playback.starts)))
