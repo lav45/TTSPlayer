@@ -565,6 +565,9 @@ class SettingsScreenTest(unittest.TestCase):
                                    self.text)
         self.addCleanup(self.window.destroy)
 
+    def test_default_size_is_users_stretched_size(self) -> None:
+        self.assertEqual((661, 506), self.window.get_default_size())
+
     def test_window_icon_is_tray_icon(self) -> None:
         self.assertEqual("audio-x-generic", self.window.get_icon_name())
 

@@ -155,6 +155,9 @@ class PlayerWindow(Gtk.Window):
     REFRESH_MS — позиция играющего файла сама on_change не вызывает. Закрытие прячет окно в трей.
     """
     REFRESH_MS = 250
+    # размер окна при старте, логические пиксели: тот, до которого его растягивал пользователь
+    DEFAULT_WIDTH = 661
+    DEFAULT_HEIGHT = 506
     SAVED_HIDE_MS = 2000  # «Настройки сохранены» гаснет само; ошибка остаётся до закрытия экрана
     TRACK_INDENT = 28  # отступ дорожки от левого края: под значком папки
     SPEED_STEP = 0.1
@@ -182,7 +185,7 @@ class PlayerWindow(Gtk.Window):
         # сообщения последнего состояния: строки равны по тексту, а объекты Message могут быть
         # новыми, поэтому снимок обновляется на каждом состоянии, а не только при перестройке
         self._shown_messages: list[Message] = []
-        self.set_default_size(420, 360)
+        self.set_default_size(self.DEFAULT_WIDTH, self.DEFAULT_HEIGHT)
         self.set_icon_name(APP_ICON)
 
         self.slider = SeekSlider(player.seek)
