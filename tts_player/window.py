@@ -35,14 +35,15 @@ FOLDER_OPEN_ARROW = "▾"
 FOLDER_CLOSED_ARROW = "▸"
 FOLDER_OPEN_ICON = "folder-open-symbolic"
 FOLDER_CLOSED_ICON = "folder-symbolic"
-# кнопка в строке сессии: есть сообщения — «очистить», после очистки на её месте «удалить»,
-# второй щелчок убирает сессию из списка
-CLEAR_SESSION_LABEL = "очистить"
+# ссылка в строке сессии — текст, а не кнопка: строка не выше строки дорожки. Есть сообщения —
+# «[ очистить ]», после очистки на её месте «[ удалить ]», второй щелчок убирает сессию из списка
+SESSION_LINK = "session-link"  # имя виджета ссылки: тесты отличают её от заголовка
+CLEAR_SESSION_LINK = "[\u00a0очистить\u00a0]"
 CLEAR_SESSION_TIP = "Очистить сообщения сессии"
-REMOVE_SESSION_LABEL = "удалить"
+REMOVE_SESSION_LINK = "[\u00a0удалить\u00a0]"
 REMOVE_SESSION_TIP = "Удалить сессию"
-# одна ширина у обеих надписей: второй щелчок по тому же месту попадает в «удалить»
-SESSION_BUTTON_CHARS = max(len(CLEAR_SESSION_LABEL), len(REMOVE_SESSION_LABEL))
+# одна ширина у обеих ссылок, текст по центру: второй щелчок по тому же месту попадает в «удалить»
+SESSION_LINK_CHARS = max(len(CLEAR_SESSION_LINK), len(REMOVE_SESSION_LINK))
 SAVED_TEXT = "Настройки сохранены"
 STATUS_SUCCESS = "success"
 STATUS_ERROR = "error"
@@ -132,8 +133,8 @@ class PlayerWindow(Gtk.Window):
 
     "main" сверху вниз: ряд служебных значков — слева «Настройки», справа «Озвучить свой
     текст»; дерево сессий — папки (открыта одна или ни одной: открытая — активная), справа в
-    строке папки — кнопка «очистить» (у сессии есть сообщения) или «удалить» (сообщений
-    нет), дорожки открытой — под её заголовком с отступом; ползунок позиции; ряд со
+    строке папки — ссылка «[ очистить ]» (у сессии есть сообщения) или «[ удалить ]»
+    (сообщений нет), дорожки открытой — под её заголовком с отступом; ползунок позиции; ряд со
     временем слева, ⏹ и play/pause справа (play/pause — крайняя справа).
     "settings": хвост очереди (PlayerSettings), голос и скорость claude-tts
     (DaemonSettings); «Сохранить» пишет их и остаётся на экране, итог — в блоке внизу; стрелка
@@ -628,8 +629,8 @@ class PlayerWindow(Gtk.Window):
         label.set_attributes(attributes)
 
     def _folder_row(self, item: SessionRow) -> Gtk.Box:
-        """▾/▸, значок папки, «проект · id» (открытая — жирным), справа «очистить» или «удалить».
-        Щелчок по кнопке строку не активирует: папка не открывается и не закрывается."""
+        """▾/▸, значок папки, «проект · id» (открытая — жирным), справа ссылка «[ очистить ]» или «[ удалить ]».
+        Щелчок по ссылке строку не активирует: папка не открывается и не закрывается."""
         arrow = Gtk.Label(label=FOLDER_OPEN_ARROW if item.open else FOLDER_CLOSED_ARROW)
         icon = Gtk.Image.new_from_icon_name(
             FOLDER_OPEN_ICON if item.open else FOLDER_CLOSED_ICON, Gtk.IconSize.MENU)
@@ -640,22 +641,49 @@ class PlayerWindow(Gtk.Window):
         line.pack_start(arrow, False, False, 0)
         line.pack_start(icon, False, False, 0)
         line.pack_start(title, True, True, 0)
-        line.pack_end(self._session_button(item), False, False, 0)
+        line.pack_end(self._session_link(item), False, False, 0)
         return line
 
-    def _session_button(self, item: SessionRow) -> Gtk.Button:
-        """«очистить» чистит сообщения сессии; у пустой на её месте «удалить» — убрать сессию
-        из списка (Player.remove_session), даже если её чат ещё открыт."""
+    def _session_link(self, item: SessionRow) -> Gtk.EventBox:
+        """«[ очистить ]» чистит сообщения сессии; у пустой на её месте «[ удалить ]» — убрать
+        сессию из списка (Player.remove_session), даже если её чат ещё открыт. Вид — ссылка
+        (<a> в разметке), щелчок принимает EventBox поверх текста: нажатие и отпускание не
+        доходят до строки списка, и папка не открывается и не закрывается."""
         if item.empty:
-            label, tooltip = REMOVE_SESSION_LABEL, REMOVE_SESSION_TIP
+            text, tooltip = REMOVE_SESSION_LINK, REMOVE_SESSION_TIP
             command = lambda: self._player.remove_session(item.id)  # noqa: E731
         else:
-            label, tooltip = CLEAR_SESSION_LABEL, CLEAR_SESSION_TIP
+            text, tooltip = CLEAR_SESSION_LINK, CLEAR_SESSION_TIP
             command = lambda: self._player.clear(item.id)  # noqa: E731
-        button = self._button(label, command)
-        button.get_child().set_width_chars(SESSION_BUTTON_CHARS)
-        button.set_tooltip_text(tooltip)
-        return button
+        label = Gtk.Label(width_chars=SESSION_LINK_CHARS, xalign=0.5)
+        label.set_markup(f'<a href="{SESSION_LINK}">{GLib.markup_escape_text(text)}</a>')
+        link = Gtk.EventBox(above_child=True)  # своё окно: курсор только над ссылкой
+        link.set_name(SESSION_LINK)
+        link.add(label)
+        link.set_tooltip_text(tooltip)
+        link.connect("button-press-event", self._on_link_press)
+        link.connect("button-release-event",
+                     lambda _box, event: self._on_link_release(event, command))
+        link.connect("realize", self._on_link_realize)
+        return link
+
+    @staticmethod
+    def _on_link_press(_box, event: Gdk.EventButton) -> bool:
+        """Нажатие левой — ссылки: строке списка не передаётся."""
+        return event.button == Gdk.BUTTON_PRIMARY
+
+    @staticmethod
+    def _on_link_release(event: Gdk.EventButton, command: Callable[[], None]) -> bool:
+        if event.button != Gdk.BUTTON_PRIMARY:
+            return False
+        command()
+        return True
+
+    @staticmethod
+    def _on_link_realize(box: Gtk.EventBox) -> None:
+        """Над ссылкой — курсор-рука, как над ссылкой в браузере."""
+        display = box.get_display()
+        box.get_window().set_cursor(Gdk.Cursor.new_from_name(display, "pointer"))
 
     def _message_row(self, item: MessageRow) -> Gtk.Box:
         """С отступом под заголовком папки: первые слова, справа время и длительность."""

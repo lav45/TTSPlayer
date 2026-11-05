@@ -64,7 +64,7 @@ class SessionRow:
     title: str  # "<project> · <id[:8]>"; project пуст — NO_PROJECT
     open: bool
     id: str
-    empty: bool  # сообщений нет: в строке кнопка «удалить», иначе «очистить»
+    empty: bool  # сообщений нет: в строке ссылка «[ удалить ]», иначе «[ очистить ]»
 
 
 def rows(state: PlayerState) -> list[MessageRow]:
