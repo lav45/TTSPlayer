@@ -240,35 +240,38 @@ class PlayerWindowTest(unittest.TestCase):
         self.assertEqual(Gtk.PackType.END, box.child_get_property(buttons[0], "pack-type"))
         return buttons[0]
 
-    def test_session_with_messages_has_broom_that_clears_it(self) -> None:
+    def test_session_with_messages_has_clear_that_clears_it(self) -> None:
         button = self.session_button(0)
-        self.assertEqual(("edit-clear-all-symbolic", "Очистить сообщения сессии"),
-                         (icon_name(button), button.get_tooltip_text()))
+        self.assertEqual(("очистить", "Очистить сообщения сессии"),
+                         (button.get_label(), button.get_tooltip_text()))
         self.player.calls.clear()
         button.clicked()
         self.assertEqual([("clear", SESSIONS[0].id)], self.player.calls)  # папка не закрыта
 
-    def test_empty_session_has_trash_that_removes_it(self) -> None:
+    def test_empty_session_has_remove_that_removes_it(self) -> None:
         button = self.session_button(4)
-        self.assertEqual(("user-trash-symbolic", "Удалить сессию"),
-                         (icon_name(button), button.get_tooltip_text()))
+        self.assertEqual(("удалить", "Удалить сессию"),
+                         (button.get_label(), button.get_tooltip_text()))
         self.player.calls.clear()
         button.clicked()
         self.assertEqual([("remove_session", SESSIONS[1].id)], self.player.calls)
 
-    def test_closed_session_with_messages_has_broom(self) -> None:
+    def test_closed_session_with_messages_has_clear(self) -> None:
         self.player.change(state("idle", None, [], sessions=SESSIONS, filled={SESSIONS[1].id}))
-        self.assertEqual(["user-trash-symbolic", "edit-clear-all-symbolic"],
-                         [icon_name(self.session_button(i)) for i in (0, 1)])
+        self.assertEqual(["удалить", "очистить"],
+                         [self.session_button(i).get_label() for i in (0, 1)])
         self.player.calls.clear()
         self.session_button(1).clicked()
         self.assertEqual([("clear", SESSIONS[1].id)], self.player.calls)
 
     def test_second_click_after_clear_removes_session(self) -> None:
-        """Метла очистила — на её месте корзина: второй щелчок убирает сессию."""
+        """«очистить» сработало — на её месте «удалить» той же ширины: второй щелчок по тому же
+        месту убирает сессию."""
         self.player.calls.clear()
         self.session_button(0).clicked()
+        width = self.session_button(0).get_preferred_width()
         self.player.change(self.open_first(None, "idle", messages=[]))
+        self.assertEqual(width, self.session_button(0).get_preferred_width())
         self.session_button(0).clicked()
         self.assertEqual([("clear", SESSIONS[0].id), ("remove_session", SESSIONS[0].id)],
                          self.player.calls)

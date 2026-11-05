@@ -35,12 +35,14 @@ FOLDER_OPEN_ARROW = "▾"
 FOLDER_CLOSED_ARROW = "▸"
 FOLDER_OPEN_ICON = "folder-open-symbolic"
 FOLDER_CLOSED_ICON = "folder-symbolic"
-# кнопка в строке сессии: есть сообщения — метла, после очистки на её месте корзина,
+# кнопка в строке сессии: есть сообщения — «очистить», после очистки на её месте «удалить»,
 # второй щелчок убирает сессию из списка
-CLEAR_SESSION_ICON = "edit-clear-all-symbolic"
+CLEAR_SESSION_LABEL = "очистить"
 CLEAR_SESSION_TIP = "Очистить сообщения сессии"
-REMOVE_SESSION_ICON = "user-trash-symbolic"
+REMOVE_SESSION_LABEL = "удалить"
 REMOVE_SESSION_TIP = "Удалить сессию"
+# одна ширина у обеих надписей: второй щелчок по тому же месту попадает в «удалить»
+SESSION_BUTTON_CHARS = max(len(CLEAR_SESSION_LABEL), len(REMOVE_SESSION_LABEL))
 SAVED_TEXT = "Настройки сохранены"
 STATUS_SUCCESS = "success"
 STATUS_ERROR = "error"
@@ -130,8 +132,8 @@ class PlayerWindow(Gtk.Window):
 
     "main" сверху вниз: ряд служебных значков — слева «Настройки», справа «Озвучить свой
     текст»; дерево сессий — папки (открыта одна или ни одной: открытая — активная), справа в
-    строке папки — метла «Очистить» (у сессии есть сообщения) или корзина «Удалить сессию»
-    (сообщений нет), дорожки открытой — под её заголовком с отступом; ползунок позиции; ряд со
+    строке папки — кнопка «очистить» (у сессии есть сообщения) или «удалить» (сообщений
+    нет), дорожки открытой — под её заголовком с отступом; ползунок позиции; ряд со
     временем слева, ⏹ и play/pause справа (play/pause — крайняя справа).
     "settings": хвост очереди (PlayerSettings), голос и скорость claude-tts
     (DaemonSettings); «Сохранить» пишет их и остаётся на экране, итог — в блоке внизу; стрелка
@@ -626,7 +628,7 @@ class PlayerWindow(Gtk.Window):
         label.set_attributes(attributes)
 
     def _folder_row(self, item: SessionRow) -> Gtk.Box:
-        """▾/▸, значок папки, «проект · id» (открытая — жирным), справа метла или корзина.
+        """▾/▸, значок папки, «проект · id» (открытая — жирным), справа «очистить» или «удалить».
         Щелчок по кнопке строку не активирует: папка не открывается и не закрывается."""
         arrow = Gtk.Label(label=FOLDER_OPEN_ARROW if item.open else FOLDER_CLOSED_ARROW)
         icon = Gtk.Image.new_from_icon_name(
@@ -642,13 +644,18 @@ class PlayerWindow(Gtk.Window):
         return line
 
     def _session_button(self, item: SessionRow) -> Gtk.Button:
-        """Метла чистит сообщения сессии; у пустой на её месте корзина — убрать сессию из
-        списка (Player.remove_session), даже если её чат ещё открыт."""
+        """«очистить» чистит сообщения сессии; у пустой на её месте «удалить» — убрать сессию
+        из списка (Player.remove_session), даже если её чат ещё открыт."""
         if item.empty:
-            return self._icon_button(REMOVE_SESSION_ICON, REMOVE_SESSION_TIP,
-                                     lambda: self._player.remove_session(item.id))
-        return self._icon_button(CLEAR_SESSION_ICON, CLEAR_SESSION_TIP,
-                                 lambda: self._player.clear(item.id))
+            label, tooltip = REMOVE_SESSION_LABEL, REMOVE_SESSION_TIP
+            command = lambda: self._player.remove_session(item.id)  # noqa: E731
+        else:
+            label, tooltip = CLEAR_SESSION_LABEL, CLEAR_SESSION_TIP
+            command = lambda: self._player.clear(item.id)  # noqa: E731
+        button = self._button(label, command)
+        button.get_child().set_width_chars(SESSION_BUTTON_CHARS)
+        button.set_tooltip_text(tooltip)
+        return button
 
     def _message_row(self, item: MessageRow) -> Gtk.Box:
         """С отступом под заголовком папки: первые слова, справа время и длительность."""
