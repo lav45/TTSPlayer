@@ -265,7 +265,10 @@ class PlayerWindowTest(unittest.TestCase):
         link = self.session_link(0)
         self.assertEqual(("[\u00a0очистить\u00a0]", "Очистить сообщения сессии"),
                          (self.link_text(link), link.get_tooltip_text()))
-        self.assertIn("<a ", link.get_child().get_label())
+        label = link.get_child()
+        self.assertTrue(label.get_state_flags() & Gtk.StateFlags.LINK)  # цвет ссылки темы
+        self.assertIsNone(label.get_attributes())  # без подчёркивания
+        self.assertNotIn("<a", label.get_label())
         self.player.calls.clear()
         self.click(link)
         self.assertEqual([("clear", SESSIONS[0].id)], self.player.calls)  # папка не закрыта

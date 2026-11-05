@@ -646,8 +646,8 @@ class PlayerWindow(Gtk.Window):
 
     def _session_link(self, item: SessionRow) -> Gtk.EventBox:
         """«[ очистить ]» чистит сообщения сессии; у пустой на её месте «[ удалить ]» — убрать
-        сессию из списка (Player.remove_session), даже если её чат ещё открыт. Вид — ссылка
-        (<a> в разметке), щелчок принимает EventBox поверх текста: нажатие и отпускание не
+        сессию из списка (Player.remove_session), даже если её чат ещё открыт. Вид — цвет ссылки
+        из темы без подчёркивания (состояние LINK, а не <a>: у <a> GTK3 подчёркивает), щелчок принимает EventBox поверх текста: нажатие и отпускание не
         доходят до строки списка, и папка не открывается и не закрывается."""
         if item.empty:
             text, tooltip = REMOVE_SESSION_LINK, REMOVE_SESSION_TIP
@@ -655,8 +655,8 @@ class PlayerWindow(Gtk.Window):
         else:
             text, tooltip = CLEAR_SESSION_LINK, CLEAR_SESSION_TIP
             command = lambda: self._player.clear(item.id)  # noqa: E731
-        label = Gtk.Label(width_chars=SESSION_LINK_CHARS, xalign=0.5)
-        label.set_markup(f'<a href="{SESSION_LINK}">{GLib.markup_escape_text(text)}</a>')
+        label = Gtk.Label(label=text, width_chars=SESSION_LINK_CHARS, xalign=0.5)
+        label.set_state_flags(Gtk.StateFlags.LINK, False)
         link = Gtk.EventBox(above_child=True)  # своё окно: курсор только над ссылкой
         link.set_name(SESSION_LINK)
         link.add(label)
