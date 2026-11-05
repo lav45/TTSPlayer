@@ -42,7 +42,7 @@ CLEAR_SESSION_LINK = "[\u00a0очистить\u00a0]"
 CLEAR_SESSION_TIP = "Очистить сообщения сессии"
 REMOVE_SESSION_LINK = "[\u00a0удалить\u00a0]"
 REMOVE_SESSION_TIP = "Удалить сессию"
-# одна ширина у обеих ссылок, текст по центру: второй щелчок по тому же месту попадает в «удалить»
+# одна ширина у обеих ссылок, текст прижат вправо: второй щелчок по тому же месту попадает в «удалить»
 SESSION_LINK_CHARS = max(len(CLEAR_SESSION_LINK), len(REMOVE_SESSION_LINK))
 SAVED_TEXT = "Настройки сохранены"
 STATUS_SUCCESS = "success"
@@ -655,7 +655,7 @@ class PlayerWindow(Gtk.Window):
         else:
             text, tooltip = CLEAR_SESSION_LINK, CLEAR_SESSION_TIP
             command = lambda: self._player.clear(item.id)  # noqa: E731
-        label = Gtk.Label(label=text, width_chars=SESSION_LINK_CHARS, xalign=0.5)
+        label = Gtk.Label(label=text, width_chars=SESSION_LINK_CHARS, xalign=1.0)
         label.set_state_flags(Gtk.StateFlags.LINK, False)
         link = Gtk.EventBox(above_child=True)  # своё окно: курсор только над ссылкой
         link.set_name(SESSION_LINK)

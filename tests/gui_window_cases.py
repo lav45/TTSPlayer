@@ -269,6 +269,7 @@ class PlayerWindowTest(unittest.TestCase):
         self.assertTrue(label.get_state_flags() & Gtk.StateFlags.LINK)  # цвет ссылки темы
         self.assertIsNone(label.get_attributes())  # без подчёркивания
         self.assertNotIn("<a", label.get_label())
+        self.assertEqual(1.0, label.get_xalign())  # текст прижат к правому краю
         self.player.calls.clear()
         self.click(link)
         self.assertEqual([("clear", SESSIONS[0].id)], self.player.calls)  # папка не закрыта
