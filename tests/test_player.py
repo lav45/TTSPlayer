@@ -353,22 +353,6 @@ class PlayerOutputAndExitTest(PlayerCase):
         self.finish()
         self.assertEqual(B0, self.playback.played[-1])
 
-    def test_new_message_after_clear_and_restart_plays_all_sentences(self) -> None:
-        """Очистка, выход, старт: новые задачи идут после доставленных до очистки — новое
-        сообщение растёт, а не завершено с первого предложения."""
-        self.start_with(A0, B0)
-        self.arrive(C0)
-        self.player.clear("S")
-        self.player.shutdown()
-        self.restart()
-        self.arrive("1000000000000000006_ee_tts_queue_S_ee_s0.wav")
-        message = self.state().current
-        self.assertFalse(self.player._queue.is_complete(message))
-        self.finish()
-        self.assertFalse(message.heard)
-        self.arrive("1000000000000000007_ee_tts_queue_S_ee_s1.wav")
-        self.assertEqual("1000000000000000007_ee_tts_queue_S_ee_s1.wav", self.playback.played[-1])
-        self.assertEqual(4, len(self.daemon.puts))  # aa, bb, cc, ee — без повторной задачи
 
     def test_heard_message_is_saved_without_files(self) -> None:
         self.start_with(A0, B0)
@@ -843,7 +827,8 @@ class PlayerButtonsTest(PlayerCase):
     def test_play_message_not_in_queue_changes_nothing(self) -> None:
         self.start_with(A0, B0)
         stale = self.player._queue.messages[1]
-        self.player.clear("S")
+        self.player.remove_session("S")
+        self.player.add_session("S", "/w/proj")
         self.arrive(C0)
         starts = list(self.playback.starts)
         token = self.task()
@@ -912,22 +897,12 @@ class PlayerButtonsTest(PlayerCase):
         self.player.seek(-1)
         self.assertEqual(0.0, self.state().position_s)
 
-    def test_clear_empties_store_and_next_sentence_plays(self) -> None:
-        self.start_with(A0, A1, B0)
-        self.player.clear("S")
-        state = self.state()
-        self.assertEqual(("idle", None, []), (state.status, state.current, state.messages))
-        self.assertIsNone(self.playback.playing)
-        self.assertEqual([], list(self.store_dir.iterdir()))
-        self.arrive(C0)
-        self.assertEqual(("playing", "cc"), (self.state().status, self.task()))
-        self.assertEqual(C0, self.playback.played[-1])
 
     def test_on_change_after_each_command(self) -> None:
         self.start_with(A0, A1, B0)
         commands = [self.player.toggle_play_pause, self.player.toggle_play_pause,
                     lambda: self.player.play_message(self.player._queue.messages[1]),
-                    lambda: self.player.seek(0.2), lambda: self.player.clear("S")]
+                    lambda: self.player.seek(0.2), lambda: self.player.remove_session("S")]
         for command in commands:
             count = len(self.states)
             command()
@@ -2840,15 +2815,6 @@ class PlayerSessionsTest(PlayerCase):
         self.assertEqual((["S"], ["x"]), ([s.id for s in player.state().sessions],
                                           [m.text for m in player.state().messages]))
 
-    def test_clear_removes_only_active_session(self) -> None:
-        b_file = self.b_playing()
-        self.player.select_session("S")
-        self.arrive(A0)
-        self.player.clear("S")
-        self.assertEqual(([], False, "S"),
-                         (self.state().messages, self.path(A0).exists(), self.state().active))
-        self.assertEqual(["text b1"], [m.text for m in self.messages("B")])
-        self.assertTrue(b_file.exists())
 
     def test_remove_inactive_deletes_its_files_and_active_plays_on(self) -> None:
         b_file = self.b_playing()
@@ -2912,22 +2878,7 @@ class PlayerSessionsTest(PlayerCase):
             self.player.clear_session("nope", "/w/proj")
         self.assertEqual("S", self.state().active)
 
-    def test_clear_messages_of_closed_session_keeps_active_playing(self) -> None:
-        b_file = self.b_playing()
-        self.player.select_session("S")
-        self.arrive(A0)
-        self.player.clear("B")
-        self.assertEqual([], self.messages("B"))
-        self.assertFalse(b_file.exists())
-        self.assertEqual(("playing", "S", self.path(A0)),
-                         (self.state().status, self.state().active, self.playback.playing))
 
-    def test_state_marks_sessions_with_messages(self) -> None:
-        self.b_playing()
-        self.player.select_session("S")
-        self.assertEqual(frozenset({"B"}), self.state().filled)
-        self.player.clear("B")
-        self.assertEqual(frozenset(), self.state().filled)
 
     def test_first_session_in_empty_list_becomes_active(self) -> None:
         self.player.remove_session("S")

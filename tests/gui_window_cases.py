@@ -48,10 +48,10 @@ def message(task: str) -> Message:
 
 def state(status: str, current: Message | None, messages: list[Message],
           position_s: float = 0.0, sessions: tuple = (),
-          active: str | None = None, filled: frozenset = frozenset()) -> PlayerState:
+          active: str | None = None) -> PlayerState:
     length = 0.0 if current is None else 10.0
     return PlayerState(status, current, position_s, length, messages, False,
-                       [10.0] * len(messages), list(sessions), active, frozenset(filled))
+                       [10.0] * len(messages), list(sessions), active)
 
 
 class FakePlayer:
@@ -82,9 +82,6 @@ class FakePlayer:
 
     def seek(self, position_s: float) -> None:
         self.calls.append(("seek", position_s))
-
-    def clear(self, session_id: str) -> None:
-        self.calls.append(("clear", session_id))
 
     def play_message(self, message: Message) -> None:
         self.calls.append(("play_message", message))
@@ -219,7 +216,7 @@ class PlayerWindowTest(unittest.TestCase):
                    messages: list[Message] | None = None, position_s: float = 3.0) -> PlayerState:
         messages = [self.a, self.b, self.c] if messages is None else messages
         return state(status, current, messages, position_s, sessions=SESSIONS,
-                     active=SESSIONS[0].id, filled={SESSIONS[0].id} if messages else set())
+                     active=SESSIONS[0].id)
 
     def test_play_pause_button_calls_player(self) -> None:
         self.player.calls.clear()
@@ -261,10 +258,13 @@ class PlayerWindowTest(unittest.TestCase):
             Gtk.main_do_event(event)
             flush()
 
-    def test_session_with_messages_has_clear_link_that_clears_it(self) -> None:
+    def test_every_session_has_remove_link_that_asks_first(self) -> None:
+        """У открытой с сообщениями и у закрытой — одна ссылка «[ удалить ]»; щелчок только
+        открывает подтверждение, папка не закрыта."""
+        self.assertEqual(["[\u00a0удалить\u00a0]"] * 2,
+                         [self.link_text(self.session_link(i)) for i in (0, 4)])
         link = self.session_link(0)
-        self.assertEqual(("[\u00a0очистить\u00a0]", "Очистить сообщения сессии"),
-                         (self.link_text(link), link.get_tooltip_text()))
+        self.assertEqual("Удалить сессию", link.get_tooltip_text())
         label = link.get_child()
         self.assertTrue(label.get_state_flags() & Gtk.StateFlags.LINK)  # цвет ссылки темы
         self.assertIsNone(label.get_attributes())  # без подчёркивания
@@ -272,7 +272,37 @@ class PlayerWindowTest(unittest.TestCase):
         self.assertEqual(1.0, label.get_xalign())  # текст прижат к правому краю
         self.player.calls.clear()
         self.click(link)
-        self.assertEqual([("clear", SESSIONS[0].id)], self.player.calls)  # папка не закрыта
+        dialog = self.window.remove_dialog
+        self.assertIsNotNone(dialog)
+        self.addCleanup(dialog.destroy)
+        self.assertEqual("Удалить сессию «TTSReader · 1dd2b064»?", dialog.get_property("text"))
+        self.assertTrue(dialog.get_modal())
+        self.assertIs(self.window, dialog.get_transient_for())
+        self.assertEqual([], self.player.calls)
+
+    def test_remove_confirmed_removes_session(self) -> None:
+        self.click(self.session_link(4))
+        self.player.calls.clear()
+        self.window.remove_dialog.get_widget_for_response(Gtk.ResponseType.ACCEPT).clicked()
+        self.assertEqual([("remove_session", SESSIONS[1].id)], self.player.calls)
+        self.assertIsNone(self.window.remove_dialog)
+
+    def test_remove_cancelled_or_closed_keeps_session(self) -> None:
+        self.player.calls.clear()
+        self.click(self.session_link(0))
+        self.window.remove_dialog.get_widget_for_response(Gtk.ResponseType.CANCEL).clicked()
+        self.click(self.session_link(0))
+        self.window.remove_dialog.response(Gtk.ResponseType.DELETE_EVENT)  # Esc, крестик
+        self.assertEqual([], self.player.calls)
+        self.assertIsNone(self.window.remove_dialog)
+
+    def test_remove_dialog_defaults_to_cancel(self) -> None:
+        """Enter в окне — «Отмена»: случайное нажатие сессию не удаляет."""
+        self.click(self.session_link(0))
+        dialog = self.window.remove_dialog
+        self.addCleanup(dialog.destroy)
+        cancel = dialog.get_widget_for_response(Gtk.ResponseType.CANCEL)
+        self.assertTrue(cancel.has_default())
 
     def test_session_link_does_not_make_folder_row_taller_than_track_row(self) -> None:
         self.window.show_all()
@@ -280,34 +310,6 @@ class PlayerWindowTest(unittest.TestCase):
         self.assertFalse(any(isinstance(c, Gtk.Button) for c in self.row_box(0).get_children()))
         self.assertEqual(self.row_box(1).get_preferred_height(),
                          self.row_box(0).get_preferred_height())
-
-    def test_empty_session_has_remove_link_that_removes_it(self) -> None:
-        link = self.session_link(4)
-        self.assertEqual(("[\u00a0удалить\u00a0]", "Удалить сессию"),
-                         (self.link_text(link), link.get_tooltip_text()))
-        self.player.calls.clear()
-        self.click(link)
-        self.assertEqual([("remove_session", SESSIONS[1].id)], self.player.calls)
-
-    def test_closed_session_with_messages_has_clear_link(self) -> None:
-        self.player.change(state("idle", None, [], sessions=SESSIONS, filled={SESSIONS[1].id}))
-        self.assertEqual(["[\u00a0удалить\u00a0]", "[\u00a0очистить\u00a0]"],
-                         [self.link_text(self.session_link(i)) for i in (0, 1)])
-        self.player.calls.clear()
-        self.click(self.session_link(1))
-        self.assertEqual([("clear", SESSIONS[1].id)], self.player.calls)
-
-    def test_second_click_after_clear_removes_session(self) -> None:
-        """«[ очистить ]» сработало — на её месте «[ удалить ]» той же ширины: второй щелчок по
-        тому же месту убирает сессию."""
-        self.player.calls.clear()
-        self.click(self.session_link(0))
-        width = self.session_link(0).get_preferred_width()
-        self.player.change(self.open_first(None, "idle", messages=[]))
-        self.assertEqual(width, self.session_link(0).get_preferred_width())
-        self.click(self.session_link(0))
-        self.assertEqual([("clear", SESSIONS[0].id), ("remove_session", SESSIONS[0].id)],
-                         self.player.calls)
 
     def row_box(self, index: int) -> Gtk.Box:
         return self.window.tree.get_row_at_index(index).get_child()

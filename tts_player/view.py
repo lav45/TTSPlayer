@@ -64,7 +64,6 @@ class SessionRow:
     title: str  # "<project> · <id[:8]>"; project пуст — NO_PROJECT
     open: bool
     id: str
-    empty: bool  # сообщений нет: в строке ссылка «[ удалить ]», иначе «[ очистить ]»
 
 
 def rows(state: PlayerState) -> list[MessageRow]:
@@ -88,7 +87,6 @@ def session_rows(state: PlayerState) -> list[SessionRow]:
             title=f"{session.project or NO_PROJECT} · {session.id[:8]}",
             open=session.id == state.active,
             id=session.id,
-            empty=session.id not in state.filled,
         )
         for session in state.sessions
     ]

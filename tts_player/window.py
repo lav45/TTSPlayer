@@ -35,15 +35,15 @@ FOLDER_OPEN_ARROW = "▾"
 FOLDER_CLOSED_ARROW = "▸"
 FOLDER_OPEN_ICON = "folder-open-symbolic"
 FOLDER_CLOSED_ICON = "folder-symbolic"
-# ссылка в строке сессии — текст, а не кнопка: строка не выше строки дорожки. Есть сообщения —
-# «[ очистить ]», после очистки на её месте «[ удалить ]», второй щелчок убирает сессию из списка
+# ссылка «[ удалить ]» в строке сессии — текст, а не кнопка: строка не выше строки дорожки;
+# сессия убирается из списка только после «Удалить» в окне подтверждения
 SESSION_LINK = "session-link"  # имя виджета ссылки: тесты отличают её от заголовка
-CLEAR_SESSION_LINK = "[\u00a0очистить\u00a0]"
-CLEAR_SESSION_TIP = "Очистить сообщения сессии"
 REMOVE_SESSION_LINK = "[\u00a0удалить\u00a0]"
 REMOVE_SESSION_TIP = "Удалить сессию"
-# одна ширина у обеих ссылок, текст прижат вправо: второй щелчок по тому же месту попадает в «удалить»
-SESSION_LINK_CHARS = max(len(CLEAR_SESSION_LINK), len(REMOVE_SESSION_LINK))
+REMOVE_SESSION_QUESTION = "Удалить сессию «{title}»?"
+REMOVE_SESSION_DETAIL = "Сообщения сессии и их звук будут удалены."
+REMOVE_SESSION_CANCEL = "Отмена"
+REMOVE_SESSION_ACCEPT = "Удалить"
 SAVED_TEXT = "Настройки сохранены"
 STATUS_SUCCESS = "success"
 STATUS_ERROR = "error"
@@ -133,8 +133,7 @@ class PlayerWindow(Gtk.Window):
 
     "main" сверху вниз: ряд служебных значков — слева «Настройки», справа «Озвучить свой
     текст»; дерево сессий — папки (открыта одна или ни одной: открытая — активная), справа в
-    строке папки — ссылка «[ очистить ]» (у сессии есть сообщения) или «[ удалить ]»
-    (сообщений нет), дорожки открытой — под её заголовком с отступом; ползунок позиции; ряд со
+    строке папки — ссылка «[ удалить ]» (после подтверждения), дорожки открытой — под её заголовком с отступом; ползунок позиции; ряд со
     временем слева, ⏹ и play/pause справа (play/pause — крайняя справа).
     "settings": хвост очереди (PlayerSettings), голос и скорость claude-tts
     (DaemonSettings); «Сохранить» пишет их и остаётся на экране, итог — в блоке внизу; стрелка
@@ -172,6 +171,7 @@ class PlayerWindow(Gtk.Window):
         self._media_keys = media_keys
         self._main_status = "idle"
         self._text_status = "empty"
+        self.remove_dialog: Gtk.MessageDialog | None = None  # открытое подтверждение удаления
         self._pause_others_available = pause_others_available
         self._dictation_available = dictation_available
         self._player = player
@@ -632,7 +632,7 @@ class PlayerWindow(Gtk.Window):
         label.set_attributes(attributes)
 
     def _folder_row(self, item: SessionRow) -> Gtk.Box:
-        """▾/▸, значок папки, «проект · id» (открытая — жирным), справа ссылка «[ очистить ]» или «[ удалить ]».
+        """▾/▸, значок папки, «проект · id» (открытая — жирным), справа ссылка «[ удалить ]».
         Щелчок по ссылке строку не активирует: папка не открывается и не закрывается."""
         arrow = Gtk.Label(label=FOLDER_OPEN_ARROW if item.open else FOLDER_CLOSED_ARROW)
         icon = Gtk.Image.new_from_icon_name(
@@ -648,27 +648,45 @@ class PlayerWindow(Gtk.Window):
         return line
 
     def _session_link(self, item: SessionRow) -> Gtk.EventBox:
-        """«[ очистить ]» чистит сообщения сессии; у пустой на её месте «[ удалить ]» — убрать
-        сессию из списка (Player.remove_session), даже если её чат ещё открыт. Вид — цвет ссылки
+        """«[ удалить ]» спрашивает подтверждение (_confirm_remove), и только «Удалить» в нём
+        убирает сессию из списка (Player.remove_session), даже если её чат ещё открыт. Вид — цвет ссылки
         из темы без подчёркивания (состояние LINK, а не <a>: у <a> GTK3 подчёркивает), щелчок принимает EventBox поверх текста: нажатие и отпускание не
         доходят до строки списка, и папка не открывается и не закрывается."""
-        if item.empty:
-            text, tooltip = REMOVE_SESSION_LINK, REMOVE_SESSION_TIP
-            command = lambda: self._player.remove_session(item.id)  # noqa: E731
-        else:
-            text, tooltip = CLEAR_SESSION_LINK, CLEAR_SESSION_TIP
-            command = lambda: self._player.clear(item.id)  # noqa: E731
-        label = Gtk.Label(label=text, width_chars=SESSION_LINK_CHARS, xalign=1.0)
+        command = lambda: self._confirm_remove(item)  # noqa: E731
+        label = Gtk.Label(label=REMOVE_SESSION_LINK, xalign=1.0)
         label.set_state_flags(Gtk.StateFlags.LINK, False)
         link = Gtk.EventBox(above_child=True)  # своё окно: курсор только над ссылкой
         link.set_name(SESSION_LINK)
         link.add(label)
-        link.set_tooltip_text(tooltip)
+        link.set_tooltip_text(REMOVE_SESSION_TIP)
         link.connect("button-press-event", self._on_link_press)
         link.connect("button-release-event",
                      lambda _box, event: self._on_link_release(event, command))
         link.connect("realize", self._on_link_realize)
         return link
+
+    def _confirm_remove(self, item: SessionRow) -> None:
+        """Окно «Удалить сессию …?» поверх плеера: «Удалить» — Player.remove_session, «Отмена»,
+        Esc и крестик — ничего. Не блокирует главный цикл: ответ приходит в response, окно
+        держится в remove_dialog, пока открыто. По умолчанию (Enter) — «Отмена»."""
+        dialog = Gtk.MessageDialog(transient_for=self, modal=True,
+                                   message_type=Gtk.MessageType.QUESTION,
+                                   buttons=Gtk.ButtonsType.NONE,
+                                   text=REMOVE_SESSION_QUESTION.format(title=item.title))
+        dialog.format_secondary_text(REMOVE_SESSION_DETAIL)
+        dialog.add_button(REMOVE_SESSION_CANCEL, Gtk.ResponseType.CANCEL)
+        accept = dialog.add_button(REMOVE_SESSION_ACCEPT, Gtk.ResponseType.ACCEPT)
+        accept.get_style_context().add_class("destructive-action")
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        dialog.connect("response", self._on_remove_response, item.id)
+        self.remove_dialog = dialog
+        dialog.show_all()
+
+    def _on_remove_response(self, dialog: Gtk.MessageDialog, response: int, session_id: str) -> None:
+        self.remove_dialog = None
+        dialog.destroy()
+        if response == Gtk.ResponseType.ACCEPT:
+            self._player.remove_session(session_id)
 
     @staticmethod
     def _on_link_press(_box, event: Gdk.EventButton) -> bool:

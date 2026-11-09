@@ -24,11 +24,11 @@ def message(task="t", sentences=None, **kw) -> Message:
 
 
 def state(status="idle", current=None, position_s=0.0, length_s=0.0, messages=(),
-          lengths=None, sessions=(), active=None, filled=frozenset()) -> PlayerState:
+          lengths=None, sessions=(), active=None) -> PlayerState:
     messages = list(messages)
     lengths = [0.0] * len(messages) if lengths is None else lengths
     return PlayerState(status, current, position_s, length_s, messages, False, lengths,
-                       list(sessions), active, frozenset(filled))
+                       list(sessions), active)
 
 
 def sentence(recv_s: float) -> Sentence:
@@ -98,14 +98,11 @@ class SessionRowsTest(unittest.TestCase):
     SESSIONS = [Session("1dd2b064-b8fd-4c1e-9a77-000000000001", "TTSReader"),
                 Session("abcdef12-0000-4000-8000-000000000002", "")]
 
-    def test_titles_ids_open_and_empty(self):
-        """Пустота — по сообщениям сессии, а не по открытости: закрытая с сообщениями — не
-        пустая."""
-        result = session_rows(state(sessions=self.SESSIONS, active=self.SESSIONS[0].id,
-                                    filled={self.SESSIONS[1].id}))
+    def test_titles_ids_and_open(self):
+        result = session_rows(state(sessions=self.SESSIONS, active=self.SESSIONS[0].id))
         self.assertEqual(result, [
-            SessionRow("TTSReader · 1dd2b064", True, self.SESSIONS[0].id, True),
-            SessionRow("— · abcdef12", False, self.SESSIONS[1].id, False)])
+            SessionRow("TTSReader · 1dd2b064", True, self.SESSIONS[0].id),
+            SessionRow("— · abcdef12", False, self.SESSIONS[1].id)])
 
     def test_none_open(self):
         current = state(sessions=self.SESSIONS)

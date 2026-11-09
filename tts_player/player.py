@@ -47,8 +47,6 @@ class PlayerState:
     lengths: list[float]  # queue.length(m) для каждого из messages, в том же порядке
     sessions: list[Session]  # порядок списка (Sessions.sessions)
     active: str | None  # активная сессия; None — не выбрана
-    # сессии с сообщениями (любой папки, не только открытой): «очистить» или «удалить» в строке
-    filled: frozenset[str] = frozenset()
 
 
 class Player:
@@ -359,7 +357,7 @@ class Player:
         self._changed()
 
     def remove_session(self, session_id: str) -> None:
-        """Запрос `session remove` (хук `SessionEnd`) и ссылка «[ удалить ]» в строке сессии: файлы и тексты
+        """Запрос `session remove` (хук `SessionEnd`) и «Удалить» в подтверждении ссылки «[ удалить ]» в строке сессии: файлы и тексты
         сессии удалены, её поздние предложения — чужие, задачи хука — не из списка. Была
         активной — звук стоп, активной нет, пока пользователь не выберет сессию: текущего нет,
         статус idle. Строка журнала — только при настоящей смене."""
@@ -538,10 +536,9 @@ class Player:
         messages = self._queue.messages
         lengths = [self._queue.length(m) for m in messages]
         sessions = self._sessions.sessions
-        filled = frozenset(sid for sid, queue in self._queues.items() if queue.messages)
         return PlayerState(self._status, current, self._now(), length,
                            messages, self._output_down, lengths,
-                           sessions, self._sessions.active, filled)
+                           sessions, self._sessions.active)
 
     def toggle_play_pause(self) -> None:
         """Кнопка play/pause: playing — пауза с запомненной позицией; paused — с неё дальше;
@@ -633,20 +630,6 @@ class Player:
                 self._play_at(position)
             else:
                 self._position = position
-        self._changed()
-
-    def clear(self, session_id: str) -> None:
-        """Метла в строке сессии: её файлы и тексты удалены, сессия остаётся и собирает новые
-        ответы. Активная — ещё звук стоп, текущего нет (idle). Очереди других сессий не
-        трогаются; сессии нет в списке — ничего."""
-        queue = self._queues.get(session_id)
-        if queue is None:
-            return
-        if session_id == self._sessions.active:
-            self._halt()
-            self._reset_cursor()
-        queue.clear()
-        log.info("session clear messages %s", session_id)
         self._changed()
 
     def _reset_cursor(self) -> None:
