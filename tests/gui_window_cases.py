@@ -152,7 +152,7 @@ def text_state(status: str, position_s: float = 0.0, length_s: float = 0.0,
 
 
 class FakeTextSpeaker:
-    """Контракт TextSpeaker для окна: state(), on_change и команды экрана «Свой текст»;
+    """Контракт TextSpeaker для окна: state(), on_change и команды экрана «Озвучка текста»;
     вызовы записываются. toggle_play_pause из playing и synthesizing ставит paused, как
     настоящий, — окно видит паузу своего текста раньше команды главному плееру."""
 
@@ -939,7 +939,7 @@ class SettingsScreenTest(unittest.TestCase):
 
 
 class TextScreenTest(unittest.TestCase):
-    """Экран «Свой текст» (контракт (10)) поверх FakeTextSpeaker."""
+    """Экран «Озвучка текста» (контракт (10)) поверх FakeTextSpeaker."""
 
     def setUp(self) -> None:
         self.player = FakePlayer(state("paused", None, []))
@@ -967,6 +967,9 @@ class TextScreenTest(unittest.TestCase):
         w.text_button.clicked()
         self.assertEqual("text", w.stack.get_visible_child_name())
         self.assertIs(w.stack.get_child_by_name("text"), w.stack.get_visible_child())
+        header = w.text_back_button.get_parent()
+        titles = [c.get_text() for c in header.get_children() if isinstance(c, Gtk.Label)]
+        self.assertEqual(["Озвучка текста"], titles)
 
     def test_text_screen_order_top_to_bottom(self) -> None:
         w = self.window

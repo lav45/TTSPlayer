@@ -131,7 +131,7 @@ def text_position_label(state: TextState) -> str:
 
 
 def text_play_pause_label(state: TextState) -> str:
-    """Кнопка экрана «Свой текст»: звучит или вот-вот зазвучит (синтез после play) — пауза."""
+    """Кнопка экрана «Озвучка текста»: звучит или вот-вот зазвучит (синтез после play) — пауза."""
     return "⏸" if state.status in SOUNDING_STATUSES else "⏵"
 
 

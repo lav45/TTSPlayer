@@ -174,7 +174,7 @@ if __name__ == "__main__":
 
 
 class TextViewTest(unittest.TestCase):
-    """Экран «Свой текст»: подписи и доступность по TextState."""
+    """Экран «Озвучка текста»: подписи и доступность по TextState."""
 
     @staticmethod
     def text(status: str, position_s: float = 0.0, length_s: float = 0.0) -> TextState:

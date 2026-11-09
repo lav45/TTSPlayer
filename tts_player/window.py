@@ -44,12 +44,13 @@ REMOVE_SESSION_QUESTION = "Удалить сессию «{title}»?"
 REMOVE_SESSION_DETAIL = "Сообщения сессии и их звук будут удалены."
 REMOVE_SESSION_CANCEL = "Отмена"
 REMOVE_SESSION_ACCEPT = "Удалить"
+TEXT_SCREEN_TITLE = "Озвучка текста"  # заголовок экрана "text"
 SAVED_TEXT = "Настройки сохранены"
 STATUS_SUCCESS = "success"
 STATUS_ERROR = "error"
 STATUS_BAR = "bar"  # полоса во всю ширину окна у нижнего края
 SCREEN_MARGIN = 12
-TEXT_PADDING = 8  # текст в поле «Свой текст» не прижат к рамке
+TEXT_PADDING = 8  # текст в поле «Озвучка текста» не прижат к рамке
 # блок результата на экране настроек: провайдер ставится только на этот Label
 # медиакнопки захвачены, пока главный плеер в одном из этих статусов или свой текст — в
 # SOUNDING_STATUSES или MARKED_STATUSES: пауза — для всего, музыка на ней молчит (Player), и
@@ -78,7 +79,7 @@ EMPTY_RANGE_S = 1.0  # диапазон ползунка без длины: бе
 class SeekSlider:
     """Ползунок позиции с перемоткой: сдвиг пользователем — seek(значение); при перетаскивании —
     один seek по отпусканию и только если двигали. Пока тянут, show() ползунок не двигает.
-    Один на главном экране (Player.seek) и один на экране «Свой текст» (TextSpeaker.seek)."""
+    Один на главном экране (Player.seek) и один на экране «Озвучка текста» (TextSpeaker.seek)."""
 
     def __init__(self, seek: Callable[[float], None]) -> None:
         self._seek = seek
@@ -211,7 +212,7 @@ class PlayerWindow(Gtk.Window):
         scrolled = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         scrolled.add(self.tree)
 
-        # ряд служебных значков наверху: «Свой текст» прижат к правому краю
+        # ряд служебных значков наверху: «Озвучка текста» прижат к правому краю
         tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         tools.pack_start(self.settings_button, False, False, 0)
         tools.pack_end(self.text_button, False, False, 0)
@@ -330,7 +331,7 @@ class PlayerWindow(Gtk.Window):
         return label
 
     def _text_screen(self) -> Gtk.Box:
-        """Экран «Свой текст»: стрелка назад, мусорка «Очистить», поле ввода, ползунок, ошибка,
+        """Экран «Озвучка текста»: стрелка назад, мусорка «Очистить», поле ввода, ползунок, ошибка,
         время и play/pause."""
         self.text_back_button = self._icon_button("go-previous-symbolic", "Назад",
                                                   self._leave_text)
@@ -353,7 +354,7 @@ class PlayerWindow(Gtk.Window):
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         header.pack_start(self.text_back_button, False, False, 0)
-        header.pack_start(Gtk.Label(label="Свой текст", xalign=0.0), False, False, 0)
+        header.pack_start(Gtk.Label(label=TEXT_SCREEN_TITLE, xalign=0.0), False, False, 0)
         header.pack_end(self.text_clear_button, False, False, 0)
 
         # EXTERNAL, а не NEVER: при NEVER поле требует от окна ширину, до которой его однажды
