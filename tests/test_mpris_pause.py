@@ -187,6 +187,30 @@ class MprisPauseTest(unittest.TestCase):
         self.assertEqual(["Pause", "Play"], player.calls)
         self.assertEqual([], self.results)
 
+    def test_forget_keeps_paused_and_resume_makes_no_calls(self):
+        """Диктовка: поставленные на паузу остаются стоять — resume() и stop() их не продолжают."""
+        player = self.player("a", "Playing")
+        self.pause_playing()
+        self.pause.forget()
+        self.assertFalse(self.pause.holding)
+        self.pause.resume()
+        self.pause.stop()
+        spin()
+        self.assertEqual(["Pause"], player.calls)
+        self.assertEqual("Paused", player.status)
+
+    def test_forget_cancels_play_waiting_for_pause_reply(self):
+        player = self.player("a", "Playing", SILENT)
+        self.pause.pause_playing(self.results.append)
+        self.assertTrue(spin(lambda: player.calls))
+        self.pause.resume()
+        self.pause.forget()
+        player.answer_pending()
+        spin()
+        self.pause.stop()
+        spin()
+        self.assertEqual(["Pause"], player.calls)
+
     def test_stop_during_pending_call_means_no_done(self):
         self.player("a", "Playing", SILENT)
         self.pause.pause_playing(self.results.append)

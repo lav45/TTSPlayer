@@ -61,6 +61,13 @@ class MprisPause:
                 continue
             self._play(name)
 
+    def forget(self) -> None:
+        """Запомненные забыты без Play(): остаются на паузе, пока пользователь не включит их сам
+        (диктовка). Play(), ждущий ответа на Pause() (resume до ответа), тоже отменён."""
+        for name in list(self._held):
+            self._forget(name)
+        self._play_on_paused.clear()
+
     def stop(self) -> None:
         """Отписаться от сигналов; после stop колбэков нет. Уже отправленные Play() не отменяются:
         соединение сбрасывается, чтобы они ушли до выхода процесса.

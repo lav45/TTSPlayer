@@ -222,6 +222,7 @@ class Player:
         self._user_paused = False
         self._text_paused = False
         self._pausing = False  # pause_playing вызван, ответа ещё нет
+        self._forget_others = False  # диктовка: по ответу pause_playing забыть стоящих (forget)
         self._gap_id = 0  # таймер тишины до речи (_gap_ms): идёт — звук ждёт
         self._resume_id = 0  # таймер тишины после речи (_gap_ms) до pause.resume
         self._pause_others = defaults.pause_others  # флажок паузы других (apply_prefs)
@@ -1052,10 +1053,14 @@ class Player:
     def _pause_playing_others(self) -> None:
         """Диктовка началась: на паузу и тех, кто играет сейчас, хотя плеер уже звучал для
         других (пауза сообщения или своего текста, удержание, таймер продолжения) — музыку могли
-        включить руками. Уже стоящих MprisPause не трогает; ответа ждут — не повторять."""
-        if self._pause is not None and self._pause_others and not self._pausing:
-            self._pausing = True
-            self._pause.pause_playing(self._on_others_paused)
+        включить руками. Уже стоящих MprisPause не трогает; ответа ждут — не повторять.
+        По ответу (этому или уже ожидаемому) все стоящие забыты (forget): музыка и видео
+        остаются на паузе, пока пользователь не включит их сам."""
+        if self._pause is not None and self._pause_others:
+            self._forget_others = True
+            if not self._pausing:
+                self._pausing = True
+                self._pause.pause_playing(self._on_others_paused)
 
     def _speaking(self) -> bool:
         """Для других плееров плеер звучит: играет сам, держит паузу ради своего текста,
@@ -1081,8 +1086,13 @@ class Player:
         звука этого плеера нет, тишину выдерживать некому. Прежняя тишина ещё идёт (пауза
         пользователя и снова ▶, пока другой плеер уже не держится) — звук по ней, второго
         отсчёта нет. Замолчал, пока ждал ответа, — продолжение через _gap_ms тишины. Флажок снят, пока ждали, — тишины нет, другие отпускает
-        _follow_status из _changed."""
+        _follow_status из _changed. Диктовка просила забыть стоящих — забыты (forget), продолжать
+        некого."""
         self._pausing = False
+        if self._forget_others:
+            self._forget_others = False
+            if self._pause_others:
+                self._pause.forget()
         if not self._speaking():
             self._resume_later()
         elif paused and self._pause_others and self._status == "playing" and not self._gap_id:
