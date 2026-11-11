@@ -17,11 +17,15 @@ log = logging.getLogger("tts_player.dictation_watch")
 
 # появление и исчезновение потока записи; change (громкость, пауза) состава потоков не меняет
 _STREAM_EVENT = re.compile(r"Event '(new|remove)' on source-output #\d+")
+# метка потока локальной диктовки ~/Programs/whisper-dictate: она пишет через обычный pw-record,
+# процесс которого из claude_dir не узнать (`pw-record -P '{ application.name = "whisper-dictate" }'`)
+WHISPER_DICTATE_APP = "whisper-dictate"
 
 
 class DictationWatch:
     """Диктовка идёт ⇔ есть поток записи (source-output), у клиента которого процесс
-    (pipewire.sec.pid ставит сам PipeWire) запущен из claude_dir. Имя потока не смотрится.
+    (pipewire.sec.pid ставит сам PipeWire) запущен из claude_dir, или поток с меткой
+    application.name = WHISPER_DICTATE_APP. Других имён потока не смотрит.
 
     on_change(active) — только при смене, из цикла GLib. start() запускает `pactl subscribe` и
     первую проверку; на new/remove по source-output — проверка списком потоков и клиентов.
@@ -138,6 +142,9 @@ class DictationWatch:
         process.communicate_utf8_async(None, self._cancellable, done)
 
     def _outputs_listed(self, outputs: list[dict]) -> None:
+        if any(self._is_whisper_dictate(output) for output in outputs):
+            self._checked(True)
+            return
         clients = {str(output.get("client")) for output in outputs}
         if not clients:
             self._checked(False)
@@ -145,6 +152,11 @@ class DictationWatch:
         self._list_json("clients", lambda listed: self._checked(any(
             self._is_claude(client) for client in listed
             if str(client.get("index")) in clients)))
+
+    @staticmethod
+    def _is_whisper_dictate(output: dict) -> bool:
+        properties = output.get("properties")
+        return isinstance(properties, dict) and properties.get("application.name") == WHISPER_DICTATE_APP
 
     def _is_claude(self, client: dict) -> bool:
         """Процесс клиента запущен из claude_dir. Нет pid или процесса — не Claude Code."""

@@ -181,6 +181,35 @@ class DictationWatchTest(unittest.TestCase):
         self.assertEqual([], self.changes)
         self.assertFalse(watch.active)
 
+    def test_whisper_dictate_stream_is_dictation(self) -> None:
+        """Локальная диктовка (~/Programs/whisper-dictate) пишет через pw-record с меткой потока
+        application.name = whisper-dictate: процесс не из claude_dir, а диктовка идёт."""
+        watch = self.make()
+        self.started(watch)
+        pid = self.process(self.root / "bin", "pw-record")
+        self.set_streams(
+            [{"index": 7, "client": "42", "properties": {"application.name": "whisper-dictate"}}],
+            [{"index": 42, "properties": {"pipewire.sec.pid": str(pid)}}])
+        self.event("Event 'new' on source-output #7")
+        self.run_until(lambda: self.changes)
+        self.assertEqual([True], self.changes)
+        self.set_stream_of(None)
+        self.event("Event 'remove' on source-output #7")
+        self.run_until(lambda: len(self.changes) == 2)
+        self.assertEqual([True, False], self.changes)
+
+    def test_stream_with_other_application_name_is_not_dictation(self) -> None:
+        watch = self.make()
+        self.started(watch)
+        pid = self.process(self.root / "bin", "pw-record")
+        self.set_streams(
+            [{"index": 7, "client": "42", "properties": {"application.name": "pw-record"}}],
+            [{"index": 42, "properties": {"pipewire.sec.pid": str(pid)}}])
+        self.event("Event 'new' on source-output #7")
+        self.run_until(lambda: self.list_calls() == 2)
+        self.run_for(0.3)
+        self.assertEqual([], self.changes)
+
     def test_change_and_other_facilities_start_no_check(self) -> None:
         watch = self.make()
         self.started(watch)
