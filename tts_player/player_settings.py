@@ -1,12 +1,12 @@
 """Собственные настройки плеера: сколько последних реплик озвучивать (tail),
 пауза других проигрывателей на время речи (pause_others) и
-тишина до и после речи, пока они стоят (gap_ms), и через сколько после диктовки в Claude Code
-звук продолжается (dictation_gap_ms).
+тишина до и после речи, пока они стоят (gap_ms).
 
 Файл $XDG_CONFIG_HOME/tts-player/settings.json (иначе ~/.config/tts-player/settings.json):
 {"tail": <целое 1-20>, "pause_others": <true|false>,
- "gap_ms": <целое 0-10000>, "dictation_gap_ms": <целое 0-10000>}.
-Лишние ключи игнорируются. Чтение не бросает:
+ "gap_ms": <целое 0-10000>}.
+Лишние ключи игнорируются (и dictation_gap_ms прежних версий: поле «Продолжать после диктовки
+через» убрано — диктовка ставит озвучку на паузу, продолжает ▶). Чтение не бросает:
 на любой порче возвращаются значения по умолчанию и пишется предупреждение в лог (stderr).
 """
 import json
@@ -29,7 +29,6 @@ class Prefs:
     tail: int = 5
     pause_others: bool = True
     gap_ms: int = 3000
-    dictation_gap_ms: int = 3000
 
 
 class PlayerSettings:
@@ -37,8 +36,6 @@ class PlayerSettings:
     TAIL_MAX = 20
     GAP_MIN_MS = 0
     GAP_MAX_MS = 10000
-    DICTATION_GAP_MIN_MS = 0
-    DICTATION_GAP_MAX_MS = 10000
 
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
@@ -73,14 +70,7 @@ class PlayerSettings:
             log.warning("%s: gap_ms %r вне %d-%d или не целое, взято %d",
                         self._path, gap_ms, self.GAP_MIN_MS, self.GAP_MAX_MS, defaults.gap_ms)
             gap_ms = defaults.gap_ms
-        dictation_gap_ms = data.get("dictation_gap_ms", defaults.dictation_gap_ms)
-        if not self._dictation_gap_valid(dictation_gap_ms):
-            log.warning("%s: dictation_gap_ms %r вне %d-%d или не целое, взято %d",
-                        self._path, dictation_gap_ms, self.DICTATION_GAP_MIN_MS,
-                        self.DICTATION_GAP_MAX_MS, defaults.dictation_gap_ms)
-            dictation_gap_ms = defaults.dictation_gap_ms
-        return Prefs(tail=tail, pause_others=pause_others, gap_ms=gap_ms,
-                     dictation_gap_ms=dictation_gap_ms)
+        return Prefs(tail=tail, pause_others=pause_others, gap_ms=gap_ms)
 
     def save(self, prefs: Prefs) -> None:
         if not self._tail_valid(prefs.tail):
@@ -91,13 +81,7 @@ class PlayerSettings:
             raise SettingsError(
                 f"gap_ms {prefs.gap_ms!r} вне диапазона {self.GAP_MIN_MS}-{self.GAP_MAX_MS}"
             )
-        if not self._dictation_gap_valid(prefs.dictation_gap_ms):
-            raise SettingsError(
-                f"dictation_gap_ms {prefs.dictation_gap_ms!r} вне диапазона "
-                f"{self.DICTATION_GAP_MIN_MS}-{self.DICTATION_GAP_MAX_MS}"
-            )
-        data = {"tail": prefs.tail, "pause_others": prefs.pause_others, "gap_ms": prefs.gap_ms,
-                "dictation_gap_ms": prefs.dictation_gap_ms}
+        data = {"tail": prefs.tail, "pause_others": prefs.pause_others, "gap_ms": prefs.gap_ms}
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             atomic_json.write_json(self._path, data)
@@ -129,10 +113,6 @@ class PlayerSettings:
     @classmethod
     def _gap_valid(cls, value) -> bool:
         return cls._int_within(value, cls.GAP_MIN_MS, cls.GAP_MAX_MS)
-
-    @classmethod
-    def _dictation_gap_valid(cls, value) -> bool:
-        return cls._int_within(value, cls.DICTATION_GAP_MIN_MS, cls.DICTATION_GAP_MAX_MS)
 
     @staticmethod
     def _int_within(value, low: int, high: int) -> bool:

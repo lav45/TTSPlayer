@@ -527,12 +527,12 @@ class TextSpeakerErrorTest(TextSpeakerCase):
 
 
 class TextSpeakerDictationTest(TextSpeakerCase):
-    """Ворота диктовки: закрыты — свой текст молчит, статус и удержание главного плеера как
-    при звуке; открылись — с начала прерванного предложения. gap_ms=0: ворота меняются сразу."""
+    """Ворота диктовки: закрылись при звуке — пауза, как ⏸, на начале прерванного предложения,
+    открытие её не снимает; ▶ за закрытыми воротами ждёт открытия."""
 
     def setUp(self) -> None:
         super().setUp()
-        self.gate = DictationGate(gap_ms=0)
+        self.gate = DictationGate()
 
     def play_second_sentence(self) -> TextSpeaker:
         """Звучит второе предложение (начало — 0.3 с), уже не с его начала."""
@@ -544,25 +544,27 @@ class TextSpeakerDictationTest(TextSpeakerCase):
         self.assertEqual("1.wav", self.plays[-1][0])
         return speaker
 
-    def test_closing_stops_sound_at_sentence_start_and_keeps_playing(self) -> None:
+    def test_closing_pauses_at_sentence_start(self) -> None:
+        """Диктовка при звуке — пауза, как ⏸, на начале прерванного предложения."""
         speaker = self.play_second_sentence()
         plays, stops = len(self.plays), self.stops
         self.gate.set_dictating(True)
         self.assertEqual(stops + 1, self.stops)
         self.assertEqual(plays, len(self.plays))
         state = speaker.state()
-        self.assertEqual("playing", state.status)
+        self.assertEqual("paused", state.status)
         self.assertAlmostEqual(0.3, state.position_s)
-        self.assertEqual(["hold"], self.player.calls)
 
-    def test_opening_plays_interrupted_sentence_from_its_start(self) -> None:
+    def test_opening_keeps_pause_play_resumes_interrupted_sentence(self) -> None:
         speaker = self.play_second_sentence()
         self.gate.set_dictating(True)
+        plays = len(self.plays)
         self.gate.set_dictating(False)
+        self.assertEqual(plays, len(self.plays))
+        self.assertEqual("paused", self.status())
+        speaker.toggle_play_pause()
         self.assertEqual(("1.wav", 0.0), self.plays[-1][:2])
-        self.assertEqual("playing", self.status())
         self.run_until(lambda: self.status() == "stopped")
-        self.assertEqual(["hold", "release"], self.player.calls)
 
     def test_first_sentence_waits_for_gate(self) -> None:
         self.gate.set_dictating(True)
@@ -592,28 +594,26 @@ class TextSpeakerDictationTest(TextSpeakerCase):
         self.run_until(lambda: self.status() == "error")
         self.assertEqual("сбой", speaker.state().error)
 
-    def test_pause_while_closed_stays_paused_after_opening(self) -> None:
+    def test_play_while_closed_waits_for_opening(self) -> None:
         speaker = self.play_second_sentence()
         self.gate.set_dictating(True)
-        speaker.toggle_play_pause()
-        state = speaker.state()
-        self.assertEqual("paused", state.status)
-        self.assertAlmostEqual(0.3, state.position_s)
         plays = len(self.plays)
-        self.gate.set_dictating(False)
+        speaker.toggle_play_pause()
+        self.assertEqual("playing", self.status())
         self.assertEqual(plays, len(self.plays))
-        self.assertEqual("paused", self.status())
-        self.assertEqual(["hold", "keep_others True", "release"], self.player.calls)
+        self.gate.set_dictating(False)
+        self.assertEqual(("1.wav", 0.0), self.plays[-1][:2])
+        self.run_until(lambda: self.status() == "stopped")
 
-    def test_seek_while_closed_does_not_sound(self) -> None:
+    def test_seek_while_closed_stays_paused(self) -> None:
         speaker = self.play_second_sentence()
         self.gate.set_dictating(True)
         plays = len(self.plays)
         speaker.seek(0.1)
-        self.assertEqual(plays, len(self.plays))
-        self.assertEqual(TextState("playing", 0.1, 1.3, "", (0, 4)), speaker.state())
+        self.assertEqual(TextState("paused", 0.1, 1.3, "", (0, 4)), speaker.state())
         self.gate.set_dictating(False)
-        self.assertEqual(("0.wav", 0.1), self.plays[-1][:2])
+        self.assertEqual(plays, len(self.plays))
+        self.assertEqual("paused", self.status())
 
     def test_gate_after_shutdown_does_nothing(self) -> None:
         speaker = self.play_second_sentence()
@@ -668,14 +668,14 @@ class TextSpeakerPauseTest(TextSpeakerCase):
 
 
 class TextSpeakerSharedDictationTest(TextSpeakerCase):
-    """Одни ворота диктовки (gap_ms=0) на главный Player и свой текст, как в процессе: закрылись,
-    пока звучит свой текст, — он молчит на начале предложения, главный плеер остаётся в
-    удержании, другие плееры стоят; открылись — свой текст с начала того же предложения."""
+    """Одни ворота диктовки на главный Player и свой текст, как в процессе: закрылись,
+    пока звучит свой текст, — он на паузе на начале предложения, как по ⏸, другие плееры
+    стоят; открылись — пауза остаётся, другие стоят."""
 
     def setUp(self) -> None:
         super().setUp()
         self.pause = FakePause()
-        self.gate = DictationGate(gap_ms=0)
+        self.gate = DictationGate()
         self.main = Player(self.runtime, "fakesink", pause=self.pause,
                            sessions=Sessions(self.runtime / "sessions.json"),
                            daemon_queue=DaemonQueue(self.runtime / "daemon-queue"),
@@ -683,7 +683,7 @@ class TextSpeakerSharedDictationTest(TextSpeakerCase):
                            dictation=self.gate)
         self.addCleanup(self.main.shutdown)
 
-    def test_own_text_waits_for_gate_while_main_stays_held(self) -> None:
+    def test_dictation_pauses_own_text_others_stay_paused(self) -> None:
         speaker = self.make([["count", 2], ["wav", 0, 0.3], ["wav", 1, 1.0], ["done"]],
                             player=self.main, dictation=self.gate)
         speaker.set_text("Раз. Два.")
@@ -693,17 +693,13 @@ class TextSpeakerSharedDictationTest(TextSpeakerCase):
         plays = len(self.plays)
         self.gate.set_dictating(True)
         state = speaker.state()
-        self.assertEqual(("playing", plays), (state.status, len(self.plays)))
+        self.assertEqual(("paused", plays), (state.status, len(self.plays)))
         self.assertAlmostEqual(0.3, state.position_s)
-        self.assertTrue(self.main._held)
         # вторая — от начала диктовки: на паузу и тех, кто заиграл, пока звучал свой текст
         self.assertEqual(["pause_playing", "pause_playing"], self.pause.calls)
         self.gate.set_dictating(False)
-        self.assertEqual(("1.wav", 0.0), self.plays[-1][:2])
-        self.assertEqual(plays + 1, len(self.plays))
-        self.assertTrue(self.main._held)
+        self.assertEqual(("paused", plays), (self.status(), len(self.plays)))
         self.assertEqual(["pause_playing", "pause_playing"], self.pause.calls)
-        self.run_until(lambda: self.status() == "stopped")
 
     def test_dictation_while_own_text_paused_pauses_others_playing_again(self) -> None:
         """Свой текст на паузе держит других; музыку включили руками — диктовка ставит на паузу

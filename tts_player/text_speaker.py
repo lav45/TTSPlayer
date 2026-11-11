@@ -413,14 +413,17 @@ class TextSpeaker:
         return self._dictation is not None and self._dictation.closed()
 
     def _on_dictation(self) -> None:
-        """Ворота диктовки сменились. Закрылись при звуке — стоп, запомнено начало того же
-        предложения; открылись при playing с запомненным — оно звучит."""
+        """Ворота диктовки сменились. Закрылись при synthesizing или playing — пауза, как ⏸, на
+        начале прерванного предложения (синтез идёт дальше): открытие её не снимает, продолжает
+        ▶. Открылись при playing с запомненным (▶ за закрытыми воротами) — оно звучит."""
         if self._shut:
             return
-        if self._dictating() and self._index is not None:
-            index = self._index
+        if self._dictating() and self._status in SOUNDING_STATUSES:
+            index = self._index if self._index is not None else self._due
+            position = self._offset(index) if index is not None else self._now()
             self._halt()
-            self._start(index, self._offset(index))
+            self._position = position
+            self._status = "paused"
         elif not self._dictating() and self._status == "playing" and self._due is not None:
             self._start(self._due, self._position)
         self._changed()

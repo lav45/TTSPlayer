@@ -1,28 +1,14 @@
-"""Тесты DictationGate: время — главный цикл GLib с малым gap_ms."""
+"""Тесты DictationGate: ворота закрыты, пока идёт диктовка, и открыты сразу с её концом."""
 import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
 import unittest
 
-import gi
-
-gi.require_version("GLib", "2.0")
-from gi.repository import GLib  # noqa: E402
-
-from tts_player.dictation_gate import DictationGate  # noqa: E402
-
-GAP_MS = 60
-
-
-def spin(milliseconds: int) -> None:
-    """Главный цикл GLib работает milliseconds, затем возвращается."""
-    loop = GLib.MainLoop()
-    GLib.timeout_add(milliseconds, loop.quit)
-    loop.run()
+from tts_player.dictation_gate import DictationGate
 
 
 class DictationGateTest(unittest.TestCase):
     def setUp(self) -> None:
         self.calls: list[bool] = []
-        self.gate = DictationGate(gap_ms=GAP_MS)
+        self.gate = DictationGate()
         self.addCleanup(self.gate.stop)
         self.gate.subscribe(lambda: self.calls.append(self.gate.closed()))
 
@@ -34,52 +20,11 @@ class DictationGateTest(unittest.TestCase):
         self.assertTrue(self.gate.closed())
         self.assertEqual([True], self.calls)
 
-    def test_end_opens_after_gap(self) -> None:
-        self.gate.set_dictating(True)
-        self.gate.set_dictating(False)
-        self.assertTrue(self.gate.closed())
-        spin(GAP_MS // 2)
-        self.assertTrue(self.gate.closed())
-        self.assertEqual([True], self.calls)
-        spin(GAP_MS)
-        self.assertFalse(self.gate.closed())
-        self.assertEqual([True, False], self.calls)
-
-    def test_dictation_during_gap_cancels_countdown(self) -> None:
-        self.gate.set_dictating(True)
-        self.gate.set_dictating(False)
-        spin(GAP_MS // 2)
-        self.gate.set_dictating(True)
-        self.assertEqual([True], self.calls)
-        spin(GAP_MS)  # старый отсчёт истёк бы здесь
-        self.assertTrue(self.gate.closed())
-        self.assertEqual([True], self.calls)
-
-    def test_next_end_counts_full_gap(self) -> None:
-        self.gate.set_dictating(True)
-        self.gate.set_dictating(False)
-        spin(GAP_MS * 2 // 3)
-        self.gate.set_dictating(True)
-        self.gate.set_dictating(False)
-        spin(GAP_MS * 2 // 3)  # со старого отсчёта прошло бы больше gap_ms
-        self.assertTrue(self.gate.closed())
-        spin(GAP_MS)
-        self.assertFalse(self.gate.closed())
-        self.assertEqual([True, False], self.calls)
-
-    def test_zero_gap_opens_immediately(self) -> None:
-        self.gate.gap_ms = 0
+    def test_end_opens_at_once(self) -> None:
         self.gate.set_dictating(True)
         self.gate.set_dictating(False)
         self.assertFalse(self.gate.closed())
         self.assertEqual([True, False], self.calls)
-
-    def test_new_gap_applies_to_next_countdown_only(self) -> None:
-        self.gate.set_dictating(True)
-        self.gate.set_dictating(False)
-        self.gate.gap_ms = 10_000
-        spin(GAP_MS * 2)
-        self.assertFalse(self.gate.closed())
 
     def test_same_value_changes_nothing(self) -> None:
         self.gate.set_dictating(False)
@@ -89,18 +34,16 @@ class DictationGateTest(unittest.TestCase):
         self.assertEqual([True], self.calls)
         self.gate.set_dictating(False)
         self.gate.set_dictating(False)
-        spin(GAP_MS * 2)
         self.assertEqual([True, False], self.calls)
 
-    def test_stop_cancels_timer_and_callbacks(self) -> None:
+    def test_stop_ends_callbacks(self) -> None:
         self.gate.set_dictating(True)
-        self.gate.set_dictating(False)
         self.gate.stop()
-        spin(GAP_MS * 2)
+        self.gate.set_dictating(False)
         self.assertEqual([True], self.calls)
 
     def test_subscriber_error_does_not_break_gate(self) -> None:
-        gate = DictationGate(gap_ms=0)
+        gate = DictationGate()
         self.addCleanup(gate.stop)
         seen: list[bool] = []
 
@@ -114,7 +57,7 @@ class DictationGateTest(unittest.TestCase):
         self.assertEqual([True], seen)
 
     def test_stop_from_subscriber_skips_the_rest(self) -> None:
-        gate = DictationGate(gap_ms=0)
+        gate = DictationGate()
         self.addCleanup(gate.stop)
         seen: list[bool] = []
         gate.subscribe(gate.stop)

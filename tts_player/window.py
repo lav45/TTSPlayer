@@ -138,9 +138,8 @@ class PlayerWindow(Gtk.Window):
     временем слева, ⏹ и play/pause справа (play/pause — крайняя справа).
     "settings": хвост очереди (PlayerSettings), голос и скорость claude-tts
     (DaemonSettings); «Сохранить» пишет их и остаётся на экране, итог — в блоке внизу; стрелка
-    назад возвращает без записи. Пауза других плееров и её тишина (pause_others_available) и
-    пауза на диктовку (dictation_available) показаны, только если механизм есть: MPRIS по D-Bus,
-    pactl в Linux. "text": свой текст (TextSpeaker) — поле ввода, ползунок, ошибка,
+    назад возвращает без записи. Пауза других плееров и её тишина (pause_others_available)
+    показаны, только если механизм есть: MPRIS по D-Bus. "text": свой текст (TextSpeaker) — поле ввода, ползунок, ошибка,
     время и play/pause; переход на экран — как в другую сессию: главный плеер на паузе и сам
     не начинает, пока экран открыт; стрелка назад ставит звучащий свой текст на паузу и
     возвращает прежнюю активную сессию; мусорка «Очистить» стирает поле.
@@ -166,7 +165,6 @@ class PlayerWindow(Gtk.Window):
 
     def __init__(self, player, settings: DaemonSettings, prefs: PlayerSettings,
                  text_speaker: TextSpeaker, *, pause_others_available: bool = True,
-                 dictation_available: bool = True,
                  media_keys: MediaKeys | None = None) -> None:
         super().__init__(title="TTS Player")
         self._media_keys = media_keys
@@ -174,7 +172,6 @@ class PlayerWindow(Gtk.Window):
         self._text_status = "empty"
         self.remove_dialog: Gtk.MessageDialog | None = None  # открытое подтверждение удаления
         self._pause_others_available = pause_others_available
-        self._dictation_available = dictation_available
         self._player = player
         self._settings = settings
         self._prefs = prefs
@@ -275,10 +272,6 @@ class PlayerWindow(Gtk.Window):
         self.gap_spin = Gtk.SpinButton.new_with_range(
             PlayerSettings.GAP_MIN_MS, PlayerSettings.GAP_MAX_MS, self.GAP_STEP_MS)
         self.gap_spin.set_digits(0)
-        self.dictation_gap_spin = Gtk.SpinButton.new_with_range(
-            PlayerSettings.DICTATION_GAP_MIN_MS, PlayerSettings.DICTATION_GAP_MAX_MS,
-            self.GAP_STEP_MS)
-        self.dictation_gap_spin.set_digits(0)
         self.save_button = self._button("Сохранить", self._save_settings)
         self.settings_status = self._status_label()
         self.settings_status.get_style_context().add_class(STATUS_BAR)
@@ -299,11 +292,6 @@ class PlayerWindow(Gtk.Window):
             fields.attach(self.pause_others_check, 0, 3, 2, 1)
             fields.attach(Gtk.Label(label="Пауза до и после речи, мс", xalign=0.0), 0, 4, 1, 1)
             fields.attach(self.gap_spin, 1, 4, 1, 1)
-        if self._dictation_available:
-            dictation_gap_label = Gtk.Label(label="Продолжать после диктовки через, мс", xalign=0.0)
-            dictation_gap_label.set_line_wrap(True)  # длинная подпись не растягивает окно
-            fields.attach(dictation_gap_label, 0, 5, 1, 1)
-            fields.attach(self.dictation_gap_spin, 1, 5, 1, 1)
         self.voice_combo.set_hexpand(True)
 
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
@@ -312,11 +300,11 @@ class PlayerWindow(Gtk.Window):
         form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=SCREEN_MARGIN)
         form.pack_start(header, False, False, 0)
         form.pack_start(fields, False, False, 0)
-        form.pack_start(actions, False, False, 0)
+        form.pack_end(actions, False, False, 0)  # «Сохранить» внизу справа, над блоком итога
 
         # блок итога вне отступа формы: полоса во всю ширину у нижнего края окна
         screen = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        screen.pack_start(form, False, False, 0)
+        screen.pack_start(form, True, True, 0)
         screen.pack_end(self.settings_status, False, False, 0)
         return screen
 
@@ -454,14 +442,13 @@ class PlayerWindow(Gtk.Window):
 
     def _open_settings(self) -> None:
         """Каждый вход читает настройки заново: несохранённое с прошлого раза не остаётся.
-        Хвост, флажок паузы, пауза до и после речи и продолжение после диктовки — из файла плеера и доступны всегда; голос и скорость — только если
+        Хвост, флажок паузы и пауза до и после речи — из файла плеера и доступны всегда; голос и скорость — только если
         настройки claude-tts прочитались."""
         self._hide_status()
         loaded_prefs = self._prefs.load()
         self.tail_spin.set_value(loaded_prefs.tail)
         self.pause_others_check.set_active(loaded_prefs.pause_others)
         self.gap_spin.set_value(loaded_prefs.gap_ms)
-        self.dictation_gap_spin.set_value(loaded_prefs.dictation_gap_ms)
         self.voice_combo.remove_all()
         try:
             loaded = self._settings.load()
@@ -488,16 +475,14 @@ class PlayerWindow(Gtk.Window):
             widget.set_sensitive(enabled)
 
     def _save_settings(self) -> None:
-        """Сначала хвост, флажок паузы, пауза до и после речи и продолжение после диктовки в файл плеера и в плеер, затем
+        """Сначала хвост, флажок паузы и пауза до и после речи в файл плеера и в плеер, затем
         голос и скорость, если они прочитались. Экран остаётся, итог — в блоке внизу."""
         try:
             self.tail_spin.update()  # набранный текст без потери фокуса
             self.gap_spin.update()
-            self.dictation_gap_spin.update()
             prefs = Prefs(tail=self.tail_spin.get_value_as_int(),
                           pause_others=self.pause_others_check.get_active(),
-                          gap_ms=self.gap_spin.get_value_as_int(),
-                          dictation_gap_ms=self.dictation_gap_spin.get_value_as_int())
+                          gap_ms=self.gap_spin.get_value_as_int())
             self._prefs.save(prefs)
             self._player.apply_prefs(prefs)
             if self._voice_loaded:

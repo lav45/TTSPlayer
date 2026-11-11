@@ -177,7 +177,7 @@ def run_gui(player: Player, settings: DaemonSettings, prefs: PlayerSettings,
     keys = media_keys()
     window = PlayerWindow(player, settings, prefs, text_speaker,
                           pause_others_available=pause_others_available,
-                          dictation_available=dictation_available(), media_keys=keys)
+                          media_keys=keys)
     tray = TrayIcon(window, Gtk.main_quit)  # noqa: F841 — значок живёт, пока жива ссылка
     if show:
         window.present()
