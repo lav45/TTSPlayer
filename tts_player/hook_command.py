@@ -11,6 +11,11 @@
                  из tool_input (`claude-tts speak <текст>`);
   prompt         UserPromptSubmit: сессия, в которой ввели текст, — активная в плеере
                  (`session select`); тон голоса в контекст — `claude-tts handy tone-context`.
+                 Хук приходит и на служебные сообщения Claude Code (уведомление фоновой задачи,
+                 сообщение другой сессии, продолжение после лимита, /loop) — их сессию он не
+                 выбирает: решает поле source (user — ввод), без поля — начало текста.
+Ответ пользователя на вопрос агента (post-tool-use с tool_name AskUserQuestion) — тоже ввод:
+сессия выбирается, как в prompt.
 
 start. Гейт режима: в ~/.claude-tts/config.json mode не queue (нет файла, нечитаемый файл или
 нет поля — считается direct) — одна строка в hook.log, код 0, ничего не запускается. Демона нет
@@ -59,6 +64,10 @@ SPEECH = {"stop": "stop", "post-tool-use": "post_tool_use", "pre-tool-use": "pos
 DAEMON_MARKS = ("claude-tts", "claude_code_tts")
 TOOL_USE_WAIT = 10.0
 TOOL_USE_POLL = 0.05
+# Начала текстов, которые Claude Code сам подаёт в UserPromptSubmit (в transcript у них
+# origin.kind task-notification, peer, auto-continuation), — для входа без поля source.
+SYSTEM_PROMPT_STARTS = ("<task-notification>", "Another Claude session sent a message:",
+                        "Your claude.ai usage limit has reset")
 
 
 class HookError(Exception):
@@ -205,8 +214,11 @@ def voiced_event(event: str, raw: str) -> int:
         raise HookError("claude-tts не найден в PATH")
     env = {**os.environ, "CLAUDE_TTS_SESSION": session_id}
     if event not in SPEECH:
-        select_typed(session_id)
+        if is_typed(data):
+            select_typed(session_id)
         return subprocess.run([claude_tts, "handy", "tone-context"], input=raw, text=True, env=env).returncode
+    if event == "post-tool-use" and field(data, "tool_name") == "AskUserQuestion":
+        select_typed(session_id)  # PostToolUse вопроса приходит после ответа пользователя
     env["CLAUDE_TTS_QUEUE_DIR"] = str(hook_queue_dir(runtime))
     if event == "pre-tool-use":
         wait_for_tool_use(field(data, "transcript_path"), field(data, "tool_use_id"))
@@ -216,6 +228,16 @@ def voiced_event(event: str, raw: str) -> int:
     if questions:
         subprocess.run([claude_tts, "speak", questions], input="", text=True, env=env)
     return code
+
+
+def is_typed(data: dict) -> bool:
+    """Запрос UserPromptSubmit введён пользователем. source (user — из поля ввода; system,
+    loop_wakeup, schedule_wakeup, sdk, poll_event — нет) Claude Code вводит постепенно; без него —
+    по началу текста служебных сообщений."""
+    source = data.get("source")
+    if isinstance(source, str):
+        return source == "user"
+    return not field(data, "prompt").startswith(SYSTEM_PROMPT_STARTS)
 
 
 def select_typed(session_id: str) -> None:

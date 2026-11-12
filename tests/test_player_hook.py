@@ -399,9 +399,45 @@ class VoicedTest(HookCase):
         path = sessions_path(self.runtime)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"active": None, "sessions": [{"id": "u1", "project": "X"}]}))
-        self.assertEqual(0, self.hook("prompt", self.PAYLOAD)[0])
+        self.assertEqual(0, self.hook("prompt", {**self.PAYLOAD, "prompt": "привет"})[0])
         self.assertEqual([{"op": "select", "session": "u1"}], self.control_requests())
         self.assertIn("сессия передана плееру на выбор", self.hook_log())
+
+    def test_system_prompt_selects_nothing(self) -> None:
+        """Уведомление фоновой задачи, сообщение другой сессии, продолжение после лимита — не ввод."""
+        self.hold_player()
+        path = sessions_path(self.runtime)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"active": None, "sessions": [{"id": "u1", "project": "X"}]}))
+        for prompt in ("<task-notification>\n<task-id>b1</task-id>",
+                       "Another Claude session sent a message:\n<agent-message from=\"a1\">",
+                       "Your claude.ai usage limit has reset. Continue."):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(0, self.hook("prompt", {**self.PAYLOAD, "prompt": prompt})[0])
+        self.assertEqual([], self.control_requests())
+
+    def test_source_decides_over_text(self) -> None:
+        self.hold_player()
+        path = sessions_path(self.runtime)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"active": None, "sessions": [{"id": "u1", "project": "X"}]}))
+        for source in ("system", "loop_wakeup", "schedule_wakeup"):
+            with self.subTest(source=source):
+                self.hook("prompt", {**self.PAYLOAD, "prompt": "привет", "source": source})
+        self.assertEqual([], self.control_requests())
+        self.hook("prompt", {**self.PAYLOAD, "prompt": "<task-notification>", "source": "user"})
+        self.assertEqual([{"op": "select", "session": "u1"}], self.control_requests())
+
+    def test_answered_question_selects_session(self) -> None:
+        """PostToolUse вопроса приходит после ответа пользователя: это ввод в сессии."""
+        self.hold_player()
+        path = sessions_path(self.runtime)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"active": None, "sessions": [{"id": "u1", "project": "X"}]}))
+        self.hook("post-tool-use", {**self.PAYLOAD, "tool_name": "Bash"})
+        self.assertEqual([], self.control_requests())
+        self.hook("post-tool-use", {**self.PAYLOAD, "tool_name": "AskUserQuestion"})
+        self.assertEqual([{"op": "select", "session": "u1"}], self.control_requests())
 
     def test_prompt_in_active_session_selects_nothing(self) -> None:
         self.hold_player()
