@@ -1,7 +1,7 @@
-"""Подкоманда `tts-player session add|remove|clear|has`: гейт хука Claude Code зовёт её на каждом хуке,
+"""Подкоманда `tts-player session add|remove|clear|select|has`: гейт хука Claude Code зовёт её на каждом хуке,
 поэтому модуль не импортирует плеер и gi — только instance, sessions и стандартную библиотеку.
 
-add, remove и clear не трогают sessions.json: кладут запрос в <runtime>/tts-player/control/<ns>.json (tts_player.runtime_dir)
+add, remove, clear и select не трогают sessions.json: кладут запрос в <runtime>/tts-player/control/<ns>.json (tts_player.runtime_dir)
 (atomic_json.write_json: временный *.tmp рядом, затем rename; сбой убирает его);
 список меняет плеер. has только читает sessions.json.
 """
@@ -14,7 +14,7 @@ from tts_player.instance import is_locked
 from tts_player.runtime_dir import MISSING, runtime_dir
 from tts_player.sessions import control_dir, read_sessions, sessions_path
 
-SESSION_USAGE = "usage: tts-player session add <uuid> <cwd> | remove <uuid> | clear <uuid> <cwd> | has <uuid>"
+SESSION_USAGE = "usage: tts-player session add <uuid> <cwd> | remove <uuid> | clear <uuid> <cwd> | select <uuid> | has <uuid>"
 
 
 def main(args: list[str]) -> int:
@@ -24,6 +24,8 @@ def main(args: list[str]) -> int:
         return session_remove(args[1])
     if len(args) == 3 and args[0] == "clear":
         return session_clear(args[1], args[2])
+    if len(args) == 2 and args[0] == "select":
+        return session_select(args[1])
     if len(args) == 2 and args[0] == "has":
         return session_has(args[1])
     print(SESSION_USAGE, file=sys.stderr)
@@ -74,6 +76,38 @@ def session_clear(session_id: str, cwd: str) -> int:
     """`/clear` в Claude Code: плеер убирает сессию, как remove; новая сессия, что придёт следом
     (`add`), откроется сама, как любая новая. cwd в запросе плеер больше не использует."""
     return submit_drop(session_id, {"op": "clear", "session": session_id, "cwd": cwd})
+
+
+def session_select(session_id: str) -> int:
+    """Ввод текста в сессии (хук UserPromptSubmit): плеер делает её активной, как клик по папке.
+    Запрос не нужен, когда плеер не запущен (некому выбирать) или сессия уже активна, а
+    необработанных запросов в control/ нет."""
+    runtime = runtime_dir()
+    if runtime is None:
+        print(f"tts-player: {MISSING}", file=sys.stderr)
+        return 1
+    if not is_locked(runtime):
+        print("плеер не запущен — выбирать некому")
+        return 0
+    if not has_pending_requests(runtime) and active_session(runtime) == session_id:
+        print("сессия уже активна")
+        return 0
+    try:
+        write_request(runtime, {"op": "select", "session": session_id})
+    except OSError as e:
+        print(f"tts-player: запрос не записан: {e}", file=sys.stderr)
+        return 1
+    print("сессия передана плееру на выбор")
+    return 0
+
+
+def active_session(runtime: Path) -> str | None:
+    """active из sessions.json; нет файла или он битый — None."""
+    try:
+        active, _sessions = read_sessions(sessions_path(runtime))
+    except ValueError:
+        return None
+    return active
 
 
 def submit_drop(session_id: str, request: dict) -> int:

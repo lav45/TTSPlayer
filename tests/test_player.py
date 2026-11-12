@@ -2276,8 +2276,8 @@ class PlayerHookTasksTest(PlayerCase):
             self.player.add_session("u1", "/p/TTSReader")
         self.assertIn("session add u1", "\n".join(logs.output))
         data = json.loads(path.read_text())
-        self.assertEqual(("u1", [{"id": "S", "project": "proj"},
-                                {"id": "u1", "project": "TTSReader"}]),
+        self.assertEqual(("S", [{"id": "S", "project": "proj"},
+                               {"id": "u1", "project": "TTSReader"}]),
                          (data["active"], data["sessions"]))
         with self.assertLogs("tts_player.player", "INFO") as logs:
             self.player.remove_session("u1")
@@ -2808,23 +2808,41 @@ class PlayerSessionsTest(PlayerCase):
         self.assertEqual(([Session("S", "proj"), Session("B", "other")], "S"),
                          (state.sessions, state.active))
 
-    def test_added_session_becomes_active_and_previous_closes(self) -> None:
+    def test_added_session_does_not_interrupt_active(self) -> None:
+        """Новая сессия при активной только встаёт в список: звучащая играет дальше."""
         self.start_with(A0)
         with self.assertLogs("tts_player.player", "INFO") as logs:
             self.player.add_session("C", "/w/c")
         state = self.state()
-        self.assertEqual(("C", "idle", None, None, []),
-                         (state.active, state.status, state.current, self.playback.playing,
-                          state.messages))
+        self.assertEqual(("S", "playing", self.path(A0)),
+                         (state.active, state.status, self.playback.playing))
         self.assertEqual(["session add C"], [m.split(":", 2)[2] for m in logs.output])
-        self.assertEqual(1, len(self.messages("S")))  # прежняя только закрыта
-        self.assertEqual("C", json.loads((self.runtime / "sessions.json").read_text())["active"])
+        self.assertIn(Session("C", "c"), state.sessions)
+        self.assertEqual("S", json.loads((self.runtime / "sessions.json").read_text())["active"])
 
-    def test_new_session_answers_play_in_it(self) -> None:
+    def test_added_session_active_when_none_is(self) -> None:
+        self.player.close_session()
         self.player.add_session("C", "/w/c")
         puts = len(self.daemon.puts)
         self.hook("c1", "C")
+        self.assertEqual("C", self.state().active)
         self.assertEqual(puts + 1, len(self.daemon.puts))  # не отложено: C активна
+
+    def test_typed_session_becomes_active_and_previous_closes(self) -> None:
+        """session select (ввод текста в сессии) — как клик по папке: звук стоп, фокуса нет."""
+        self.start_with(A0)
+        self.player.add_session("C", "/w/c")
+        with self.assertLogs("tts_player.player", "INFO") as logs:
+            self.player.select_session("C")
+        state = self.state()
+        self.assertEqual(("C", "idle", None, None, []),
+                         (state.active, state.status, state.current, self.playback.playing,
+                          state.messages))
+        self.assertEqual(["session select C"], [m.split(":", 2)[2] for m in logs.output])
+        self.assertEqual(1, len(self.messages("S")))  # прежняя только закрыта
+        puts = len(self.daemon.puts)
+        self.hook("c1", "C")
+        self.assertEqual(puts + 1, len(self.daemon.puts))  # ответы играют уже в C
 
     def test_clear_then_add_makes_new_session_active(self) -> None:
         with self.assertLogs("tts_player.player", "INFO") as logs:

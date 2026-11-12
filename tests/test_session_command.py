@@ -116,6 +116,33 @@ class SessionRequestTest(unittest.TestCase):
         self.assertEqual((0, "сессия уже в списке\n"), (result.returncode, result.stdout))
         self.assertEqual([], self.requests())
 
+    def test_select_writes_request(self) -> None:
+        sessions = Sessions(self.path)
+        sessions.add("u1", "/p/TTSReader")
+        sessions.add("u2", "/p/X")
+        sessions.select("u1")
+        self.lock_player()
+        result = run_cli(self.runtime, "session", "select", "u2")
+        self.assertEqual((0, "сессия передана плееру на выбор\n", ""),
+                         (result.returncode, result.stdout, result.stderr))
+        self.assertEqual([{"op": "select", "session": "u2"}], self.requests())
+        self.assert_no_tmp()
+
+    def test_select_already_active(self) -> None:
+        sessions = Sessions(self.path)
+        sessions.add("u1", "/p/TTSReader")
+        sessions.select("u1")
+        self.lock_player()
+        result = run_cli(self.runtime, "session", "select", "u1")
+        self.assertEqual((0, "сессия уже активна\n"), (result.returncode, result.stdout))
+        self.assertEqual([], self.requests())
+
+    def test_select_player_not_running_writes_nothing(self) -> None:
+        Sessions(self.path).add("u1", "/p/TTSReader")
+        result = run_cli(self.runtime, "session", "select", "u1")
+        self.assertEqual(0, result.returncode)
+        self.assertEqual([], self.requests())
+
     def test_remove_writes_request(self) -> None:
         Sessions(self.path).add("u1", "/p/TTSReader")
         self.lock_player()

@@ -1,4 +1,4 @@
-"""Забор запросов `tts-player session add/remove/clear` из control/ (контракт (14))."""
+"""Забор запросов `tts-player session add/remove/clear/select` из control/ (контракт (14))."""
 import json
 import logging
 from collections.abc import Callable
@@ -12,7 +12,7 @@ log = logging.getLogger("tts_player.control")
 class ControlRequests:
     """Следит за control/ и выполняет запросы по порядку имён: add -> on_add(session, cwd),
     remove -> on_remove(session),
-    clear -> on_clear(session, cwd).
+    clear -> on_clear(session, cwd), select -> on_select(session).
 
     Забор файлов — Mailbox; здесь разбор: битый запрос (не JSON, не объект, неизвестный op,
     нет строкового session, add и clear без строкового cwd) удаляется со строкой WARNING в журнал,
@@ -20,8 +20,10 @@ class ControlRequests:
     """
 
     def __init__(self, control_dir: Path, on_add: Callable[[str, str], None],
-                 on_remove: Callable[[str], None], on_clear: Callable[[str, str], None]) -> None:
+                 on_remove: Callable[[str], None], on_clear: Callable[[str, str], None],
+                 on_select: Callable[[str], None]) -> None:
         self._on_add = on_add
+        self._on_select = on_select
         self._on_remove = on_remove
         self._on_clear = on_clear
         self._mailbox = Mailbox(control_dir, self._handle, log, "control", clean_leftovers=True)
@@ -52,6 +54,9 @@ class ControlRequests:
         op = fields.get("op")
         if op == "remove":
             self._on_remove(session)
+            return
+        if op == "select":
+            self._on_select(session)
             return
         if op not in ("add", "clear"):
             log.warning("control: в %s неизвестный op %r, удаляю", name, op)

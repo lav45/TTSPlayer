@@ -9,7 +9,8 @@
   pre-tool-use   PreToolUse вопроса (AskUserQuestion): та же промежуточная речь до показа вопроса —
                  PostToolUse вопроса приходит только после ответа; следом — вопросы и варианты
                  из tool_input (`claude-tts speak <текст>`);
-  prompt         UserPromptSubmit: тон голоса в контекст — `claude-tts handy tone-context`.
+  prompt         UserPromptSubmit: сессия, в которой ввели текст, — активная в плеере
+                 (`session select`); тон голоса в контекст — `claude-tts handy tone-context`.
 
 start. Гейт режима: в ~/.claude-tts/config.json mode не queue (нет файла, нечитаемый файл или
 нет поля — считается direct) — одна строка в hook.log, код 0, ничего не запускается. Демона нет
@@ -204,6 +205,7 @@ def voiced_event(event: str, raw: str) -> int:
         raise HookError("claude-tts не найден в PATH")
     env = {**os.environ, "CLAUDE_TTS_SESSION": session_id}
     if event not in SPEECH:
+        select_typed(session_id)
         return subprocess.run([claude_tts, "handy", "tone-context"], input=raw, text=True, env=env).returncode
     env["CLAUDE_TTS_QUEUE_DIR"] = str(hook_queue_dir(runtime))
     if event == "pre-tool-use":
@@ -214,6 +216,17 @@ def voiced_event(event: str, raw: str) -> int:
     if questions:
         subprocess.run([claude_tts, "speak", questions], input="", text=True, env=env)
     return code
+
+
+def select_typed(session_id: str) -> None:
+    """Ввод текста делает сессию активной в плеере. Строки запроса — в hook.log, не в stdout
+    (stdout prompt — контекст запроса); сбой выбора не мешает тону."""
+    try:
+        log = Log(state_dir() / "hook.log")
+    except HookError:
+        return
+    with log.open() as out, contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        session_command.session_select(session_id)
 
 
 def wait_for_tool_use(transcript_path: str, tool_use_id: str) -> None:

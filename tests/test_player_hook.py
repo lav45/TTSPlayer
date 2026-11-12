@@ -392,6 +392,23 @@ class VoicedTest(HookCase):
         self.assertEqual("handy tone-context", self.record("claude-tts.args"))
         self.assertEqual("session=u1 queue=", self.record("claude-tts.env"))
 
+    def test_prompt_selects_typed_session(self) -> None:
+        """Ввод текста в сессии делает её активной: запрос select, строки — в hook.log, не в stdout."""
+        self.stub_claude_tts(body='echo "тон"\n')
+        self.hold_player()
+        path = sessions_path(self.runtime)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"active": None, "sessions": [{"id": "u1", "project": "X"}]}))
+        self.assertEqual(0, self.hook("prompt", self.PAYLOAD)[0])
+        self.assertEqual([{"op": "select", "session": "u1"}], self.control_requests())
+        self.assertIn("сессия передана плееру на выбор", self.hook_log())
+
+    def test_prompt_in_active_session_selects_nothing(self) -> None:
+        self.hold_player()
+        self.list_session("u1")
+        self.assertEqual(0, self.hook("prompt", self.PAYLOAD)[0])
+        self.assertEqual([], self.control_requests())
+
     def test_command_exit_code_is_hooks(self) -> None:
         self.stub_claude_tts(body="exit 3\n")
         self.hold_player()

@@ -542,10 +542,15 @@ class SingleInstanceTest(PlayerProcessCase):
         self.assertEqual("сессия передана плееру\n", added.stdout)
         self.next_line("session add u1")
         self.assertEqual(0, self.run_bin("session", "has", "u1").returncode)
-        self.assertEqual({"active": "u1",
+        self.assertEqual({"active": self.session,
                           "sessions": [{"id": self.session, "project": "proj"},
                                        {"id": "u1", "project": "TTSReader"}]},
-                         self.sessions_file())  # новая сессия сразу открыта
+                         self.sessions_file())  # новая сессия активную не перебивает
+        selected = self.run_bin("session", "select", "u1")
+        self.assertEqual("сессия передана плееру на выбор\n", selected.stdout)
+        self.next_line("session select u1")
+        self.assertEqual("u1", self.sessions_file()["active"])  # ввод текста в ней открывает её
+        self.assertEqual("сессия уже активна\n", self.run_bin("session", "select", "u1").stdout)
         again = self.run_bin("session", "add", "u1", "/p/TTSReader")
         self.assertEqual(0, again.returncode)
         self.assertEqual("сессия уже в списке\n", again.stdout)

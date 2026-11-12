@@ -197,7 +197,7 @@ class Player:
         self._control = None
         if control_dir is not None:
             self._control = ControlRequests(control_dir, self.add_session, self.remove_session,
-                                            self.clear_session)
+                                            self.clear_session, self.select_session)
         self._hook_tasks = None
         if hook_tasks_dir is not None:
             self._hook_tasks = HookTasks(hook_tasks_dir, self._on_hook_task)
@@ -339,13 +339,15 @@ class Player:
 
     def add_session(self, session_id: str, cwd: str) -> None:
         """Запрос `session add` (новая сессия, `/clear`, `/resume` сессии не из списка): у неё
-        пустая очередь, и она сразу активна, как после клика по папке (текущего нет, idle):
-        прежняя активная закрывается, звук стоп, новые ответы играют уже в новой. Строку журнала
-        (её читает e2e) пишет только настоящая смена."""
+        пустая очередь. Активной она становится сама, только если активной нет (текущего нет,
+        idle); иначе звучащая не прерывается — активной сессию делает ввод текста в ней
+        (`session select` из хука UserPromptSubmit) или клик по папке. Строку журнала (её читает
+        e2e) пишет только настоящая смена."""
         if not self._sessions.add(session_id, cwd):
             return
         self._queues[session_id] = self._new_queue()
-        self._activate(session_id)
+        if self._sessions.active is None:
+            self._activate(session_id)
         # после активации: по строке журнала e2e читает sessions.json уже с новой активной
         log.info("session add %s", session_id)
         self._changed()
@@ -380,7 +382,8 @@ class Player:
         return was_active
 
     def select_session(self, session_id: str) -> None:
-        """Клик по закрытой папке: активная или не из списка — ничего. Иначе звук стоп, она
+        """Клик по закрытой папке и запрос `session select` (ввод текста в сессии, хук
+        UserPromptSubmit): активная или не из списка — ничего. Иначе звук стоп, она
         активна, фокуса нет (текущего нет, idle): играть начнёт ▶, клик по строке или её новое
         сообщение."""
         if session_id == self._sessions.active or not self._sessions.has(session_id):

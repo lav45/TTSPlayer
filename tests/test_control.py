@@ -30,7 +30,8 @@ class ControlCase(unittest.TestCase):
             self.control_dir,
             lambda session, cwd: self.calls.append(("add", session, cwd)),
             lambda session: self.calls.append(("remove", session)),
-            lambda session, cwd: self.calls.append(("clear", session, cwd)))
+            lambda session, cwd: self.calls.append(("clear", session, cwd)),
+            lambda session: self.calls.append(("select", session)))
         self.addCleanup(self.control.stop)
 
     def write(self, name, data):
@@ -89,6 +90,12 @@ class ControlCase(unittest.TestCase):
         self.write("2.json", {"op": "remove", "session": "u2"})
         self.control.start()
         self.assertEqual([("add", "u1", "/p"), ("remove", "u2"), ("clear", "u1", "/p")], self.calls)
+        self.assertEqual([], list(self.control_dir.iterdir()))
+
+    def test_select_calls_on_select(self):
+        self.write("1.json", {"op": "select", "session": "u1"})
+        self.control.start()
+        self.assertEqual([("select", "u1")], self.calls)
         self.assertEqual([], list(self.control_dir.iterdir()))
 
     def test_bad_requests_deleted_with_warning(self):
@@ -160,7 +167,8 @@ class ControlCase(unittest.TestCase):
         def boom(session, cwd):
             raise RuntimeError("x")
 
-        control = ControlRequests(self.control_dir, boom, lambda s: None, lambda s, c: None)
+        control = ControlRequests(self.control_dir, boom, lambda s: None, lambda s, c: None,
+                                  lambda s: None)
         path = self.write("1.json", {"op": "add", "session": "u1", "cwd": "/p"})
         with self.assertLogs("tts_player.control", "ERROR") as logs:
             control.drain()
