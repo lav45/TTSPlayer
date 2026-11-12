@@ -75,9 +75,10 @@ Claude Code ──SessionStart / SessionEnd──> tts-player-hook start | end �
 - Хук `UserPromptSubmit` (`tts-player-hook prompt`) для сессии из списка делает её открытой (активной) в плеере —
   `tts-player session select UUID`, строки — в `hook.log`; служебные сообщения Claude Code (уведомление фоновой задачи,
   сообщение другой сессии, продолжение после лимита, `/loop`, отчёт субагента: поле `source` не `user`; без поля -
-  запись запроса в transcript, `origin.kind` не `human`; без записи - по началу текста) сессию не выбирают; ответ на
-  вопрос агента (`PostToolUse` у `AskUserQuestion`) выбирает, как ввод — и добавляет в контекст тон голоса:
-  `claude-tts handy tone-context`.
+  запись запроса в transcript, `origin.kind` не `human`; без записи за 3 с - по началу текста) сессию не выбирают.
+  Решает отвязанный процесс: хук его не ждёт, а запись запроса посреди работы агента Claude Code дописывает уже после
+  хука; выбор с задержкой ничего не теряет - свой ввод не озвучивается; ответ на вопрос агента (`PostToolUse` у
+  `AskUserQuestion`) выбирает, как ввод — и добавляет в контекст тон голоса: `claude-tts handy tone-context`.
 
 ### Демон из форка
 

@@ -13,7 +13,9 @@
                  (`session select`); тон голоса в контекст — `claude-tts handy tone-context`.
                  Хук приходит и на служебные сообщения Claude Code (уведомление фоновой задачи,
                  сообщение другой сессии или субагента, продолжение после лимита, /loop) — их
-                 сессию он не выбирает (is_typed: поле source, запись в transcript, начало текста).
+                 сессию он не выбирает. Решает отвязанный процесс (spawn_prompt_check): ждёт
+                 запись запроса в transcript до PROMPT_WAIT — хук и ответ агента не ждут его,
+                 а ввод пользователю не озвучивается, так что выбор с задержкой ничего не теряет.
 Ответ пользователя на вопрос агента (post-tool-use с tool_name AskUserQuestion) — тоже ввод:
 сессия выбирается, как в prompt.
 
@@ -70,6 +72,11 @@ TOOL_USE_POLL = 0.05
 SYSTEM_PROMPT_STARTS = ("<task-notification>", "<agent-message", "Another Claude session sent a message:",
                         "Your claude.ai usage limit has reset")
 TRANSCRIPT_TAIL = 1 << 20  # байт с конца transcript, где ищется запись запроса
+# запрос посреди хода Claude Code записывает (queued_command) через ~0,2 с после хука
+PROMPT_WAIT = 3.0
+PROMPT_POLL = 0.1
+PROMPT_HEAD = 200  # символов текста запроса для проверки: ищется начало в 40
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class HookError(Exception):
@@ -216,10 +223,7 @@ def voiced_event(event: str, raw: str) -> int:
         raise HookError("claude-tts не найден в PATH")
     env = {**os.environ, "CLAUDE_TTS_SESSION": session_id}
     if event not in SPEECH:
-        typed = is_typed(data)
-        prompt_log(data, typed)
-        if typed:
-            select_typed(session_id)
+        spawn_prompt_check(data)
         return subprocess.run([claude_tts, "handy", "tone-context"], input=raw, text=True, env=env).returncode
     if event == "post-tool-use" and field(data, "tool_name") == "AskUserQuestion":
         select_typed(session_id)  # PostToolUse вопроса приходит после ответа пользователя
@@ -234,27 +238,60 @@ def voiced_event(event: str, raw: str) -> int:
     return code
 
 
-def is_typed(data: dict) -> bool:
+def spawn_prompt_check(data: dict) -> None:
+    """Отвязанный процесс решает, ввод ли это, и выбирает сессию (prompt_check); хук не ждёт:
+    sh запускает его в фоне и выходит сразу. Вход — нужные поля аргументом, у текста только
+    начало (запрос может быть большим). Вывод — в hook.log: stdout хука prompt — контекст запроса."""
+    try:
+        log = Log(state_dir() / "hook.log")
+    except HookError:
+        return
+    check = {key: data.get(key) for key in ("session_id", "transcript_path", "prompt_id", "source")}
+    check["prompt"] = field(data, "prompt")[:PROMPT_HEAD]
+    code = ("import sys; sys.path.insert(0, sys.argv[1])\n"
+            "from tts_player.hook_command import prompt_check\n"
+            "prompt_check(sys.argv[2])")
+    with log.open() as out:
+        subprocess.run(["sh", "-c", '"$@" &', "sh", sys.executable, "-c", code, str(REPO_ROOT),
+                        json.dumps(check)], stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                       start_new_session=True)
+
+
+def prompt_check(raw: str) -> None:
+    """Ввод пользователя — сессия выбрана; строка prompt в hook.log — на каждый запрос."""
+    data = json.loads(raw)
+    typed = is_typed(data)
+    prompt_log(data, typed)
+    if typed:
+        select_typed(field(data, "session_id"))
+
+
+def is_typed(data: dict, wait: float = PROMPT_WAIT) -> bool:
     """Запрос UserPromptSubmit введён пользователем, а не подан Claude Code (уведомление задачи,
     сообщение другой сессии или субагента, пробуждение /loop, продолжение после лимита).
     Порядок признаков: поле source входа (user — ввод; Claude Code вводит его постепенно, на
-    2026-11-12 его нет) → запись запроса в transcript (origin.kind или turnOrigin, human — ввод;
-    Claude Code пишет её до вызова хука) → начало текста служебных сообщений."""
+    2026-11-12 его нет) → запись запроса в transcript, ждём её до wait (origin.kind или
+    turnOrigin, human — ввод) → начало текста служебных сообщений."""
     source = data.get("source")
     if isinstance(source, str):
         return source == "user"
     prompt = field(data, "prompt")
-    kind = transcript_prompt_kind(field(data, "transcript_path"), field(data, "prompt_id"), prompt)
-    if kind is not None:
-        return kind == "human"
-    return not prompt.startswith(SYSTEM_PROMPT_STARTS)
+    deadline = time.monotonic() + wait
+    while True:
+        kind = transcript_prompt_kind(field(data, "transcript_path"), field(data, "prompt_id"), prompt)
+        if kind is not None:
+            return kind == "human"
+        if time.monotonic() >= deadline:
+            return not prompt.startswith(SYSTEM_PROMPT_STARTS)
+        time.sleep(PROMPT_POLL)
 
 
 def transcript_prompt_kind(transcript_path: str, prompt_id: str, prompt: str) -> str | None:
-    """Кто подал запрос: origin.kind (или turnOrigin) последней записи user с этим promptId,
-    в тексте которой есть начало запроса. promptId у уведомления посреди хода — того же хода,
-    что и ввод, поэтому нужен и текст. Нет файла, записи или признака — None."""
-    if not transcript_path or not prompt_id:
+    """Кто подал запрос, по последней записи transcript с началом его текста: user с promptId
+    входа (запрос, начавший ход, — Claude Code пишет её до хука) или attachment queued_command
+    (запрос посреди хода — пишется после хука; promptId у него — хода, поэтому нужен текст).
+    Признак — origin.kind, у user ещё turnOrigin. Нет файла, записи или признака — None."""
+    if not transcript_path:
         return None
     try:
         with open(transcript_path, "rb") as transcript:
@@ -263,22 +300,35 @@ def transcript_prompt_kind(transcript_path: str, prompt_id: str, prompt: str) ->
     except OSError:
         return None
     needle = prompt.strip()[:40]
-    marker = prompt_id.encode()
+    marker = prompt_id.encode() if prompt_id else None
     for line in reversed(lines):
-        if marker not in line:
+        if b'"queued_command"' not in line and (marker is None or marker not in line):
             continue
         try:
             entry = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(entry, dict) or entry.get("type") != "user" or entry.get("promptId") != prompt_id:
-            continue
-        origin = entry.get("origin")
-        kind = origin.get("kind") if isinstance(origin, dict) else None
-        kind = kind if isinstance(kind, str) else field(entry, "turnOrigin")
-        if kind and needle in entry_text(entry):
+        kind, text = record_kind(entry, prompt_id)
+        if kind and needle in text:
             return kind
     return None
+
+
+def record_kind(entry: object, prompt_id: str) -> tuple[str, str]:
+    """(кто подал, текст) записи запроса; не запись запроса — ("", "")."""
+    if not isinstance(entry, dict):
+        return "", ""
+    attachment = entry.get("attachment")
+    if entry.get("type") == "attachment" and isinstance(attachment, dict) \
+            and attachment.get("type") == "queued_command":
+        origin = attachment.get("origin")
+        kind = origin.get("kind") if isinstance(origin, dict) else None
+        return (kind if isinstance(kind, str) else ""), field(attachment, "prompt")
+    if entry.get("type") != "user" or not prompt_id or entry.get("promptId") != prompt_id:
+        return "", ""
+    origin = entry.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    return (kind if isinstance(kind, str) else field(entry, "turnOrigin")), entry_text(entry)
 
 
 def entry_text(entry: dict) -> str:

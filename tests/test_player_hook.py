@@ -392,30 +392,6 @@ class VoicedTest(HookCase):
         self.assertEqual("handy tone-context", self.record("claude-tts.args"))
         self.assertEqual("session=u1 queue=", self.record("claude-tts.env"))
 
-    def test_prompt_selects_typed_session(self) -> None:
-        """Ввод текста в сессии делает её активной: запрос select, строки — в hook.log, не в stdout."""
-        self.stub_claude_tts(body='echo "тон"\n')
-        self.hold_player()
-        path = sessions_path(self.runtime)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"active": None, "sessions": [{"id": "u1", "project": "X"}]}))
-        self.assertEqual(0, self.hook("prompt", {**self.PAYLOAD, "prompt": "привет"})[0])
-        self.assertEqual([{"op": "select", "session": "u1"}], self.control_requests())
-        self.assertIn("сессия передана плееру на выбор", self.hook_log())
-
-    def test_system_prompt_selects_nothing(self) -> None:
-        """Уведомление фоновой задачи, сообщение другой сессии, продолжение после лимита — не ввод."""
-        self.hold_player()
-        path = sessions_path(self.runtime)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"active": None, "sessions": [{"id": "u1", "project": "X"}]}))
-        for prompt in ("<task-notification>\n<task-id>b1</task-id>",
-                       "Another Claude session sent a message:\n<agent-message from=\"a1\">",
-                       "Your claude.ai usage limit has reset. Continue."):
-            with self.subTest(prompt=prompt):
-                self.assertEqual(0, self.hook("prompt", {**self.PAYLOAD, "prompt": prompt})[0])
-        self.assertEqual([], self.control_requests())
-
     def unselected_session(self) -> None:
         self.hold_player()
         path = sessions_path(self.runtime)
@@ -427,45 +403,91 @@ class VoicedTest(HookCase):
         transcript.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
         return transcript
 
-    def test_transcript_entry_decides_who_wrote_prompt(self) -> None:
-        """Запись запроса в transcript (Claude Code пишет её до хука): пробуждение /loop с обычным
-        текстом — не ввод; набранное — ввод."""
+    def prompts(self, *payloads: dict) -> list[str]:
+        """Хук prompt на каждый вход; ждёт строки prompt отвязанных проверок (не дольше
+        PROMPT_WAIT с запасом) и отдаёт их значения typed в порядке входов."""
+        for payload in payloads:
+            self.assertEqual(0, self.hook("prompt", {"session_id": "u1", **payload})[0])
+        deadline = time.monotonic() + hook_command.PROMPT_WAIT + 5
+        while True:
+            lines = [line for line in self.hook_log().splitlines() if " prompt " in line]
+            if len(lines) >= len(payloads) or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        self.assertEqual(len(payloads), len(lines), self.hook_log())
+        typed = {line.split(" text=")[1]: line.split(" typed=")[1].split()[0] for line in lines}
+        return [typed[repr(payload["prompt"][:60].replace("\n", " "))] for payload in payloads]
+
+    def test_prompt_selects_typed_session_after_hook(self) -> None:
+        """Ввод делает сессию активной: решает отвязанный процесс, хук его не ждёт; строки — в
+        hook.log, stdout хука — только тон."""
+        self.stub_claude_tts(body='echo "тон"\n')
+        self.unselected_session()
+        transcript = self.transcript_with(
+            {"type": "user", "promptId": "p1", "origin": {"kind": "human"},
+             "message": {"role": "user", "content": "привет"}})
+        payload = {"session_id": "u1", "transcript_path": str(transcript), "prompt_id": "p1",
+                   "prompt": "привет"}
+        result = subprocess.run([str(HOOK), "prompt"], input=json.dumps(payload), capture_output=True,
+                                text=True, env=os.environ, timeout=2)
+        self.assertEqual((0, "тон\n", ""), (result.returncode, result.stdout, result.stderr))
+        deadline = time.monotonic() + 5
+        while not self.control_requests() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual([{"op": "select", "session": "u1"}], self.control_requests())
+        self.assertIn("typed=True", self.hook_log())
+
+    def test_transcript_record_decides_who_wrote_prompt(self) -> None:
+        """Запрос, начавший ход, — запись user с его promptId (пишется до хука): пробуждение
+        /loop с обычным текстом — не ввод, набранное — ввод."""
         self.unselected_session()
         transcript = self.transcript_with(
             {"type": "user", "promptId": "p1", "origin": {"kind": "human"},
              "message": {"role": "user", "content": "Продолжить: ревью"}},
             {"type": "user", "promptId": "p2", "turnOrigin": "scheduled",
              "message": {"role": "user", "content": "Продолжить: ревью"}})
-        payload = {"session_id": "u1", "transcript_path": str(transcript), "prompt": "Продолжить: ревью"}
-        self.hook("prompt", {**payload, "prompt_id": "p2"})
+        payload = {"transcript_path": str(transcript), "prompt": "Продолжить: ревью"}
+        self.assertEqual(["False"], self.prompts({**payload, "prompt_id": "p2"}))
         self.assertEqual([], self.control_requests())
-        self.hook("prompt", {**payload, "prompt_id": "p1"})
-        self.assertEqual([{"op": "select", "session": "u1"}], self.control_requests())
 
-    def test_notification_mid_turn_is_not_the_turns_input(self) -> None:
-        """Уведомление посреди хода несёт promptId хода, а его записи ещё нет: запись ввода с тем
-        же promptId, но другим текстом не в счёт — решает начало текста."""
+    def test_mid_turn_prompt_waits_for_its_record(self) -> None:
+        """Запрос посреди хода несёт promptId хода, а его запись (attachment queued_command)
+        Claude Code дописывает после хука: проверка её ждёт. Сообщение субагента с обычным
+        текстом — не ввод; набранное посреди хода — ввод."""
         self.unselected_session()
         transcript = self.transcript_with(
             {"type": "user", "promptId": "p1", "origin": {"kind": "human"},
              "message": {"role": "user", "content": [{"type": "text", "text": "сделай"}]}})
-        for prompt in ("<task-notification>\n<task-id>b1</task-id>", '<agent-message from="a1">\n[Subagent'):
-            with self.subTest(prompt=prompt):
-                self.hook("prompt", {"session_id": "u1", "transcript_path": str(transcript),
-                                     "prompt_id": "p1", "prompt": prompt})
-        self.assertEqual([], self.control_requests())
 
-    def test_source_decides_over_text(self) -> None:
-        self.hold_player()
-        path = sessions_path(self.runtime)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"active": None, "sessions": [{"id": "u1", "project": "X"}]}))
-        for source in ("system", "loop_wakeup", "schedule_wakeup"):
-            with self.subTest(source=source):
-                self.hook("prompt", {**self.PAYLOAD, "prompt": "привет", "source": source})
-        self.assertEqual([], self.control_requests())
-        self.hook("prompt", {**self.PAYLOAD, "prompt": "<task-notification>", "source": "user"})
-        self.assertEqual([{"op": "select", "session": "u1"}], self.control_requests())
+        def append_later() -> None:
+            time.sleep(0.5)
+            with open(transcript, "a") as out:
+                for kind, text in (("peer", "отчёт готов"), ("human", "и ещё")):
+                    out.write(json.dumps({"type": "attachment", "attachment": {
+                        "type": "queued_command", "prompt": text, "origin": {"kind": kind}}}) + "\n")
+
+        writer = threading.Thread(target=append_later)
+        writer.start()
+        payload = {"transcript_path": str(transcript), "prompt_id": "p1"}
+        typed = self.prompts({**payload, "prompt": "отчёт готов"}, {**payload, "prompt": "и ещё"})
+        writer.join()
+        self.assertEqual(["False", "True"], typed)
+
+    def test_without_record_text_start_decides(self) -> None:
+        """Записи нет и за PROMPT_WAIT: служебное узнаётся по началу текста, прочее — ввод."""
+        self.unselected_session()
+        system = ["<task-notification>\n<task-id>b1</task-id>", '<agent-message from="a1">\n[Subagent',
+                  "Another Claude session sent a message:\n<agent-message>",
+                  "Your claude.ai usage limit has reset. Continue."]
+        payloads = [{**self.PAYLOAD, "prompt": prompt} for prompt in [*system, "привет"]]
+        self.assertEqual(["False"] * len(system) + ["True"], self.prompts(*payloads))
+
+    def test_source_decides_over_everything(self) -> None:
+        self.unselected_session()
+        payloads = [{**self.PAYLOAD, "prompt": f"привет {source}", "source": source}
+                    for source in ("system", "loop_wakeup", "schedule_wakeup")]
+        payloads.append({**self.PAYLOAD, "prompt": "<task-notification>", "source": "user"})
+        self.assertEqual(["False", "False", "False", "True"], self.prompts(*payloads))
 
     def test_answered_question_selects_session(self) -> None:
         """PostToolUse вопроса приходит после ответа пользователя: это ввод в сессии."""
@@ -481,7 +503,7 @@ class VoicedTest(HookCase):
     def test_prompt_in_active_session_selects_nothing(self) -> None:
         self.hold_player()
         self.list_session("u1")
-        self.assertEqual(0, self.hook("prompt", self.PAYLOAD)[0])
+        self.assertEqual(["True"], self.prompts({**self.PAYLOAD, "prompt": "привет"}))
         self.assertEqual([], self.control_requests())
 
     def test_command_exit_code_is_hooks(self) -> None:
