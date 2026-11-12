@@ -416,6 +416,45 @@ class VoicedTest(HookCase):
                 self.assertEqual(0, self.hook("prompt", {**self.PAYLOAD, "prompt": prompt})[0])
         self.assertEqual([], self.control_requests())
 
+    def unselected_session(self) -> None:
+        self.hold_player()
+        path = sessions_path(self.runtime)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"active": None, "sessions": [{"id": "u1", "project": "X"}]}))
+
+    def transcript_with(self, *entries: dict) -> Path:
+        transcript = self.root / "t.jsonl"
+        transcript.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+        return transcript
+
+    def test_transcript_entry_decides_who_wrote_prompt(self) -> None:
+        """Запись запроса в transcript (Claude Code пишет её до хука): пробуждение /loop с обычным
+        текстом — не ввод; набранное — ввод."""
+        self.unselected_session()
+        transcript = self.transcript_with(
+            {"type": "user", "promptId": "p1", "origin": {"kind": "human"},
+             "message": {"role": "user", "content": "Продолжить: ревью"}},
+            {"type": "user", "promptId": "p2", "turnOrigin": "scheduled",
+             "message": {"role": "user", "content": "Продолжить: ревью"}})
+        payload = {"session_id": "u1", "transcript_path": str(transcript), "prompt": "Продолжить: ревью"}
+        self.hook("prompt", {**payload, "prompt_id": "p2"})
+        self.assertEqual([], self.control_requests())
+        self.hook("prompt", {**payload, "prompt_id": "p1"})
+        self.assertEqual([{"op": "select", "session": "u1"}], self.control_requests())
+
+    def test_notification_mid_turn_is_not_the_turns_input(self) -> None:
+        """Уведомление посреди хода несёт promptId хода, а его записи ещё нет: запись ввода с тем
+        же promptId, но другим текстом не в счёт — решает начало текста."""
+        self.unselected_session()
+        transcript = self.transcript_with(
+            {"type": "user", "promptId": "p1", "origin": {"kind": "human"},
+             "message": {"role": "user", "content": [{"type": "text", "text": "сделай"}]}})
+        for prompt in ("<task-notification>\n<task-id>b1</task-id>", '<agent-message from="a1">\n[Subagent'):
+            with self.subTest(prompt=prompt):
+                self.hook("prompt", {"session_id": "u1", "transcript_path": str(transcript),
+                                     "prompt_id": "p1", "prompt": prompt})
+        self.assertEqual([], self.control_requests())
+
     def test_source_decides_over_text(self) -> None:
         self.hold_player()
         path = sessions_path(self.runtime)

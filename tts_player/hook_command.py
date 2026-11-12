@@ -12,8 +12,8 @@
   prompt         UserPromptSubmit: сессия, в которой ввели текст, — активная в плеере
                  (`session select`); тон голоса в контекст — `claude-tts handy tone-context`.
                  Хук приходит и на служебные сообщения Claude Code (уведомление фоновой задачи,
-                 сообщение другой сессии, продолжение после лимита, /loop) — их сессию он не
-                 выбирает: решает поле source (user — ввод), без поля — начало текста.
+                 сообщение другой сессии или субагента, продолжение после лимита, /loop) — их
+                 сессию он не выбирает (is_typed: поле source, запись в transcript, начало текста).
 Ответ пользователя на вопрос агента (post-tool-use с tool_name AskUserQuestion) — тоже ввод:
 сессия выбирается, как в prompt.
 
@@ -64,10 +64,12 @@ SPEECH = {"stop": "stop", "post-tool-use": "post_tool_use", "pre-tool-use": "pos
 DAEMON_MARKS = ("claude-tts", "claude_code_tts")
 TOOL_USE_WAIT = 10.0
 TOOL_USE_POLL = 0.05
-# Начала текстов, которые Claude Code сам подаёт в UserPromptSubmit (в transcript у них
-# origin.kind task-notification, peer, auto-continuation), — для входа без поля source.
-SYSTEM_PROMPT_STARTS = ("<task-notification>", "Another Claude session sent a message:",
+# Начала текстов, которые Claude Code сам подаёт в UserPromptSubmit, — запасной признак, когда
+# ни source, ни записи в transcript нет. Сообщение другой сессии и отчёт субагента приходят в
+# хук как «<agent-message …>» (в transcript перед ним ещё «Another Claude session sent a message:»).
+SYSTEM_PROMPT_STARTS = ("<task-notification>", "<agent-message", "Another Claude session sent a message:",
                         "Your claude.ai usage limit has reset")
+TRANSCRIPT_TAIL = 1 << 20  # байт с конца transcript, где ищется запись запроса
 
 
 class HookError(Exception):
@@ -214,7 +216,9 @@ def voiced_event(event: str, raw: str) -> int:
         raise HookError("claude-tts не найден в PATH")
     env = {**os.environ, "CLAUDE_TTS_SESSION": session_id}
     if event not in SPEECH:
-        if is_typed(data):
+        typed = is_typed(data)
+        prompt_log(data, typed)
+        if typed:
             select_typed(session_id)
         return subprocess.run([claude_tts, "handy", "tone-context"], input=raw, text=True, env=env).returncode
     if event == "post-tool-use" and field(data, "tool_name") == "AskUserQuestion":
@@ -231,13 +235,73 @@ def voiced_event(event: str, raw: str) -> int:
 
 
 def is_typed(data: dict) -> bool:
-    """Запрос UserPromptSubmit введён пользователем. source (user — из поля ввода; system,
-    loop_wakeup, schedule_wakeup, sdk, poll_event — нет) Claude Code вводит постепенно; без него —
-    по началу текста служебных сообщений."""
+    """Запрос UserPromptSubmit введён пользователем, а не подан Claude Code (уведомление задачи,
+    сообщение другой сессии или субагента, пробуждение /loop, продолжение после лимита).
+    Порядок признаков: поле source входа (user — ввод; Claude Code вводит его постепенно, на
+    2026-11-12 его нет) → запись запроса в transcript (origin.kind или turnOrigin, human — ввод;
+    Claude Code пишет её до вызова хука) → начало текста служебных сообщений."""
     source = data.get("source")
     if isinstance(source, str):
         return source == "user"
-    return not field(data, "prompt").startswith(SYSTEM_PROMPT_STARTS)
+    prompt = field(data, "prompt")
+    kind = transcript_prompt_kind(field(data, "transcript_path"), field(data, "prompt_id"), prompt)
+    if kind is not None:
+        return kind == "human"
+    return not prompt.startswith(SYSTEM_PROMPT_STARTS)
+
+
+def transcript_prompt_kind(transcript_path: str, prompt_id: str, prompt: str) -> str | None:
+    """Кто подал запрос: origin.kind (или turnOrigin) последней записи user с этим promptId,
+    в тексте которой есть начало запроса. promptId у уведомления посреди хода — того же хода,
+    что и ввод, поэтому нужен и текст. Нет файла, записи или признака — None."""
+    if not transcript_path or not prompt_id:
+        return None
+    try:
+        with open(transcript_path, "rb") as transcript:
+            transcript.seek(max(0, transcript.seek(0, os.SEEK_END) - TRANSCRIPT_TAIL))
+            lines = transcript.read().splitlines()
+    except OSError:
+        return None
+    needle = prompt.strip()[:40]
+    marker = prompt_id.encode()
+    for line in reversed(lines):
+        if marker not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("type") != "user" or entry.get("promptId") != prompt_id:
+            continue
+        origin = entry.get("origin")
+        kind = origin.get("kind") if isinstance(origin, dict) else None
+        kind = kind if isinstance(kind, str) else field(entry, "turnOrigin")
+        if kind and needle in entry_text(entry):
+            return kind
+    return None
+
+
+def entry_text(entry: dict) -> str:
+    """Текст сообщения записи transcript: строка или текстовые части списка."""
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(field(part, "text") for part in content if isinstance(part, dict))
+    return ""
+
+
+def prompt_log(data: dict, typed: bool) -> None:
+    """Строка в hook.log на каждый prompt: по ней видно, что Claude Code подаёт как ввод."""
+    try:
+        log = Log(state_dir() / "hook.log")
+    except HookError:
+        return
+    head = field(data, "prompt")[:60].replace("\n", " ")
+    log(f"{time.strftime('%F %T')}.{int(time.time() * 1000) % 1000:03d} prompt"
+        f" {field(data, 'session_id')} id={field(data, 'prompt_id')} source={data.get('source')}"
+        f" typed={typed} text={head!r}")
 
 
 def select_typed(session_id: str) -> None:
