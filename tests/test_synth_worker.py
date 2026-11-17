@@ -12,8 +12,12 @@ from pathlib import Path
 WORKER = Path(__file__).resolve().parent.parent / "tts_player" / "synth_worker.py"
 
 FAKE_BRIDGE = '''
+import re
+
+
 def split_sentences(text):
-    return [p.strip() + "." for p in text.split(".") if p.strip()]
+    parts = [p for p in re.split(r"(?<=[.])\\s+", text.strip()) if p]
+    return parts or [text.strip()]
 '''
 
 FAKE_CONFIG = '''
@@ -121,6 +125,15 @@ class SynthWorkerTest(unittest.TestCase):
         _, lines = self.run_worker("  Раз.\n\nДва. Раз.")
         spans = [(line["start"], line["end"]) for line in lines if "index" in line]
         self.assertEqual(spans, [(2, 6), (8, 12), (13, 17)])
+
+    def test_line_break_ends_sentence_without_dot(self):
+        code, lines = self.run_worker("Первая строка\nВторая. Третья\n\n  Четвёртая  \n")
+        self.assertEqual(code, 0)
+        self.assertEqual(lines[0], {"count": 4})
+        spans = [(line["start"], line["end"]) for line in lines if "index" in line]
+        self.assertEqual(spans, [(0, 13), (14, 21), (22, 28), (32, 41)])
+        spoken = [entry.split("|", 1)[1] for entry in self.log.read_text().splitlines()]
+        self.assertEqual(spoken, ["Первая строка", "Вторая.", "Третья", "Четвёртая"])
 
     def test_persona_from_config(self):
         self.run_worker("Раз. Два.")

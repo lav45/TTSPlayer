@@ -1,5 +1,8 @@
 """Процесс синтеза «Озвучки текста»: режет текст на предложения и пишет WAV по одному.
 
+Предложение кончается точкой (split_sentences claude_code_tts) или переносом строки: строка
+без точки в конце — отдельное предложение, пустые строки пропускаются.
+
 Запускается интерпретатором claude-tts: `<python> -P synth_worker.py <out_dir>` (-P: каталог
 скрипта не в sys.path). Процесс — лидер своей группы: плеер гасит группу целиком.
 Текст читается из stdin целиком, UTF-8. В stdout идут строки JSON в UTF-8 (каждая сразу
@@ -54,6 +57,15 @@ def synthesize(sentence: str, persona: str, path: Path, synthesize_speech) -> fl
     return duration
 
 
+def split_text(text: str, split_sentences) -> list[str]:
+    """Предложения текста: каждая непустая строка делится split_sentences отдельно."""
+    sentences = []
+    for line in text.splitlines():
+        if line.strip():
+            sentences.extend(split_sentences(line))
+    return sentences
+
+
 def sentence_spans(text: str, sentences: list[str]) -> list[tuple[int, int]]:
     """Смещения предложений в тексте: каждое ищется после конца предыдущего, как в
     claude_code_tts.bridge.build_marks; не нашлось — пустой отрезок там, где кончилось прошлое."""
@@ -97,7 +109,7 @@ def main(argv: list[str]) -> int:
         return EXIT_IMPORT_FAILED
 
     text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-    sentences = split_sentences(text) if text.strip() else []
+    sentences = split_text(text, split_sentences)
     emit({"count": len(sentences)})
     if sentences:
         try:
