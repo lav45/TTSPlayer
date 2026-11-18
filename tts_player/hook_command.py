@@ -3,7 +3,8 @@
 
 События (записи в ~/.claude/settings.json вписывает install.sh):
   start          SessionStart: гейт режима, демон claude-tts, плеер, `session add`;
-  end            SessionEnd: `session clear` при reason clear (/clear), иначе `session remove`;
+  end            SessionEnd: `session clear` при reason clear (/clear), иначе `session remove` —
+                 если сессия не открыта в другом живом процессе Claude Code (open_elsewhere);
   stop           Stop: речь ответа — `claude-tts speak --from-hook --hook-type stop`;
   post-tool-use  PostToolUse: промежуточная речь — то же с --hook-type post_tool_use;
   pre-tool-use   PreToolUse вопроса (AskUserQuestion): та же промежуточная речь до показа вопроса —
@@ -146,7 +147,62 @@ def session_event(event: str, data: dict, home: Path, player_bin: Path) -> int:
         if not cwd:
             raise HookError("в JSON нет cwd (reason clear)")
         return session_request(log, "session clear", session_command.session_clear, session_id, cwd)
+    other = open_elsewhere(session_id, home)
+    if other is not None:
+        log(f"сессия открыта в другом процессе Claude Code (PID {other}) — не убирается")
+        return 0
     return session_request(log, "session remove", session_command.session_remove, session_id)
+
+
+def open_elsewhere(session_id: str, home: Path) -> int | None:
+    """PID живого процесса Claude Code, у которого открыта та же сессия, кроме предков хука.
+
+    `claude --continue`/`--resume` открывает уже открытую сессию вторым окном; SessionEnd при его
+    закрытии не значит, что сессия закончилась. Реестр — ~/.claude/sessions/<pid>.json
+    (pid, sessionId, procStart — starttime из /proc/<pid>/stat: номер умершего мог занять другой
+    процесс). Сбой чтения записи — запись пропускается."""
+    own = ancestors()
+    for path in (home / ".claude" / "sessions").glob("*.json"):
+        try:
+            entry = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(entry, dict) or entry.get("sessionId") != session_id:
+            continue
+        pid = entry.get("pid")
+        if not isinstance(pid, int) or pid in own:
+            continue
+        stat = proc_stat(pid)
+        if stat is None:
+            continue
+        started = entry.get("procStart")
+        if isinstance(started, str) and started != stat[1]:
+            continue
+        return pid
+    return None
+
+
+def ancestors() -> set[int]:
+    """Этот процесс и его предки: закрывающийся Claude Code — среди них."""
+    found: set[int] = set()
+    pid = os.getpid()
+    while pid > 1 and pid not in found:
+        found.add(pid)
+        stat = proc_stat(pid)
+        if stat is None:
+            break
+        pid = stat[0]
+    return found
+
+
+def proc_stat(pid: int) -> tuple[int, str] | None:
+    """(ppid, starttime) из /proc/<pid>/stat; процесса нет — None."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    fields = text[text.rfind(")") + 2:].split()  # имя процесса может содержать пробелы и скобки
+    return int(fields[1]), fields[19]
 
 
 def start(session_id: str, cwd: str, home: Path, state: Path, log: "Log", player_bin: Path) -> int:

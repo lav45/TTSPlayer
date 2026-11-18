@@ -229,6 +229,51 @@ class EndTest(HookCase):
         self.assertIsNone(self.record("claude-tts.args", wait=0.2))
         self.assertIsNone(self.record("player.args", wait=0.2))
 
+    def claude_session(self, pid: int, session: str = "u1", proc_start: str | None = None) -> None:
+        """Запись реестра Claude Code ~/.claude/sessions/<pid>.json."""
+        sessions = self.home / ".claude" / "sessions"
+        sessions.mkdir(parents=True, exist_ok=True)
+        if proc_start is None:
+            proc_start = hook_command.proc_stat(pid)[1]
+        (sessions / f"{pid}.json").write_text(
+            json.dumps({"pid": pid, "sessionId": session, "procStart": proc_start}))
+
+    def other_claude(self) -> int:
+        proc = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return proc.pid
+
+    def test_end_keeps_session_open_in_another_process(self) -> None:
+        self.claude_session(self.other_claude())
+        self.assertEqual(0, self.end()[0])
+        self.assertEqual([], self.control_requests())
+        self.assertIn("не убирается", self.hook_log())
+
+    def test_end_removes_when_only_own_process_holds_session(self) -> None:
+        self.claude_session(os.getppid())
+        self.claude_session(os.getpid())
+        self.end()
+        self.assertEqual([{"op": "remove", "session": "u1"}], self.control_requests())
+
+    def test_end_removes_when_other_process_has_another_session(self) -> None:
+        self.claude_session(self.other_claude(), session="u2")
+        self.end()
+        self.assertEqual([{"op": "remove", "session": "u1"}], self.control_requests())
+
+    def test_end_removes_when_pid_reused_by_another_process(self) -> None:
+        self.claude_session(self.other_claude(), proc_start="1")
+        self.end()
+        self.assertEqual([{"op": "remove", "session": "u1"}], self.control_requests())
+
+    def test_end_removes_when_registered_process_is_dead(self) -> None:
+        proc = subprocess.Popen(["true"])
+        start = hook_command.proc_stat(proc.pid)
+        proc.wait()
+        self.claude_session(proc.pid, proc_start=start[1] if start else "0")
+        self.end()
+        self.assertEqual([{"op": "remove", "session": "u1"}], self.control_requests())
+
     def test_end_clear_calls_session_clear_with_cwd(self) -> None:
         self.assertEqual(0, self.end(reason="clear", cwd="/p/X")[0])
         self.assertEqual([{"op": "clear", "session": "u1", "cwd": "/p/X"}], self.control_requests())
