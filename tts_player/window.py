@@ -24,7 +24,7 @@ from tts_player.player_settings import PlayerSettings, Prefs  # noqa: E402
 from tts_player.settings_error import SettingsError  # noqa: E402
 from tts_player.text_speaker import (MARKED_STATUSES, SOUNDING_STATUSES,  # noqa: E402
                                      TextSpeaker, TextState)
-from tts_player.view import (MessageRow, SessionRow, drop_index, drop_row,  # noqa: E402
+from tts_player.view import (MessageRow, SessionRow, drop_gap, gap_index, gap_row,  # noqa: E402
                              play_pause_enabled, play_pause_label, position_label,
                              stop_enabled, text_play_enabled,
                              text_play_pause_label, text_position_label, tree_rows)
@@ -68,6 +68,13 @@ label.bar { padding: 3px 12px; border-radius: 0; border-width: 1px 0 0 0; }
 # перетаскивание папки сессии: только внутри дерева, данные — id сессии
 DRAG_TARGET = "tts-player/session"
 DRAG_TARGETS = [Gtk.TargetEntry.new(DRAG_TARGET, Gtk.TargetFlags.SAME_WIDGET, 0)]
+# промежуток, куда встанет перетаскиваемая папка: полоса цвета выделения, раздвигает строки
+DROP_ABOVE = "drop-above"
+DROP_BELOW = "drop-below"
+DROP_CSS = b"""
+row.drop-above { border-top: 3px solid @theme_selected_bg_color; }
+row.drop-below { border-bottom: 3px solid @theme_selected_bg_color; }
+"""
 EMPTY_RANGE_S = 1.0  # диапазон ползунка без длины: бегунок виден в начале полосы
 
 
@@ -210,8 +217,11 @@ class PlayerWindow(Gtk.Window):
         self.tree = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.tree.set_activate_on_single_click(True)
         self.tree.connect("row-activated", self._on_row_activated)
-        # папку тащат мышью вверх или вниз: отпущенная над другой папкой встаёт на её место
+        # папку тащат мышью вверх или вниз: встаёт в промежуток между папками, что показывает полоса
         self._dragged: str | None = None
+        self._drop_gap: int | None = None  # промежуток под указателем; None — некуда
+        self._drop_css = Gtk.CssProvider()
+        self._drop_css.load_from_data(DROP_CSS)
         self.tree.drag_dest_set(Gtk.DestDefaults.MOTION | Gtk.DestDefaults.DROP, DRAG_TARGETS,
                                 Gdk.DragAction.MOVE)
         self.tree.connect("button-press-event", self._on_tree_press)
@@ -646,35 +656,68 @@ class PlayerWindow(Gtk.Window):
             data.set(data.get_target(), 8, self._dragged.encode())
 
     def _on_drag_motion(self, _tree, context: Gdk.DragContext, _x: int, y: int, time: int) -> bool:
-        """Подсвечена папка, на место которой встанет перетаскиваемая."""
-        if not self._shown_rows or self._dragged is None:
+        if self._dragged is None:
             return False
-        index = drop_row(self._shown_rows, self._row_index_at(y))
-        self.tree.drag_highlight_row(self.tree.get_row_at_index(index))
+        self.aim(y)
         Gdk.drag_status(context, Gdk.DragAction.MOVE, time)
         return True
 
+    def aim(self, y: int) -> None:
+        """Указатель с папкой на высоте y дерева: между папками, куда она встанет, — полоса,
+        строки раздвигаются; над или под самой папкой полосы нет."""
+        gap = None
+        if self._shown_rows and self._dragged is not None:
+            row = self.tree.get_row_at_y(y)
+            lower = False
+            if row is not None:
+                allocation = row.get_allocation()
+                lower = y >= allocation.y + allocation.height / 2
+            gap = drop_gap(self._shown_rows, None if row is None else row.get_index(), lower)
+            if gap_index(self._shown_rows, gap, self._dragged) is None:
+                gap = None
+        if gap != self._drop_gap:
+            self._drop_gap = gap
+            self._mark_gap()
+
+    def _mark_gap(self) -> None:
+        for row in self.tree.get_children():
+            style = row.get_style_context()
+            style.remove_class(DROP_ABOVE)
+            style.remove_class(DROP_BELOW)
+        if self._drop_gap is None or not self._shown_rows:
+            return
+        index, above = gap_row(self._shown_rows, self._drop_gap)
+        style = self.tree.get_row_at_index(index).get_style_context()
+        style.add_provider(self._drop_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        style.add_class(DROP_ABOVE if above else DROP_BELOW)
+
     def _on_drag_leave(self, _tree, _context, _time) -> None:
-        self.tree.drag_unhighlight_row()
+        """Указатель ушёл из дерева (GTK шлёт это и перед сбросом): полоса гаснет; промежуток
+        для сброса помнится до конца перетаскивания."""
+        gap, self._drop_gap = self._drop_gap, None
+        self._mark_gap()
+        self._drop_gap = gap
 
-    def _on_drag_data_received(self, _tree, _context, _x: int, y: int,
+    def _on_drag_data_received(self, _tree, _context, _x: int, _y: int,
                                data: Gtk.SelectionData, _info, _time) -> None:
-        self.drop_session(data.get_data().decode(), y)
+        self.drop_session(data.get_data().decode())
 
-    def drop_session(self, session_id: str, y: int) -> None:
-        """Папка session_id отпущена на высоте y дерева: плеер переставляет сессию."""
-        self.tree.drag_unhighlight_row()
-        if not self._shown_rows:
+    def drop_session(self, session_id: str) -> None:
+        """Папку session_id отпустили: плеер ставит сессию в промежуток, что показывала полоса."""
+        gap, self._drop_gap = self._drop_gap, None
+        self._mark_gap()
+        if gap is None or not self._shown_rows:
             return
-        ids = [item.id for item in self._shown_rows if isinstance(item, SessionRow)]
-        if session_id not in ids:
+        if session_id not in [item.id for item in self._shown_rows if isinstance(item, SessionRow)]:
             return
-        self._player.move_session(session_id, drop_index(self._shown_rows,
-                                                         self._row_index_at(y), session_id))
+        index = gap_index(self._shown_rows, gap, session_id)
+        if index is not None:
+            self._player.move_session(session_id, index)
 
     def _on_drag_end(self, _tree, _context) -> None:
         self._dragged = None
-        self.tree.drag_unhighlight_row()
+        self._drop_gap = None
+        self._mark_gap()
 
     def _show_rows(self, items: list[SessionRow | MessageRow]) -> None:
         """Дерево перестраивается, только когда строки изменились, а не на каждый тик."""
@@ -689,6 +732,7 @@ class PlayerWindow(Gtk.Window):
             line = self._message_row(item) if isinstance(item, MessageRow) else self._folder_row(item)
             self.tree.add(line)
         self.tree.show_all()
+        self._mark_gap()  # перестройка во время перетаскивания: полоса остаётся на месте
         if focused_index is not None and items:
             self._restore_focus(items, focused_index)
 

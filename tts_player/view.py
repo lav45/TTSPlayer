@@ -102,28 +102,37 @@ def tree_rows(state: PlayerState) -> list[SessionRow | MessageRow]:
     return tree
 
 
-def drop_index(items: list[SessionRow | MessageRow], row_index: int | None,
-               dragged: str) -> int:
-    """Место в списке сессий для папки dragged, отпущенной над строкой row_index дерева items.
-
-    Над папкой — папка встаёт на её место (та сдвигается в сторону, откуда тащили); над
-    дорожкой — сразу за открытой папкой; ниже последней строки (None) — в конец."""
-    ids = [item.id for item in items if isinstance(item, SessionRow)]
-    if row_index is None or row_index >= len(items):
-        return len(ids) - 1
-    folder = ids.index(items[drop_row(items, row_index)].id)
-    if isinstance(items[row_index], SessionRow) or ids.index(dragged) <= folder:
-        return folder
-    return folder + 1
-
-
-def drop_row(items: list[SessionRow | MessageRow], row_index: int | None) -> int:
-    """Строка дерева, которую подсвечивает перетаскивание над row_index: папка под указателем,
-    над дорожкой — её открытая папка, ниже последней строки — последняя папка."""
+def drop_gap(items: list[SessionRow | MessageRow], row_index: int | None,
+             lower_half: bool) -> int:
+    """Промежуток между папками под указателем при перетаскивании: 0 — перед первой папкой,
+    число папок — после последней. Над папкой — промежуток над ней (верхняя половина строки) или
+    под ней (нижняя); над дорожкой открытой — за открытой; ниже последней строки (None) — в конце."""
     folders = [i for i, item in enumerate(items) if isinstance(item, SessionRow)]
     if row_index is None or row_index >= len(items):
-        return folders[-1]
-    return max(i for i in folders if i <= row_index)
+        return len(folders)
+    above = sum(1 for i in folders if i < row_index)
+    if isinstance(items[row_index], SessionRow):
+        return above + (1 if lower_half else 0)
+    return above
+
+
+def gap_index(items: list[SessionRow | MessageRow], gap: int, dragged: str) -> int | None:
+    """Место в списке сессий для папки dragged, отпущенной в промежуток gap; None — промежуток
+    прямо над или под ней самой, папка не сдвигается."""
+    ids = [item.id for item in items if isinstance(item, SessionRow)]
+    source = ids.index(dragged)
+    if gap in (source, source + 1):
+        return None
+    return gap if gap < source else gap - 1
+
+
+def gap_row(items: list[SessionRow | MessageRow], gap: int) -> tuple[int, bool]:
+    """Строка дерева, у края которой рисуется промежуток gap, и край: True — верхний (над папкой
+    номер gap), False — нижний (под последней строкой дерева)."""
+    folders = [i for i, item in enumerate(items) if isinstance(item, SessionRow)]
+    if gap < len(folders):
+        return folders[gap], True
+    return len(items) - 1, False
 
 
 def _clock(position_s: float, length_s: float) -> str:
