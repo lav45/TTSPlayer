@@ -24,7 +24,7 @@ from tts_player.player_settings import PlayerSettings, Prefs  # noqa: E402
 from tts_player.settings_error import SettingsError  # noqa: E402
 from tts_player.text_speaker import (MARKED_STATUSES, SOUNDING_STATUSES,  # noqa: E402
                                      TextSpeaker, TextState)
-from tts_player.view import (MessageRow, SessionRow,  # noqa: E402
+from tts_player.view import (MessageRow, SessionRow, drop_index, drop_row,  # noqa: E402
                              play_pause_enabled, play_pause_label, position_label,
                              stop_enabled, text_play_enabled,
                              text_play_pause_label, text_position_label, tree_rows)
@@ -65,6 +65,9 @@ label.bar { padding: 3px 12px; border-radius: 0; border-width: 1px 0 0 0; }
 """
 
 
+# перетаскивание папки сессии: только внутри дерева, данные — id сессии
+DRAG_TARGET = "tts-player/session"
+DRAG_TARGETS = [Gtk.TargetEntry.new(DRAG_TARGET, Gtk.TargetFlags.SAME_WIDGET, 0)]
 EMPTY_RANGE_S = 1.0  # диапазон ползунка без длины: бегунок виден в начале полосы
 
 
@@ -126,7 +129,8 @@ class PlayerWindow(Gtk.Window):
 
     "main" сверху вниз: ряд служебных значков — слева «Настройки», справа «Озвучить свой
     текст»; дерево сессий — папки (открыта одна или ни одной: открытая — активная), дорожки
-    открытой — под её заголовком с отступом; ползунок позиции; ряд со
+    открытой — под её заголовком с отступом; папку перетаскивают за заголовок вверх или вниз
+    (Player.move_session); ползунок позиции; ряд со
     временем слева, ⏹, play/pause и ⏩ автовоспроизведения справа (⏩ — крайняя справа):
     нажатая ⏩ открывает новые сессии и сессию, где вводят текст; отжатая — нет.
     "settings": хвост очереди (PlayerSettings), голос и скорость claude-tts
@@ -206,6 +210,17 @@ class PlayerWindow(Gtk.Window):
         self.tree = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.tree.set_activate_on_single_click(True)
         self.tree.connect("row-activated", self._on_row_activated)
+        # папку тащат мышью вверх или вниз: отпущенная над другой папкой встаёт на её место
+        self._dragged: str | None = None
+        self.tree.drag_dest_set(Gtk.DestDefaults.MOTION | Gtk.DestDefaults.DROP, DRAG_TARGETS,
+                                Gdk.DragAction.MOVE)
+        self.tree.connect("button-press-event", self._on_tree_press)
+        self.tree.connect("drag-begin", self._on_drag_begin)
+        self.tree.connect("drag-data-get", self._on_drag_data_get)
+        self.tree.connect("drag-motion", self._on_drag_motion)
+        self.tree.connect("drag-leave", self._on_drag_leave)
+        self.tree.connect("drag-data-received", self._on_drag_data_received)
+        self.tree.connect("drag-end", self._on_drag_end)
         scrolled = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         scrolled.add(self.tree)
 
@@ -604,6 +619,62 @@ class PlayerWindow(Gtk.Window):
             self._player.close_session()
         else:
             self._player.select_session(item.id)
+
+    def _row_index_at(self, y: int) -> int | None:
+        row = self.tree.get_row_at_y(y)
+        return None if row is None else row.get_index()
+
+    def _on_tree_press(self, _tree, event: Gdk.EventButton) -> bool:
+        """Тащить можно только заголовок папки: нажатие на нём включает источник перетаскивания,
+        на дорожке — выключает. Само нажатие дальше обрабатывает дерево (клик по строке)."""
+        index = self._row_index_at(int(event.y))
+        item = None if index is None or self._shown_rows is None else self._shown_rows[index]
+        if isinstance(item, SessionRow):
+            self._dragged = item.id
+            self.tree.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, DRAG_TARGETS,
+                                      Gdk.DragAction.MOVE)
+        else:
+            self._dragged = None
+            self.tree.drag_source_unset()
+        return False
+
+    def _on_drag_begin(self, _tree, context: Gdk.DragContext) -> None:
+        Gtk.drag_set_icon_name(context, FOLDER_CLOSED_ICON, 0, 0)
+
+    def _on_drag_data_get(self, _tree, _context, data: Gtk.SelectionData, _info, _time) -> None:
+        if self._dragged is not None:
+            data.set(data.get_target(), 8, self._dragged.encode())
+
+    def _on_drag_motion(self, _tree, context: Gdk.DragContext, _x: int, y: int, time: int) -> bool:
+        """Подсвечена папка, на место которой встанет перетаскиваемая."""
+        if not self._shown_rows or self._dragged is None:
+            return False
+        index = drop_row(self._shown_rows, self._row_index_at(y))
+        self.tree.drag_highlight_row(self.tree.get_row_at_index(index))
+        Gdk.drag_status(context, Gdk.DragAction.MOVE, time)
+        return True
+
+    def _on_drag_leave(self, _tree, _context, _time) -> None:
+        self.tree.drag_unhighlight_row()
+
+    def _on_drag_data_received(self, _tree, _context, _x: int, y: int,
+                               data: Gtk.SelectionData, _info, _time) -> None:
+        self.drop_session(data.get_data().decode(), y)
+
+    def drop_session(self, session_id: str, y: int) -> None:
+        """Папка session_id отпущена на высоте y дерева: плеер переставляет сессию."""
+        self.tree.drag_unhighlight_row()
+        if not self._shown_rows:
+            return
+        ids = [item.id for item in self._shown_rows if isinstance(item, SessionRow)]
+        if session_id not in ids:
+            return
+        self._player.move_session(session_id, drop_index(self._shown_rows,
+                                                         self._row_index_at(y), session_id))
+
+    def _on_drag_end(self, _tree, _context) -> None:
+        self._dragged = None
+        self.tree.drag_unhighlight_row()
 
     def _show_rows(self, items: list[SessionRow | MessageRow]) -> None:
         """Дерево перестраивается, только когда строки изменились, а не на каждый тик."""

@@ -99,6 +99,9 @@ class FakePlayer:
     def close_text(self) -> None:
         self.calls.append(("close_text",))
 
+    def move_session(self, session_id: str, index: int) -> None:
+        self.calls.append(("move_session", session_id, index))
+
     def remove_session(self, session_id: str) -> None:
         self.calls.append(("remove_session", session_id))
 
@@ -271,6 +274,26 @@ class PlayerWindowTest(unittest.TestCase):
         self.player.calls.clear()
         self.window.tree.get_row_at_index(4).activate()
         self.assertEqual([("select_session", SESSIONS[1].id)], self.player.calls)
+
+    def row_y(self, index: int) -> int:
+        allocation = self.window.tree.get_row_at_index(index).get_allocation()
+        return allocation.y + allocation.height // 2
+
+    def test_folder_dropped_on_other_folder_takes_its_place(self) -> None:
+        self.window.show_all()
+        flush()
+        self.player.calls.clear()
+        self.window.drop_session(SESSIONS[1].id, self.row_y(0))
+        self.window.drop_session(SESSIONS[0].id, self.row_y(2))  # над дорожкой — за открытой
+        self.assertEqual([("move_session", SESSIONS[1].id, 0), ("move_session", SESSIONS[0].id, 0)],
+                         self.player.calls)
+
+    def test_folder_dropped_below_rows_goes_to_end(self) -> None:
+        self.window.show_all()
+        flush()
+        self.player.calls.clear()
+        self.window.drop_session(SESSIONS[0].id, 100000)
+        self.assertEqual([("move_session", SESSIONS[0].id, 1)], self.player.calls)
 
     def test_open_folder_click_closes_it(self) -> None:
         self.player.calls.clear()

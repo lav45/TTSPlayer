@@ -7,7 +7,7 @@ from tts_player.model import Message, Sentence
 from tts_player.player import PlayerState
 from tts_player.sessions import Session
 from tts_player.text_speaker import TextState
-from tts_player.view import (MessageRow, SessionRow, play_pause_enabled,
+from tts_player.view import (MessageRow, SessionRow, drop_index, drop_row, play_pause_enabled,
                              play_pause_label, position_label, rows, session_rows,
                              stop_enabled, text_play_enabled,
                              text_play_pause_label, text_position_label, tree_rows)
@@ -129,6 +129,28 @@ class TreeRowsTest(unittest.TestCase):
 
     def test_empty(self):
         self.assertEqual(tree_rows(state()), [])
+
+
+class DropTest(unittest.TestCase):
+    """Перетаскивание папки: дерево [0] A, [1] B открыта, [2-3] её дорожки, [4] C."""
+
+    def setUp(self):
+        sessions = [Session(i, "p") for i in ("A", "B", "C")]
+        self.items = tree_rows(state(messages=[message("x"), message("y")], sessions=sessions,
+                                     active="B"))
+
+    def test_over_folder_takes_its_place(self):
+        self.assertEqual([0, 2, 1], [drop_index(self.items, 0, "C"), drop_index(self.items, 4, "A"),
+                                     drop_index(self.items, 1, "A")])
+
+    def test_over_track_goes_right_after_open_folder(self):
+        self.assertEqual((1, 2), (drop_index(self.items, 3, "A"), drop_index(self.items, 2, "C")))
+
+    def test_below_last_row_goes_to_end(self):
+        self.assertEqual((2, 2), (drop_index(self.items, None, "A"), drop_index(self.items, 9, "A")))
+
+    def test_highlighted_row_is_folder_under_pointer_or_open_folder_or_last(self):
+        self.assertEqual([0, 1, 1, 4, 4], [drop_row(self.items, i) for i in (0, 2, 3, 4, None)])
 
 
 class LabelsTest(unittest.TestCase):

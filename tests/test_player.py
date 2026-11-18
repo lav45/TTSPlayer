@@ -2704,6 +2704,23 @@ class PlayerSessionsTest(PlayerCase):
                                                 len(self.daemon.puts)))
         self.assertTrue(self.messages("S")[-1].deferred)
 
+    def test_move_session_reorders_list_and_keeps_active_and_sound(self) -> None:
+        self.start_with(A0)
+        playing = self.playback.playing
+        with self.assertLogs("tts_player.player", "INFO") as logs:
+            self.player.move_session("B", 0)
+        self.assertIn("session move B 0", [r.getMessage() for r in logs.records])
+        state = self.state()
+        self.assertEqual((["B", "S"], "S", playing),
+                         ([s.id for s in state.sessions], state.active, self.playback.playing))
+        saved = json.loads((self.runtime / "sessions.json").read_text())["sessions"]
+        self.assertEqual(["B", "S"], [s["id"] for s in saved])
+
+    def test_move_session_to_same_place_changes_nothing(self) -> None:
+        with self.assertNoLogs("tts_player.player", "INFO"):
+            self.player.move_session("S", 0)
+        self.assertEqual(["S", "B"], [s.id for s in self.state().sessions])
+
     def test_close_session_without_active_changes_nothing(self) -> None:
         self.player.close_session()
         before = self.state()

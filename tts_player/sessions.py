@@ -103,6 +103,20 @@ class Sessions:
         self._write()
         return True
 
+    def move(self, session_id: str, index: int) -> bool:
+        """Сессия встаёт на место index списка (порядок папок в окне); index за краями — к краю.
+        False — сессии нет в списке или она уже там, файл не пишется."""
+        ids = [s.id for s in self._sessions]
+        if session_id not in ids:
+            return False
+        old = ids.index(session_id)
+        new = max(0, min(index, len(ids) - 1))
+        if new == old:
+            return False
+        self._sessions.insert(new, self._sessions.pop(old))
+        self._write()
+        return True
+
     def select(self, session_id: str) -> bool:
         """Сессия из списка становится активной. False — она уже активна или не в списке,
         файл не пишется."""

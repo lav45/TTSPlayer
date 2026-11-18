@@ -109,6 +109,32 @@ class SelectTest(SessionsCase):
         self.assertEqual(self.sessions.active, "u1")
         self.assertEqual(self.path.stat().st_mtime, 1)
 
+    def test_move_puts_session_at_index_and_keeps_active(self):
+        for name in ("u1", "u2", "u3"):
+            self.sessions.add(name, f"/a/{name}")
+        self.sessions.select("u2")
+        self.assertTrue(self.sessions.move("u3", 0))
+        self.assertEqual(["u3", "u1", "u2"], [s.id for s in self.sessions.sessions])
+        self.assertTrue(self.sessions.move("u3", 2))
+        self.assertEqual(["u1", "u2", "u3"], [s.id for s in read_sessions(self.path)[1]])
+        self.assertEqual("u2", self.file_data()["active"])
+
+    def test_move_clamps_index_to_list_edges(self):
+        for name in ("u1", "u2"):
+            self.sessions.add(name, f"/a/{name}")
+        self.assertTrue(self.sessions.move("u1", 99))
+        self.assertEqual(["u2", "u1"], [s.id for s in self.sessions.sessions])
+        self.assertTrue(self.sessions.move("u1", -5))
+        self.assertEqual(["u1", "u2"], [s.id for s in self.sessions.sessions])
+
+    def test_move_same_place_or_unknown_returns_false_and_does_not_rewrite(self):
+        self.sessions.add("u1", "/a/one")
+        self.sessions.add("u2", "/a/two")
+        os.utime(self.path, (1, 1))
+        self.assertFalse(self.sessions.move("u1", 0))
+        self.assertFalse(self.sessions.move("nope", 1))
+        self.assertEqual(self.path.stat().st_mtime, 1)
+
     def test_deselect_leaves_no_active_in_file(self):
         self.sessions.add("u1", "/a/one")
         self.sessions.select("u1")

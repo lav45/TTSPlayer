@@ -102,6 +102,30 @@ def tree_rows(state: PlayerState) -> list[SessionRow | MessageRow]:
     return tree
 
 
+def drop_index(items: list[SessionRow | MessageRow], row_index: int | None,
+               dragged: str) -> int:
+    """Место в списке сессий для папки dragged, отпущенной над строкой row_index дерева items.
+
+    Над папкой — папка встаёт на её место (та сдвигается в сторону, откуда тащили); над
+    дорожкой — сразу за открытой папкой; ниже последней строки (None) — в конец."""
+    ids = [item.id for item in items if isinstance(item, SessionRow)]
+    if row_index is None or row_index >= len(items):
+        return len(ids) - 1
+    folder = ids.index(items[drop_row(items, row_index)].id)
+    if isinstance(items[row_index], SessionRow) or ids.index(dragged) <= folder:
+        return folder
+    return folder + 1
+
+
+def drop_row(items: list[SessionRow | MessageRow], row_index: int | None) -> int:
+    """Строка дерева, которую подсвечивает перетаскивание над row_index: папка под указателем,
+    над дорожкой — её открытая папка, ниже последней строки — последняя папка."""
+    folders = [i for i, item in enumerate(items) if isinstance(item, SessionRow)]
+    if row_index is None or row_index >= len(items):
+        return folders[-1]
+    return max(i for i in folders if i <= row_index)
+
+
 def _clock(position_s: float, length_s: float) -> str:
     return f"{format_seconds(position_s)} / {format_seconds(length_s)}"
 

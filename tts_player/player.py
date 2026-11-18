@@ -400,6 +400,13 @@ class Player:
         log.info("session select %s", session_id)
         self._changed()
 
+    def move_session(self, session_id: str, index: int) -> None:
+        """Перетаскивание папки в окне: сессия встаёт на место index списка. Звук, активная
+        сессия и очереди не меняются; порядок — в sessions.json, переживает перезапуск плеера."""
+        if self._sessions.move(session_id, index):
+            log.info("session move %s %d", session_id, index)
+            self._changed()
+
     def select_typed_session(self, session_id: str) -> None:
         """Запрос `session select` (ввод текста в сессии, хук UserPromptSubmit): при нажатой
         кнопке ⏩ — как клик по папке (select_session); при отжатой — ничего, сессию открывает
