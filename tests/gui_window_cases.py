@@ -285,35 +285,72 @@ class PlayerWindowTest(unittest.TestCase):
                  for i, row in enumerate(self.window.tree.get_children())]
         return [(i, names) for i, names in marks if names]
 
-    def dragging(self, session_id: str) -> None:
+    def visible_rows(self) -> list[int]:
+        return [i for i, row in enumerate(self.window.tree.get_children()) if row.get_visible()]
+
+    def pointer(self, kind: Gdk.EventType, y: float) -> None:
+        """Событие мыши в дерево через обычную доставку GTK: и обработчики окна, и сам ListBox."""
+        event = Gdk.Event.new(kind)
+        tree_window = self.window.tree.get_window()
+        event.any.window = tree_window
+        if kind == Gdk.EventType.MOTION_NOTIFY:
+            event.motion.y, event.motion.state = y, Gdk.ModifierType.BUTTON1_MASK
+        else:
+            event.button.y, event.button.button = y, 1
+        event.set_device(tree_window.get_display().get_default_seat().get_pointer())
+        self.window.tree.event(event)
+        flush()
+
+    def drag(self, start_y: float, *path: float) -> None:
+        """Нажатие на start_y и движение по path; кнопка ещё зажата. Окно уже показано (shown):
+        до показа у строк нет места."""
+        self.player.calls.clear()
+        self.pointer(Gdk.EventType.BUTTON_PRESS, start_y)
+        for y in path:
+            self.pointer(Gdk.EventType.MOTION_NOTIFY, y)
+
+    def release(self, y: float) -> None:
+        self.pointer(Gdk.EventType.BUTTON_RELEASE, y)
+
+    def shown(self) -> None:
         self.window.show_all()
         flush()
-        self.window._dragged = session_id  # как нажатие на заголовок папки и начало перетаскивания
-        self.player.calls.clear()
 
-    def test_drag_shows_bar_in_gap_and_drop_moves_there(self) -> None:
-        """Тащат закрытую SESSIONS[1] (строка 4) к верхней половине открытой папки (строка 0):
-        полоса над строкой 0, сброс ставит сессию первой."""
-        self.dragging(SESSIONS[1].id)
-        y = self.window.tree.get_row_at_index(0).get_allocation().y + 1
-        self.window.aim(y)
+    def test_small_move_is_click_not_drag(self) -> None:
+        self.shown()
+        self.drag(self.row_y(4), self.row_y(4) + 2)
+        self.assertEqual([0, 1, 2, 3, 4], self.visible_rows())
+        self.release(self.row_y(4) + 2)
+        self.assertEqual([("select_session", SESSIONS[1].id)], self.player.calls)
+
+    def test_taken_folder_leaves_list_bar_shows_place_and_release_moves_it(self) -> None:
+        """Закрытую SESSIONS[1] (строка 4) ведут к верхнему краю открытой папки (строка 0): она
+        уходит из списка, полоса над строкой 0; отпускание ставит её первой, без щелчка по строке."""
+        self.shown()
+        top = self.window.tree.get_row_at_index(0).get_allocation().y + 1
+        self.drag(self.row_y(4), self.row_y(4) - 20, top)
+        self.assertEqual([0, 1, 2, 3], self.visible_rows())
         self.assertEqual([(0, {"drop-above"})], self.drop_classes())
-        self.window.drop_session(SESSIONS[1].id)
+        self.release(top)
         self.assertEqual([("move_session", SESSIONS[1].id, 0)], self.player.calls)
-        self.assertEqual([], self.drop_classes())
+        self.assertEqual(([0, 1, 2, 3, 4], []), (self.visible_rows(), self.drop_classes()))
 
-    def test_drag_below_rows_shows_bar_under_last_row(self) -> None:
-        self.dragging(SESSIONS[0].id)
-        self.window.aim(100000)
+    def test_open_folder_leaves_with_tracks_and_goes_below_last(self) -> None:
+        self.shown()
+        self.drag(self.row_y(0), self.row_y(0) + 30, 100000)
+        self.assertEqual([4], self.visible_rows())
         self.assertEqual([(4, {"drop-below"})], self.drop_classes())
-        self.window.drop_session(SESSIONS[0].id)
+        self.release(100000)
         self.assertEqual([("move_session", SESSIONS[0].id, 1)], self.player.calls)
 
-    def test_gap_next_to_dragged_folder_shows_nothing_and_drop_does_nothing(self) -> None:
-        self.dragging(SESSIONS[0].id)
-        self.window.aim(self.row_y(2))  # над дорожкой открытой — промежуток сразу за ней самой
-        self.assertEqual([], self.drop_classes())
-        self.window.drop_session(SESSIONS[0].id)
+    def test_escape_cancels_drag(self) -> None:
+        self.shown()
+        self.drag(self.row_y(4), 0)
+        event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+        event.key.keyval = Gdk.KEY_Escape
+        self.assertTrue(self.window._on_key_press(self.window, event.key))
+        self.assertEqual(([0, 1, 2, 3, 4], []), (self.visible_rows(), self.drop_classes()))
+        self.release(0)
         self.assertEqual([], self.player.calls)
 
     def test_open_folder_click_closes_it(self) -> None:

@@ -7,7 +7,7 @@ from tts_player.model import Message, Sentence
 from tts_player.player import PlayerState
 from tts_player.sessions import Session
 from tts_player.text_speaker import TextState
-from tts_player.view import (MessageRow, SessionRow, drop_gap, gap_index, gap_row, play_pause_enabled,
+from tts_player.view import (MessageRow, SessionRow, dragged_rows, drop_gap, gap_row, play_pause_enabled,
                              play_pause_label, position_label, rows, session_rows,
                              stop_enabled, text_play_enabled,
                              text_play_pause_label, text_position_label, tree_rows)
@@ -148,11 +148,9 @@ class DropTest(unittest.TestCase):
         self.assertEqual([2, 2, 4, 4], [drop_gap(self.items, 2, False), drop_gap(self.items, 3, True),
                                         drop_gap(self.items, None, False), drop_gap(self.items, 9, False)])
 
-    def test_gap_index_moves_up_or_down_and_none_next_to_itself(self):
-        self.assertEqual([0, 3, 2, None, None],
-                         [gap_index(self.items, 0, "D"), gap_index(self.items, 4, "A"),
-                          gap_index(self.items, 2, "D"), gap_index(self.items, 2, "C"),
-                          gap_index(self.items, 3, "C")])
+    def test_dragged_rows_are_folder_and_tracks_of_open(self):
+        self.assertEqual([[0], [1, 2, 3], [5]],
+                         [dragged_rows(self.items, i) for i in ("A", "B", "D")])
 
     def test_gap_is_drawn_above_its_folder_or_below_last_row(self):
         self.assertEqual([(0, True), (1, True), (4, True), (5, False)],
