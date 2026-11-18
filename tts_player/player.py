@@ -47,6 +47,7 @@ class PlayerState:
     lengths: list[float]  # queue.length(m) для каждого из messages, в том же порядке
     sessions: list[Session]  # порядок списка (Sessions.sessions)
     active: str | None  # активная сессия; None — не выбрана
+    autoplay: bool = True  # кнопка автовоспроизведения ⏩: последний apply_prefs
 
 
 class Player:
@@ -75,6 +76,9 @@ class Player:
     текст (hold) или открыт его экран: тогда конец сообщения — stopped на следующем по
     порядку, новое сообщение в тишине только попадает в список, а задача хука откладывается
     (deferred), как у закрытой папки.
+    Кнопка ⏩ (prefs.autoplay) решает, какая папка открывается сама: нажата — новая сессия
+    (если открытой нет) и сессия, где вводят текст; отжата — ни та ни другая, папку открывает
+    только клик, а открытая играет подряд так же.
     Кнопка ⏹ (stop) снимает курсор: звук стоп, текущего нет, idle, как после конца
     последнего; сам начнётся ответ новее снятого, а снятое — нет, пока
     не начата или не выбрана дорожка (_stopped, _after_stopped).
@@ -197,7 +201,7 @@ class Player:
         self._control = None
         if control_dir is not None:
             self._control = ControlRequests(control_dir, self.add_session, self.remove_session,
-                                            self.clear_session, self.select_session)
+                                            self.clear_session, self.select_typed_session)
         self._hook_tasks = None
         if hook_tasks_dir is not None:
             self._hook_tasks = HookTasks(hook_tasks_dir, self._on_hook_task)
@@ -226,6 +230,8 @@ class Player:
         self._gap_id = 0  # таймер тишины до речи (_gap_ms): идёт — звук ждёт
         self._resume_id = 0  # таймер тишины после речи (_gap_ms) до pause.resume
         self._pause_others = defaults.pause_others  # флажок паузы других (apply_prefs)
+        # кнопка ⏩: отжата — новые сессии и ввод текста в сессии её не открывают (apply_prefs)
+        self._autoplay = defaults.autoplay
         # Отданные демону в этом запуске (_send) и ещё живые в очередях: только они, пока
         # синтезируются, дают фокус в idle (_focused); восстановленные из messages.json — нет
         self._sent_in_run: set[Message] = set()
@@ -243,6 +249,7 @@ class Player:
         (MessageQueue.start). Звук отсюда не начинается: путь только к обрезке и окну
         (_changed)."""
         self._tail = prefs.tail
+        self._autoplay = prefs.autoplay
         self._pause_others = prefs.pause_others
         self._gap_ms = prefs.gap_ms
         for queue in [*self._queues.values(), self._no_session]:
@@ -339,14 +346,15 @@ class Player:
 
     def add_session(self, session_id: str, cwd: str) -> None:
         """Запрос `session add` (новая сессия, `/clear`, `/resume` сессии не из списка): у неё
-        пустая очередь. Активной она становится сама, только если активной нет (текущего нет,
-        idle); иначе звучащая не прерывается — активной сессию делает ввод текста в ней
+        пустая очередь. Активной она становится сама, только если нажата кнопка ⏩ и активной
+        нет (текущего нет, idle); при отжатой ⏩ — закрытая папка, её ответы отложены, пока
+        пользователь её не откроет. Иначе звучащая не прерывается — активной сессию делает ввод текста в ней
         (`session select` из хука UserPromptSubmit) или клик по папке. Строку журнала (её читает
         e2e) пишет только настоящая смена."""
         if not self._sessions.add(session_id, cwd):
             return
         self._queues[session_id] = self._new_queue()
-        if self._sessions.active is None:
+        if self._autoplay and self._sessions.active is None:
             self._activate(session_id)
         # после активации: по строке журнала e2e читает sessions.json уже с новой активной
         log.info("session add %s", session_id)
@@ -391,6 +399,13 @@ class Player:
         self._activate(session_id)
         log.info("session select %s", session_id)
         self._changed()
+
+    def select_typed_session(self, session_id: str) -> None:
+        """Запрос `session select` (ввод текста в сессии, хук UserPromptSubmit): при нажатой
+        кнопке ⏩ — как клик по папке (select_session); при отжатой — ничего, сессию открывает
+        только клик."""
+        if self._autoplay:
+            self.select_session(session_id)
 
     def _activate(self, session_id: str) -> None:
         """Сессия из списка становится активной: звук стоп, фокуса нет (текущего нет, idle)."""
@@ -535,7 +550,7 @@ class Player:
         sessions = self._sessions.sessions
         return PlayerState(self._status, current, self._now(), length,
                            messages, self._output_down, lengths,
-                           sessions, self._sessions.active)
+                           sessions, self._sessions.active, self._autoplay)
 
     def toggle_play_pause(self) -> None:
         """Кнопка play/pause: playing — пауза с запомненной позицией; paused — с неё дальше;

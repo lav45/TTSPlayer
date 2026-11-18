@@ -1,4 +1,4 @@
-"""Тесты PlayerSettings: файл настроек плеера (tail, pause_others, gap_ms)."""
+"""Тесты PlayerSettings: файл настроек плеера (tail, autoplay, pause_others, gap_ms)."""
 import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
 import json
 import os
@@ -10,8 +10,8 @@ from unittest import mock
 from tts_player.settings_error import SettingsError
 from tts_player.player_settings import PlayerSettings, Prefs
 
-# ключи удалённых настроек: приглушение и кнопка автовоспроизведения
-LEGACY_KEYS = ("duck", "autoplay")
+# ключи удалённых настроек: приглушение
+LEGACY_KEYS = ("duck",)
 
 
 class PlayerSettingsCase(unittest.TestCase):
@@ -77,6 +77,22 @@ class LoadTest(PlayerSettingsCase):
                     '{"tail": 7, "pause_others": %s}' % value)
                 self.assertEqual(prefs, Prefs(7, pause_others=True))
 
+    def test_autoplay_defaults_to_true_and_false_is_read(self):
+        self.assertIs(self.settings.load().autoplay, True)
+        self.write_raw('{"autoplay": false}')
+        with self.assertNoLogs("tts_player.player_settings", "WARNING"):
+            self.assertIs(self.settings.load().autoplay, False)
+
+    def test_bad_autoplay_defaults_to_true_keeps_others(self):
+        for value in ("0", '"false"', "null"):
+            with self.subTest(autoplay=value):
+                prefs = self.load_warned('{"tail": 7, "autoplay": %s}' % value)
+                self.assertEqual(prefs, Prefs(7, autoplay=True))
+
+    def test_autoplay_saved_and_read_back(self):
+        self.settings.save(Prefs(tail=4, autoplay=False))
+        self.assertEqual(self.settings.load(), Prefs(tail=4, autoplay=False))
+
     def test_legacy_key_ignored_without_warning(self):
         """Ключ удалённой настройки остался в файлах прежних версий: не читается и не предупреждает."""
         for key in LEGACY_KEYS:
@@ -140,13 +156,13 @@ class SaveTest(PlayerSettingsCase):
         self.settings.save(Prefs(3))
         self.assertEqual(self.settings.load(), Prefs(3))
         self.assertEqual(json.loads(self.path.read_text()),
-                         {"tail": 3, "pause_others": True, "gap_ms": 3000})
+                         {"tail": 3, "autoplay": True, "pause_others": True, "gap_ms": 3000})
         self.assertEqual([p.name for p in self.dir.iterdir()], ["settings.json"])
 
     def test_pause_others_false_is_written(self):
         self.settings.save(Prefs(4, pause_others=False))
         self.assertEqual(json.loads(self.path.read_text()),
-                         {"tail": 4, "pause_others": False, "gap_ms": 3000})
+                         {"tail": 4, "autoplay": True, "pause_others": False, "gap_ms": 3000})
 
     def test_gap_ms_is_written(self):
         self.settings.save(Prefs(gap_ms=1500))

@@ -2844,6 +2844,42 @@ class PlayerSessionsTest(PlayerCase):
         self.hook("c1", "C")
         self.assertEqual(puts + 1, len(self.daemon.puts))  # ответы играют уже в C
 
+    def test_autoplay_off_new_session_stays_closed_and_its_answer_deferred(self) -> None:
+        """Отжатая ⏩: новая сессия — закрытая папка даже без открытой; её ответ отложен."""
+        self.player.apply_prefs(Prefs(autoplay=False))
+        self.player.close_session()
+        self.player.add_session("C", "/w/c")
+        puts = len(self.daemon.puts)
+        with self.assertLogs("tts_player.player", "INFO") as logs:
+            self.hook("c1", "C")
+        self.assertIsNone(self.state().active)
+        self.assertEqual(puts, len(self.daemon.puts))
+        self.assertTrue(any("deferred" in line for line in logs.output))
+        self.assertFalse(self.state().autoplay)
+
+    def test_autoplay_off_typed_session_is_not_selected(self) -> None:
+        self.player.apply_prefs(Prefs(autoplay=False))
+        self.start_with(A0)
+        self.player.add_session("C", "/w/c")
+        with self.assertNoLogs("tts_player.player", "INFO"):
+            self.player.select_typed_session("C")
+        self.assertEqual(("S", "playing", self.path(A0)),
+                         (self.state().active, self.state().status, self.playback.playing))
+
+    def test_autoplay_on_typed_session_is_selected(self) -> None:
+        self.player.add_session("C", "/w/c")
+        self.player.select_typed_session("C")
+        self.assertEqual("C", self.state().active)
+
+    def test_autoplay_off_clicked_session_plays_new_answers(self) -> None:
+        """Отжатая ⏩ не мешает открытой кликом папке: её ответы уходят демону сразу."""
+        self.player.apply_prefs(Prefs(autoplay=False))
+        self.player.add_session("C", "/w/c")
+        self.player.select_session("C")
+        puts = len(self.daemon.puts)
+        self.hook("c1", "C")
+        self.assertEqual(("C", puts + 1), (self.state().active, len(self.daemon.puts)))
+
     def test_clear_then_add_makes_new_session_active(self) -> None:
         with self.assertLogs("tts_player.player", "INFO") as logs:
             self.player.clear_session("S", "/w/proj")
