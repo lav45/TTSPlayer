@@ -24,7 +24,7 @@ from tts_player.player_settings import PlayerSettings, Prefs  # noqa: E402
 from tts_player.settings_error import SettingsError  # noqa: E402
 from tts_player.text_speaker import (MARKED_STATUSES, SOUNDING_STATUSES,  # noqa: E402
                                      TextSpeaker, TextState)
-from tts_player.view import (MessageRow, SessionRow, drop_gap, gap_index, gap_row,  # noqa: E402
+from tts_player.view import (MessageRow, SessionRow, dragged_rows, drop_gap, gap_row,  # noqa: E402
                              play_pause_enabled, play_pause_label, position_label,
                              stop_enabled, text_play_enabled,
                              text_play_pause_label, text_position_label, tree_rows)
@@ -220,6 +220,7 @@ class PlayerWindow(Gtk.Window):
         # папку тащат мышью вверх или вниз: встаёт в промежуток между папками, что показывает полоса
         self._dragged: str | None = None
         self._drop_gap: int | None = None  # промежуток под указателем; None — некуда
+        self._visible: list[int] = []  # строки дерева, оставшиеся без перетаскиваемой папки
         self._drop_css = Gtk.CssProvider()
         self._drop_css.load_from_data(DROP_CSS)
         self.tree.drag_dest_set(Gtk.DestDefaults.MOTION | Gtk.DestDefaults.DROP, DRAG_TARGETS,
@@ -650,6 +651,15 @@ class PlayerWindow(Gtk.Window):
 
     def _on_drag_begin(self, _tree, context: Gdk.DragContext) -> None:
         Gtk.drag_set_icon_name(context, FOLDER_CLOSED_ICON, 0, 0)
+        self._lift()
+
+    def _lift(self) -> None:
+        """Взятая папка (у открытой — и её дорожки) уходит из списка, пока её тащат."""
+        hidden = [] if self._dragged is None or not self._shown_rows else dragged_rows(
+            self._shown_rows, self._dragged)
+        for index, row in enumerate(self.tree.get_children()):
+            row.set_visible(index not in hidden)
+        self._visible = [i for i in range(len(self.tree.get_children())) if i not in hidden]
 
     def _on_drag_data_get(self, _tree, _context, data: Gtk.SelectionData, _info, _time) -> None:
         if self._dragged is not None:
@@ -664,30 +674,38 @@ class PlayerWindow(Gtk.Window):
 
     def aim(self, y: int) -> None:
         """Указатель с папкой на высоте y дерева: между папками, куда она встанет, — полоса,
-        строки раздвигаются; над или под самой папкой полосы нет."""
+        строки раздвигаются. Папки в списке уже нет: промежуток на её прежнем месте — вернуть как
+        было."""
         gap = None
-        if self._shown_rows and self._dragged is not None:
+        rest = self._rest()
+        if rest:
             row = self.tree.get_row_at_y(y)
-            lower = False
-            if row is not None:
+            index, lower = None, False
+            if row is not None and row.get_index() in self._visible:
                 allocation = row.get_allocation()
                 lower = y >= allocation.y + allocation.height / 2
-            gap = drop_gap(self._shown_rows, None if row is None else row.get_index(), lower)
-            if gap_index(self._shown_rows, gap, self._dragged) is None:
-                gap = None
+                index = self._visible.index(row.get_index())
+            gap = drop_gap(rest, index, lower)
         if gap != self._drop_gap:
             self._drop_gap = gap
             self._mark_gap()
+
+    def _rest(self) -> list[SessionRow | MessageRow]:
+        """Строки дерева без перетаскиваемой папки; не тащат — пусто."""
+        if self._dragged is None or not self._shown_rows:
+            return []
+        return [self._shown_rows[i] for i in self._visible if i < len(self._shown_rows)]
 
     def _mark_gap(self) -> None:
         for row in self.tree.get_children():
             style = row.get_style_context()
             style.remove_class(DROP_ABOVE)
             style.remove_class(DROP_BELOW)
-        if self._drop_gap is None or not self._shown_rows:
+        rest = self._rest()
+        if self._drop_gap is None or not rest:
             return
-        index, above = gap_row(self._shown_rows, self._drop_gap)
-        style = self.tree.get_row_at_index(index).get_style_context()
+        index, above = gap_row(rest, self._drop_gap)
+        style = self.tree.get_row_at_index(self._visible[index]).get_style_context()
         style.add_provider(self._drop_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         style.add_class(DROP_ABOVE if above else DROP_BELOW)
 
@@ -706,18 +724,17 @@ class PlayerWindow(Gtk.Window):
         """Папку session_id отпустили: плеер ставит сессию в промежуток, что показывала полоса."""
         gap, self._drop_gap = self._drop_gap, None
         self._mark_gap()
-        if gap is None or not self._shown_rows:
+        if gap is None or session_id != self._dragged:
             return
-        if session_id not in [item.id for item in self._shown_rows if isinstance(item, SessionRow)]:
-            return
-        index = gap_index(self._shown_rows, gap, session_id)
-        if index is not None:
-            self._player.move_session(session_id, index)
+        self._player.move_session(session_id, gap)
 
     def _on_drag_end(self, _tree, _context) -> None:
+        """Конец перетаскивания (и отмена, и сброс вне списка): папка возвращается на место —
+        или уже стоит на новом, если сброс её переставил."""
         self._dragged = None
         self._drop_gap = None
         self._mark_gap()
+        self._lift()
 
     def _show_rows(self, items: list[SessionRow | MessageRow]) -> None:
         """Дерево перестраивается, только когда строки изменились, а не на каждый тик."""
@@ -732,7 +749,9 @@ class PlayerWindow(Gtk.Window):
             line = self._message_row(item) if isinstance(item, MessageRow) else self._folder_row(item)
             self.tree.add(line)
         self.tree.show_all()
-        self._mark_gap()  # перестройка во время перетаскивания: полоса остаётся на месте
+        if self._dragged is not None:  # перестройка во время перетаскивания: папки нет, полоса на месте
+            self._lift()
+            self._mark_gap()
         if focused_index is not None and items:
             self._restore_focus(items, focused_index)
 
