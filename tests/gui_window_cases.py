@@ -286,29 +286,15 @@ class PlayerWindowTest(unittest.TestCase):
         return [(i, names) for i, names in marks if names]
 
     def dragging(self, session_id: str) -> None:
-        """Как нажатие на заголовок папки и начало перетаскивания (drag-begin)."""
         self.window.show_all()
         flush()
-        self.window._dragged = session_id
-        self.window._lift()
-        flush()
+        self.window._dragged = session_id  # как нажатие на заголовок папки и начало перетаскивания
         self.player.calls.clear()
-
-    def visible_rows(self) -> list[int]:
-        return [i for i, row in enumerate(self.window.tree.get_children()) if row.get_visible()]
-
-    def test_taken_folder_leaves_list_until_drag_ends(self) -> None:
-        """Взята открытая папка: уходят её заголовок и дорожки; конец перетаскивания их возвращает."""
-        self.dragging(SESSIONS[0].id)
-        self.assertEqual([4], self.visible_rows())
-        self.window._on_drag_end(self.window.tree, None)
-        self.assertEqual([0, 1, 2, 3, 4], self.visible_rows())
 
     def test_drag_shows_bar_in_gap_and_drop_moves_there(self) -> None:
         """Тащат закрытую SESSIONS[1] (строка 4) к верхней половине открытой папки (строка 0):
         полоса над строкой 0, сброс ставит сессию первой."""
         self.dragging(SESSIONS[1].id)
-        self.assertEqual([0, 1, 2, 3], self.visible_rows())
         y = self.window.tree.get_row_at_index(0).get_allocation().y + 1
         self.window.aim(y)
         self.assertEqual([(0, {"drop-above"})], self.drop_classes())
@@ -323,13 +309,12 @@ class PlayerWindowTest(unittest.TestCase):
         self.window.drop_session(SESSIONS[0].id)
         self.assertEqual([("move_session", SESSIONS[0].id, 1)], self.player.calls)
 
-    def test_bar_at_former_place_puts_folder_back(self) -> None:
-        """Открытую SESSIONS[0] взяли: над оставшейся папкой (строка 4) — её прежнее место 0."""
+    def test_gap_next_to_dragged_folder_shows_nothing_and_drop_does_nothing(self) -> None:
         self.dragging(SESSIONS[0].id)
-        self.window.aim(self.row_y(4) - 2)
-        self.assertEqual([(4, {"drop-above"})], self.drop_classes())
+        self.window.aim(self.row_y(2))  # над дорожкой открытой — промежуток сразу за ней самой
+        self.assertEqual([], self.drop_classes())
         self.window.drop_session(SESSIONS[0].id)
-        self.assertEqual([("move_session", SESSIONS[0].id, 0)], self.player.calls)
+        self.assertEqual([], self.player.calls)
 
     def test_open_folder_click_closes_it(self) -> None:
         self.player.calls.clear()
