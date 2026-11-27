@@ -32,7 +32,7 @@ from tts_player.player_settings import Prefs  # noqa: E402
 from tts_player.sessions import Session  # noqa: E402
 from tts_player.view import play_pause_label, position_label  # noqa: E402
 from tts_player import window as window_module  # noqa: E402
-from tts_player.window import (EMPTY_RANGE_S, TEXT_PADDING,  # noqa: E402
+from tts_player.window import (EMPTY_RANGE_S, SESSION_LINK, TEXT_PADDING,  # noqa: E402
                                PlayerWindow, TrayIcon, tray_click, tray_menu)
 
 if not Gtk.init_check(None)[0]:
@@ -233,11 +233,87 @@ class PlayerWindowTest(unittest.TestCase):
         self.assertEqual([w.settings_button, w.text_button], row.get_children())
         self.assertFalse(hasattr(w, "clear_button"))
 
-    def test_folder_row_has_only_arrow_icon_and_title(self) -> None:
-        """Ссылки «[ удалить ]» нет: сессию убирает только конец её чата (хук SessionEnd)."""
-        for index in (0, 4):
-            kinds = [type(child) for child in self.row_box(index).get_children()]
-            self.assertEqual([Gtk.Label, Gtk.Image, Gtk.Label], kinds)
+    def session_link(self, index: int) -> Gtk.EventBox:
+        """Ссылка справа в строке папки."""
+        box = self.row_box(index)
+        links = [child for child in box.get_children() if child.get_name() == SESSION_LINK]
+        self.assertEqual(1, len(links))
+        self.assertEqual(Gtk.PackType.END, box.child_get_property(links[0], "pack-type"))
+        return links[0]
+
+    @staticmethod
+    def link_text(link: Gtk.EventBox) -> str:
+        return link.get_child().get_text()
+
+    def click(self, link: Gtk.EventBox) -> None:
+        """Настоящий щелчок левой в середину ссылки: нажатие и отпускание через главный цикл
+        GTK, как от мыши, — до строки списка они дойти могут."""
+        self.window.show_all()
+        flush()
+        allocation = link.get_allocation()
+        pointer = Gdk.Display.get_default().get_default_seat().get_pointer()
+        for kind in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.BUTTON_RELEASE):
+            event = Gdk.Event.new(kind)
+            event.button.window = link.get_window()
+            event.button.button = Gdk.BUTTON_PRIMARY
+            event.button.x = allocation.width / 2
+            event.button.y = allocation.height / 2
+            event.set_device(pointer)
+            Gtk.main_do_event(event)
+            flush()
+
+    def test_every_session_has_remove_link_that_asks_first(self) -> None:
+        """У открытой с сообщениями и у закрытой — одна ссылка «[ удалить ]»; щелчок только
+        открывает подтверждение, папка не закрыта."""
+        self.assertEqual(["[\u00a0удалить\u00a0]"] * 2,
+                         [self.link_text(self.session_link(i)) for i in (0, 4)])
+        link = self.session_link(0)
+        self.assertEqual("Удалить сессию", link.get_tooltip_text())
+        label = link.get_child()
+        self.assertTrue(label.get_state_flags() & Gtk.StateFlags.LINK)  # цвет ссылки темы
+        self.assertIsNone(label.get_attributes())  # без подчёркивания
+        self.assertNotIn("<a", label.get_label())
+        self.assertEqual(1.0, label.get_xalign())  # текст прижат к правому краю
+        self.player.calls.clear()
+        self.click(link)
+        dialog = self.window.remove_dialog
+        self.assertIsNotNone(dialog)
+        self.addCleanup(dialog.destroy)
+        self.assertEqual("Удалить сессию «TTSReader · 1dd2b064»?", dialog.get_property("text"))
+        self.assertTrue(dialog.get_modal())
+        self.assertIs(self.window, dialog.get_transient_for())
+        self.assertEqual([], self.player.calls)
+
+    def test_remove_confirmed_removes_session(self) -> None:
+        self.click(self.session_link(4))
+        self.player.calls.clear()
+        self.window.remove_dialog.get_widget_for_response(Gtk.ResponseType.ACCEPT).clicked()
+        self.assertEqual([("remove_session", SESSIONS[1].id)], self.player.calls)
+        self.assertIsNone(self.window.remove_dialog)
+
+    def test_remove_cancelled_or_closed_keeps_session(self) -> None:
+        self.player.calls.clear()
+        self.click(self.session_link(0))
+        self.window.remove_dialog.get_widget_for_response(Gtk.ResponseType.CANCEL).clicked()
+        self.click(self.session_link(0))
+        self.window.remove_dialog.response(Gtk.ResponseType.DELETE_EVENT)  # Esc, крестик
+        self.assertEqual([], self.player.calls)
+        self.assertIsNone(self.window.remove_dialog)
+
+    def test_remove_dialog_defaults_to_cancel(self) -> None:
+        """Enter в окне — «Отмена»: случайное нажатие сессию не удаляет."""
+        self.click(self.session_link(0))
+        dialog = self.window.remove_dialog
+        self.addCleanup(dialog.destroy)
+        cancel = dialog.get_widget_for_response(Gtk.ResponseType.CANCEL)
+        self.assertTrue(cancel.has_default())
+
+    def test_session_link_does_not_make_folder_row_taller_than_track_row(self) -> None:
+        self.window.show_all()
+        flush()
+        self.assertFalse(any(isinstance(c, Gtk.Button) for c in self.row_box(0).get_children()))
+        self.assertEqual(self.row_box(1).get_preferred_height(),
+                         self.row_box(0).get_preferred_height())
 
     def row_box(self, index: int) -> Gtk.Box:
         return self.window.tree.get_row_at_index(index).get_child()
