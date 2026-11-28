@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/lav45/TTSReader/master/install.sh |
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lav45/TTSReader/master/install.sh \
-    | bash -s -- --dir ~/Programs/TTSReader
+    | bash -s -- --dir ~/Programs/TTSPlayer
 ```
 
 Нужен `git`: на macOS он приходит с Command Line Tools (`xcode-select --install`, их же требует Homebrew), на Linux
