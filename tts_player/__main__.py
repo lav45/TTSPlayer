@@ -2,13 +2,16 @@
 
 Запуск: python3 -m tts_player [--audio-sink NAME] [--tts-config-dir DIR] [--settings-file FILE]
                               [--tts-python FILE]
-                              [--no-gui] [--show] [--tray]
+                              [--no-gui] [--show] [--tray] [--foreground]
        python3 -m tts_player session add UUID CWD | remove UUID | clear UUID CWD | select UUID | has UUID
                                   (подкоманда — в tts_player.session_command; has: выход 0 — сессия в списке)
 Каталог состояния — tts_player.runtime_dir: $XDG_RUNTIME_DIR, на macOS $TMPDIR.
 Без --no-gui — Gtk.main, значок в трее и окно (tts_player.window) с экраном «Озвучка текста»
 (tts_player.text_speaker); нет графической сессии — выход 1. С --no-gui — GLib.MainLoop без Gtk
 и XApp (e2e).
+Запуск из терминала (stdin — терминал) без --foreground уходит в фон (tts_player.background):
+команда возвращает терминал, когда плеер готов, вывод дальше — в player.log. Хук и запуск с
+перенаправленным stdin уже отвязаны и в фон не уходят.
 """
 import argparse
 import logging
@@ -26,6 +29,7 @@ gi.require_version("Gio", "2.0")
 gi.require_version("GLib", "2.0")
 from gi.repository import Gio, GLib  # noqa: E402
 
+from tts_player.background import Background, detach  # noqa: E402
 from tts_player.claude_tts_python import claude_tts_python  # noqa: E402
 from tts_player.daemon_queue import DaemonQueue  # noqa: E402
 from tts_player.daemon_settings import DaemonSettings  # noqa: E402
@@ -37,7 +41,8 @@ from tts_player.mpris_pause import MprisPause  # noqa: E402
 from tts_player.output_idle import OutputIdle  # noqa: E402
 from tts_player.player import Player  # noqa: E402
 from tts_player.player_settings import PlayerSettings  # noqa: E402
-from tts_player.runtime_dir import MISSING, hook_queue_dir, runtime_dir  # noqa: E402
+from tts_player.runtime_dir import (  # noqa: E402
+    MISSING, hook_queue_dir, player_log_path, runtime_dir)
 from tts_player.sentence_counter import SentenceCounter  # noqa: E402
 from tts_player.sessions import Sessions, control_dir, sessions_path  # noqa: E402
 from tts_player import session_command  # noqa: E402
@@ -79,6 +84,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--show", action="store_true", help="показать окно сразу при запуске")
     parser.add_argument("--tray", action="store_true",
                         help="запуск в трее со скрытым окном (то же, что без --show)")
+    parser.add_argument("--foreground", action="store_true",
+                        help="из терминала не уходить в фон: вывод в терминал, Ctrl+C — выход")
     args = parser.parse_args(argv)
     if args.tray and (args.show or args.no_gui):
         parser.error("--tray не сочетается с --show и --no-gui")
@@ -90,6 +97,13 @@ def main(argv: list[str] | None = None) -> int:
     if runtime is None:
         print(f"tts_player: {MISSING}", file=sys.stderr)
         return 1
+    background: Background | None = None
+    if not args.foreground and sys.stdin.isatty():
+        # до блокировки экземпляра и окна: их берёт потомок, родитель только ждёт
+        detached = detach(player_log_path(runtime))
+        if isinstance(detached, int):
+            return detached
+        background = detached
     tts_python = Path(args.tts_python).expanduser() if args.tts_python else claude_tts_python()
     if tts_python is None:
         print("tts_player: claude-tts не найден в PATH (или его скрипт не от uv) —"
@@ -107,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
         print("tts_player: нет графической сессии, окно и трей открыть негде"
               " (без окна — --no-gui)", file=sys.stderr)
         return 1
+    if background is not None:
+        background.ready()  # ошибки запуска показаны в терминале; дальше вывод — в player.log
 
     pause = mpris_pause()
     tts_config_dir = Path(args.tts_config_dir).expanduser()
