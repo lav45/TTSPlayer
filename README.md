@@ -81,6 +81,14 @@ Claude Code ──SessionStart / SessionEnd──> tts-player-hook start | end �
   ввод не озвучивается; ответ на вопрос агента (`PostToolUse` у `AskUserQuestion`) выбирает, как ввод — и добавляет в
   контекст тон голоса: `claude-tts handy tone-context`.
 
+### OpenCode
+
+OpenCode не зовёт хуки Claude Code: ответы в плеер отправляет плагин
+[`integrations/opencode/tts-player`](integrations/opencode/tts-player/README.md). Он слушает события сервера
+(`session.created`, `session.step.ended`, `session.deleted`), добавляет сессии в список плеера и кладёт текст ответов в
+`hook-queue/` с голосом из `~/.claude-tts/config.json`. Установка — симлинком в `~/.config/opencode/plugins/`. Активную
+сессию плагин не переключает: её выбирают щелчком в плеере.
+
 ### Демон из форка
 
 `claude-tts` ставится не из upstream (`melderan/claude-code-tts`), а из форка `lav45/claude-code-tts`, клон —
