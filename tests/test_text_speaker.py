@@ -102,6 +102,7 @@ class FakePause:
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.holding = False
+        self.forgets = 0
 
     def pause_playing(self, done) -> None:
         self.calls.append("pause_playing")
@@ -110,6 +111,11 @@ class FakePause:
 
     def resume(self) -> None:
         self.calls.append("resume")
+        self.holding = False
+
+    def forget(self) -> None:
+        """Пропущенные: не в calls — проверки журнала других тестов не меняются."""
+        self.forgets += 1
         self.holding = False
 
     def stop(self) -> None:
