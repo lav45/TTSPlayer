@@ -4,9 +4,10 @@
  * Claude Code зовёт `tts-player-hook stop|post-tool-use` на события хуков. У OpenCode таких хуков нет, зато есть поток
  * событий сервера: на каждое завершение шага (`session.step.ended`) здесь берётся текст ответа ассистента из
  * `ctx.session.context` и уходит по сети в плеер: POST /speak на адрес, который плеер слушает (настройки плеера
- * listen_host/listen_port, tts_player/net_intake.py). Плеер может быть и на другой машине: адрес задаёт переменная
- * TTS_PLAYER_URL (http://host:port), без неё — адрес из settings.json плеера на этой машине. Дальше всё делает плеер:
- * кладёт задачу в свою очередь хука, хранит текст, отдаёт демону (голос — текущий голос плеера), делит на предложения.
+ * listen_host/listen_port, tts_player/api_server.py — единственный вход плеера). Плеер может быть и на другой машине:
+ * адрес задаёт переменная TTS_PLAYER_URL (http://host:port), без неё — адрес из settings.json плеера на этой машине.
+ * Дальше всё делает плеер:
+ * берёт задачу в очередь сессии, хранит текст, отдаёт демону (голос — текущий голос плеера), делит на предложения.
  *
  * Сессии: список плеера повторяет вкладки TUI OpenCode. Вкладки TUI хранит сам TUI в
  * <state>/opencode/<канал>/tui/tabs.json, и `/clear` (как и ctrl+w) только закрывает вкладку: события сервера о ней
@@ -547,7 +548,7 @@ export default Plugin.define({
       adoptTabs(trackedTabs)
     }
 
-    log(`setup pid=${process.pid} player=${playerUrl() ?? "не слушает сеть"}`)
+    log(`setup pid=${process.pid} player=${playerUrl()}`)
     trackTabs()
     void (async () => {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {

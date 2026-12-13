@@ -42,10 +42,10 @@ function connectHost(host: string): string {
 
 /**
  * Адрес плеера: TTS_PLAYER_URL, иначе listen_host/listen_port из settings.json плеера на этой машине
- * ($XDG_CONFIG_HOME/tts-player, без него ~/.config/tts-player), иначе значения плеера по умолчанию. Порт 0 — плеер по
- * сети не слушает: null.
+ * ($XDG_CONFIG_HOME/tts-player, без него ~/.config/tts-player), иначе значения плеера по умолчанию; порт вне 1–65535 —
+ * тоже по умолчанию, как у плеера.
  */
-export function playerUrl(): string | null {
+export function playerUrl(): string {
   const fromEnv = process.env.TTS_PLAYER_URL?.trim()
   if (fromEnv) return fromEnv.replace(/\/+$/, "")
   let host = DEFAULT_LISTEN_HOST
@@ -54,13 +54,12 @@ export function playerUrl(): string | null {
   try {
     const settings = JSON.parse(readFileSync(join(configHome, APP_DIR, PLAYER_SETTINGS_FILE), "utf8"))
     if (typeof settings?.listen_host === "string" && settings.listen_host) host = settings.listen_host
-    if (Number.isInteger(settings?.listen_port) && settings.listen_port >= 0 && settings.listen_port <= 65535) {
+    if (Number.isInteger(settings?.listen_port) && settings.listen_port >= 1 && settings.listen_port <= 65535) {
       port = settings.listen_port
     }
   } catch {
     // файла нет или он битый — как у плеера: значения по умолчанию
   }
-  if (port === 0) return null
   return `http://${connectHost(host)}:${port}`
 }
 
@@ -70,10 +69,6 @@ let requests: Promise<void> = Promise.resolve()
 export function post(path: string, body: Record<string, unknown>, what: string): Promise<void> {
   requests = requests.then(async () => {
     const url = playerUrl()
-    if (url === null) {
-      log(`${what}: плеер не слушает сеть (listen_port 0), пропущено`)
-      return
-    }
     try {
       const response = await fetch(`${url}${path}`, {
         method: "POST",

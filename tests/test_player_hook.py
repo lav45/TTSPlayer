@@ -2,7 +2,9 @@
 
 claude-tts — заглушка первой в PATH: пишет аргументы, окружение и stdin в records/; на
 `daemon start` поднимает процесс с claude-tts в команде и кладёт его PID в daemon.pid. Плеер —
-заглушка вместо bin/tts-player. HOME (config.json, daemon.pid) и каталог состояния — временные.
+заглушка API (tests/fake_player_api.py) по адресу TTS_PLAYER_URL; запуск плеера — заглушка вместо
+bin/tts-player: она пишет аргументы, а тест в ответ поднимает API (launches_api). HOME (config.json,
+daemon.pid) и каталог состояния — временные.
 """
 import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
 import io
@@ -17,9 +19,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.fake_player_api import FakePlayerApi
 from tts_player import hook_command
-from tts_player.instance import Instance
-from tts_player.sessions import read_sessions, sessions_path
 
 HOOK = Path(__file__).resolve().parent.parent / "bin" / "tts-player-hook"
 
@@ -44,11 +45,26 @@ class HookCase(unittest.TestCase):
         self.player.write_text(f'#!/bin/bash\necho "$*" >> "{self.records}/player.args"\n')
         self.player.chmod(0o755)
         self.config_mode("queue")
+        self.api = FakePlayerApi(self.root)
+        self.addCleanup(self.api.stop)
+        self.launches_api = True  # запуск плеера (заглушка) поднимает API
+        self.watching = threading.Event()
+        self.addCleanup(self.watching.set)
+        threading.Thread(target=self.start_api_on_launch, daemon=True).start()
         env = {"PATH": f"{self.stubs}:{os.environ.get('PATH', '')}",
-               "XDG_RUNTIME_DIR": str(self.runtime), "HOME": str(self.home)}
+               "XDG_RUNTIME_DIR": str(self.runtime), "HOME": str(self.home),
+               "TTS_PLAYER_URL": self.api.url}
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def start_api_on_launch(self) -> None:
+        """Заглушка запуска плеера записала аргументы — плеер «стартовал»: API отвечает."""
+        while not self.watching.wait(0.02):
+            if (self.records / "player.args").exists():
+                if self.launches_api:
+                    self.api.start()
+                return
 
     def kill_sleepers(self) -> None:
         pid_file = self.home / ".claude-tts" / "daemon.pid"
@@ -69,7 +85,7 @@ class HookCase(unittest.TestCase):
         path.write_text(
             "#!/bin/bash\n"
             f'echo "$*" >> "{self.records}/claude-tts.args"\n'
-            f'echo "session=$CLAUDE_TTS_SESSION queue=$CLAUDE_TTS_QUEUE_DIR" > "{self.records}/claude-tts.env"\n'
+            f'echo "session=$CLAUDE_TTS_SESSION player=$CLAUDE_TTS_PLAYER_URL" > "{self.records}/claude-tts.env"\n'
             f'[ "$1" = daemon ] || cat > "{self.records}/claude-tts.stdin"\n'
             + start + body)
         path.chmod(0o755)
@@ -115,20 +131,25 @@ class HookCase(unittest.TestCase):
         return path.read_text().strip() if path.exists() else None
 
     def control_requests(self) -> list[dict]:
-        control = self.runtime / "tts-player" / "control"
-        return [json.loads(p.read_text()) for p in sorted(control.glob("*.json"))] if control.is_dir() else []
+        """Запросы сессий, которые плеер выполнил, в порядке прихода."""
+        requests = []
+        for call in self.api.player.calls:
+            request = {"op": call[0], "session": call[1]}
+            if len(call) > 2:
+                request["cwd"] = call[2]
+            requests.append(request)
+        return requests
 
     def hold_player(self) -> None:
-        """Плеер запущен: блокировка экземпляра взята этим процессом."""
-        instance = Instance.acquire(self.runtime)
-        self.assertIsNotNone(instance)
-        self.addCleanup(instance.release)
+        """Плеер запущен: API отвечает."""
+        self.api.start()
 
-    def list_session(self, session: str) -> None:
-        path = sessions_path(self.runtime)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"active": session, "sessions": [{"id": session, "project": "X"}]}))
-        self.assertEqual(session, read_sessions(path)[0])
+    def list_session(self, session: str, active: bool = True) -> None:
+        """Сессия в списке плеера (active — открыта)."""
+        sessions = self.api.player.sessions
+        sessions.add(session, "/p/X")
+        if active:
+            sessions.select(session)
 
 
 class StartTest(HookCase):
@@ -164,23 +185,26 @@ class StartTest(HookCase):
         code, _out, err = self.start(session="u1", cwd="/p/X")
         self.assertEqual(0, code, err)
         self.assertEqual("--tray", self.record("player.args"))
-        self.assertIn("запуск плеера отдан", self.hook_log())
-        self.assertIn("player.log", self.hook_log())
+        self.assertIn("плеер запущен", self.hook_log())
         self.assertEqual([{"op": "add", "session": "u1", "cwd": "/p/X"}], self.control_requests())
-        self.assertIn("сессия добавится при его запуске", self.hook_log())
+        self.assertIn("сессия в списке плеера", self.hook_log())
 
-    def test_hook_does_not_wait_for_player(self) -> None:
-        self.player.write_text("#!/bin/bash\nsleep 5\n")
-        began = time.monotonic()
-        self.assertEqual(0, self.start()[0])
-        self.assertLess(time.monotonic() - began, 3)
+    def test_player_not_answering_fails_hook(self) -> None:
+        """Плеер запущен, но API не ответил за PLAYER_START_WAIT: сессия не добавлена, хук — ошибка."""
+        self.launches_api = False
+        with mock.patch.object(hook_command, "PLAYER_START_WAIT", 0.3):
+            code, _out, err = self.start()
+        self.assertEqual(1, code)
+        self.assertIn("/health", err)
+        self.assertIn("player.log", self.hook_log())
+        self.assertEqual([], self.control_requests())
 
     def test_player_already_running_is_not_started_again(self) -> None:
         self.hold_player()
         self.assertEqual(0, self.start()[0])
         self.assertIsNone(self.record("player.args", wait=0.3))
         self.assertIn("плеер уже запущен", self.hook_log())
-        self.assertIn("сессия передана плееру", self.hook_log())
+        self.assertIn("сессия в списке плеера", self.hook_log())
 
     def test_mode_not_queue_starts_nothing(self) -> None:
         for mode in ("direct", None):
@@ -222,7 +246,9 @@ class StartTest(HookCase):
 class EndTest(HookCase):
     def setUp(self) -> None:
         super().setUp()
-        self.list_session("u1")  # запрос пишется, только пока сессия в списке
+        self.hold_player()
+        self.list_session("u1")
+
     def test_end_removes_session_and_starts_nothing(self) -> None:
         self.assertEqual(0, self.end(reason="logout")[0])
         self.assertEqual([{"op": "remove", "session": "u1"}], self.control_requests())
@@ -295,11 +321,17 @@ class EndTest(HookCase):
         self.assertEqual(1, len(self.control_requests()))
 
     def test_request_failure_fails_hook(self) -> None:
-        with mock.patch("tts_player.session_command.write_request", side_effect=OSError("boom")):
+        with mock.patch.object(self.api.player, "remove_session", side_effect=OSError("boom")), \
+                self.assertLogs("tts_player.api_server", "ERROR"):
             code, _out, err = self.end()
         self.assertEqual(1, code)
         self.assertIn("session remove не выполнен", err)
         self.assertIn("boom", self.hook_log())
+
+    def test_end_with_player_stopped_is_fine(self) -> None:
+        self.api.stop()
+        self.assertEqual(0, self.end()[0])
+        self.assertIn("убирать нечего", self.hook_log())
 
 
 class InputTest(HookCase):
@@ -354,8 +386,7 @@ class VoicedTest(HookCase):
         self.list_session("u1")
         self.assertEqual(0, self.hook("stop", self.PAYLOAD)[0])
         self.assertEqual("speak --from-hook --hook-type stop", self.record("claude-tts.args"))
-        queue = self.runtime / "tts-player" / "hook-queue"
-        self.assertEqual(f"session=u1 queue={queue}", self.record("claude-tts.env"))
+        self.assertEqual(f"session=u1 player={self.api.url}", self.record("claude-tts.env"))
         self.assertEqual(self.PAYLOAD, json.loads(self.record("claude-tts.stdin")))
 
     def test_post_tool_use_hook_type(self) -> None:
@@ -411,8 +442,7 @@ class VoicedTest(HookCase):
         self.assertEqual(["speak --from-hook --hook-type post_tool_use",
                           "speak Какой вариант? Варианты: Первый, Второй."],
                          self.record("claude-tts.args").splitlines())
-        queue = self.runtime / "tts-player" / "hook-queue"
-        self.assertEqual(f"session=u1 queue={queue}", self.record("claude-tts.env"))
+        self.assertEqual(f"session=u1 player={self.api.url}", self.record("claude-tts.env"))
 
     def test_post_tool_use_does_not_speak_question(self) -> None:
         """После ответа вопрос не повторяется: его читает только pre-tool-use."""
@@ -435,13 +465,11 @@ class VoicedTest(HookCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("тон: спокойный\n", result.stdout)
         self.assertEqual("handy tone-context", self.record("claude-tts.args"))
-        self.assertEqual("session=u1 queue=", self.record("claude-tts.env"))
+        self.assertEqual("session=u1 player=", self.record("claude-tts.env"))
 
     def unselected_session(self) -> None:
         self.hold_player()
-        path = sessions_path(self.runtime)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"active": None, "sessions": [{"id": "u1", "project": "X"}]}))
+        self.list_session("u1", active=False)
 
     def transcript_with(self, *entries: dict) -> Path:
         transcript = self.root / "t.jsonl"
@@ -536,20 +564,21 @@ class VoicedTest(HookCase):
 
     def test_answered_question_selects_session(self) -> None:
         """PostToolUse вопроса приходит после ответа пользователя: это ввод в сессии."""
-        self.hold_player()
-        path = sessions_path(self.runtime)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"active": None, "sessions": [{"id": "u1", "project": "X"}]}))
+        self.unselected_session()
         self.hook("post-tool-use", {**self.PAYLOAD, "tool_name": "Bash"})
         self.assertEqual([], self.control_requests())
         self.hook("post-tool-use", {**self.PAYLOAD, "tool_name": "AskUserQuestion"})
         self.assertEqual([{"op": "select", "session": "u1"}], self.control_requests())
 
-    def test_prompt_in_active_session_selects_nothing(self) -> None:
+    def test_prompt_in_active_session_keeps_it_active(self) -> None:
         self.hold_player()
         self.list_session("u1")
         self.assertEqual(["True"], self.prompts({**self.PAYLOAD, "prompt": "привет"}))
-        self.assertEqual([], self.control_requests())
+        deadline = time.monotonic() + 5
+        while not self.control_requests() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual([{"op": "select", "session": "u1"}], self.control_requests())
+        self.assertEqual("u1", self.api.player.sessions.active)
 
     def test_command_exit_code_is_hooks(self) -> None:
         self.stub_claude_tts(body="exit 3\n")

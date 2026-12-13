@@ -957,11 +957,11 @@ class SettingsScreenTest(unittest.TestCase):
         self.assertEqual("0.0.0.0", w.listen_host_entry.get_text())
         self.assertEqual(9000, w.listen_port_spin.get_value_as_int())
         w.listen_host_entry.set_text(" 192.168.1.5 ")
-        w.listen_port_spin.set_value(0)
+        w.listen_port_spin.set_value(9001)
         w.save_button.clicked()
-        expected = Prefs(listen_host="192.168.1.5", listen_port=0)
+        expected = Prefs(listen_host="192.168.1.5", listen_port=9001)
         self.assertEqual(("save", expected), self.prefs.calls[-1])
-        self.assertEqual(("listen", "192.168.1.5", 0), self.player.calls[-1])
+        self.assertEqual(("listen", "192.168.1.5", 9001), self.player.calls[-1])
 
     def test_listen_error_shown_after_prefs_saved(self) -> None:
         w = self.window
@@ -975,7 +975,7 @@ class SettingsScreenTest(unittest.TestCase):
 
     def test_listen_port_spin_range(self) -> None:
         spin = self.window.listen_port_spin
-        self.assertEqual((0.0, 65535.0), tuple(spin.get_range()))
+        self.assertEqual((1.0, 65535.0), tuple(spin.get_range()))
         self.assertEqual(0, spin.get_digits())
 
     def test_settings_screen_fields_are_voice_speed_tail_pause_others_gap(self) -> None:
@@ -990,8 +990,8 @@ class SettingsScreenTest(unittest.TestCase):
         collect(self.window.stack.get_child_by_name("settings"))
         self.assertEqual({"Настройки", "Голос", "Скорость", "Хвост очереди",
                           "Ставить другие плееры на паузу",
-                          "Пауза до и после речи, мс", "Адрес для сообщений по сети",
-                          "Порт (0 — не слушать)", "Сохранить"},
+                          "Пауза до и после речи, мс", "Адрес API плеера",
+                          "Порт API плеера", "Сохранить"},
                          {text for text in labels if text})
 
     def wait_ms(self, ms: int) -> None:

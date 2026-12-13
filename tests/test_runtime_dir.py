@@ -3,7 +3,7 @@ import tests  # noqa: F401 — окружение тестов (tests/__init__.p
 import unittest
 from pathlib import Path
 
-from tts_player.runtime_dir import hook_queue_dir, inbox_dir, runtime_dir
+from tts_player.runtime_dir import runtime_dir
 
 
 class RuntimeDirTest(unittest.TestCase):
@@ -18,10 +18,6 @@ class RuntimeDirTest(unittest.TestCase):
     def test_linux_without_xdg_runtime_dir_has_none(self) -> None:
         self.assertIsNone(runtime_dir({"TMPDIR": "/tmp"}, "Linux"))
         self.assertIsNone(runtime_dir({"XDG_RUNTIME_DIR": ""}, "Darwin"))
-
-    def test_shared_paths(self) -> None:
-        self.assertEqual(Path("/r/tts-player/inbox"), inbox_dir(Path("/r")))
-        self.assertEqual(Path("/r/tts-player/hook-queue"), hook_queue_dir(Path("/r")))
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ from gi.repository import GLib  # noqa: E402
 
 from tts_player.daemon_settings import ActiveVoice  # noqa: E402
 from tts_player.dictation_gate import DictationGate  # noqa: E402
-from tts_player.inbox import NAME_PATTERN  # noqa: E402
+from tts_player.sentence_store import NAME_PATTERN  # noqa: E402
 from tts_player.model import HookTask, Message, Sentence  # noqa: E402
 from tts_player.settings_error import SettingsError  # noqa: E402
 from tts_player.mpris_pause import MprisPause  # noqa: E402
@@ -183,9 +183,7 @@ class PlayerCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.runtime = Path(tmp.name)
-        self.inbox_dir = self.runtime / "tts-player" / "inbox"
         self.store_dir = self.runtime / "tts-player" / "store"
-        self.inbox_dir.mkdir(parents=True)
         patcher = mock.patch("tts_player.player.Playback", FakePlayback)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -207,7 +205,7 @@ class PlayerCase(unittest.TestCase):
         """Задача хука пришла и ушла в демон с id task_id (текущая персона p, скорость 1.0)."""
         player = self.player if player is None else player
         self.daemon.ids.append(task_id)
-        player._on_hook_task(HookTask(f"hook-{task_id}", 1.0, session, "proj", f"text {task_id}",
+        player.take_task(HookTask(f"hook-{task_id}", 1.0, session, "proj", f"text {task_id}",
                                       "p", 1.0, {"id": f"hook-{task_id}",
                                                  "text": f"text {task_id}"}))
 
@@ -219,11 +217,11 @@ class PlayerCase(unittest.TestCase):
                 self.announce(match["task_id"], match["session_id"])
 
     def start_with(self, *names: str) -> None:
-        """Задачи хука, затем их предложения в inbox/ до старта: настоящие WAV по SECONDS."""
+        """Задачи хука, старт, затем их предложения по порядку: настоящие WAV по SECONDS."""
         self.announce_names(names)
-        for name in names:
-            write_wav(self.inbox_dir / name, SECONDS)
         self.player.start()
+        for name in names:
+            self.arrive(name)
 
     def play_at(self, index: int) -> None:
         """Пользователь выбирает сообщение с индексом index и слушает его с начала: клик по
@@ -232,13 +230,18 @@ class PlayerCase(unittest.TestCase):
         if self.state().status != "playing":
             self.player.toggle_play_pause()
 
-    def arrive(self, name: str, seconds: float = SECONDS) -> None:
-        """Предложение, забранное inbox/ после старта; задача хука для него — заранее."""
+    def arrive(self, name: str, seconds: float = SECONDS, data: bytes | None = None) -> None:
+        """Предложение пришло через API (POST /sentence) и легло в store/; задача хука для него —
+        заранее. data — содержимое файла вместо WAV."""
         self.announce_names((name,))
         path = self.store_dir / name
-        write_wav(path, seconds)
+        if data is None:
+            write_wav(path, seconds)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
         match = NAME_PATTERN.match(name)
-        self.player._on_sentence(Sentence(int(match["recv_ns"]), match["task_id"],
+        self.player.take_sentence(Sentence(int(match["recv_ns"]), match["task_id"],
                                           match["session_id"], match["token"],
                                           int(match["index"]), path))
 
@@ -308,8 +311,20 @@ class PlayerOutputAndExitTest(PlayerCase):
         self.assertEqual([self.player._queue.length(m) for m in state.messages], state.lengths)
         self.assertAlmostEqual(1.0, state.lengths[0])
 
-    def test_store_is_taken_from_inbox(self) -> None:
-        self.assertEqual(self.store_dir, self.player._inbox.store)
+    def test_store_is_runtime_store(self) -> None:
+        self.assertEqual(self.store_dir, self.player._store.store)
+
+    def test_sessions_view_lists_sessions_and_active(self) -> None:
+        self.player.add_session("u1", "/p/TTSReader")
+        self.assertEqual({"active": "S", "sessions": [{"id": "S", "project": "proj"},
+                                                      {"id": "u1", "project": "TTSReader"}]},
+                         self.player.sessions_view())
+
+    def test_shutdown_stops_api(self) -> None:
+        self.player.listen("127.0.0.1", 0)
+        self.assertIsNotNone(self.player.api_address)
+        self.player.shutdown()
+        self.assertIsNone(self.player.api_address)
 
     def test_shutdown_saves_messages_and_restart_waits_then_plays_unheard(self) -> None:
         """Перезапуск: сообщения восстановлены, сам плеер ничего не играет (idle, текущего
@@ -318,7 +333,6 @@ class PlayerOutputAndExitTest(PlayerCase):
         self.assertEqual([A0], self.playback.played)
         self.playback.at = 0.3
         self.player.shutdown()
-        self.assertEqual([], list(self.inbox_dir.iterdir()))
         self.assertEqual(sorted([A0, A1, B0]), sorted(p.name for p in self.store_dir.iterdir()))
         self.restart()
         self.assertFalse(self.saved_file().exists())
@@ -332,17 +346,6 @@ class PlayerOutputAndExitTest(PlayerCase):
         self.finish()
         self.assertEqual([A0, A1, B0], self.playback.played)
         self.assertEqual(1, len(self.daemon.puts) - 1)  # переозвучки нет: кэш актуален
-
-    def test_sentence_in_inbox_of_task_sent_before_exit_plays_after_restart(self) -> None:
-        """Задача ушла в демон до выхода, её предложение легло в inbox/ без плеера: после
-        старта это новый ответ — играет само."""
-        self.player.start()
-        self.announce("aa")
-        self.player.shutdown()
-        write_wav(self.inbox_dir / A0, SECONDS)
-        self.restart()
-        self.assertEqual(("playing", "aa"), (self.state().status, self.task()))
-        self.assertEqual([A0], self.playback.played)
 
     def test_restart_resumes_current_from_unfinished_sentence(self) -> None:
         """Как прежний возврат store/ → inbox/: доигранные до позиции предложения текущего
@@ -387,7 +390,7 @@ class PlayerOutputAndExitTest(PlayerCase):
         data["messages"][0].update({"audio": "tts-1.wav", "created_at": 7.0, "duration_s": 1.0})
         self.saved_file().write_text(json.dumps(data))
         write_wav(self.store_dir / "tts-1.wav", 1.0)
-        with self.assertLogs("tts_player.inbox", "WARNING"):
+        with self.assertLogs("tts_player.sentence_store", "WARNING"):
             self.restart()
         self.assertEqual(sorted([A0, A1]), sorted(p.name for p in self.store_dir.iterdir()))
         [message] = self.state().messages
@@ -396,7 +399,7 @@ class PlayerOutputAndExitTest(PlayerCase):
     def test_store_leftovers_not_in_saved_messages_are_deleted_at_start(self) -> None:
         self.store_dir.mkdir(parents=True)
         write_wav(self.store_dir / B0, SECONDS)
-        with self.assertLogs("tts_player.inbox", "WARNING"):
+        with self.assertLogs("tts_player.sentence_store", "WARNING"):
             self.player.start()
         self.assertEqual([], list(self.store_dir.iterdir()))
 
@@ -409,11 +412,10 @@ class PlayerOutputAndExitTest(PlayerCase):
         self.glib.timeout_add_seconds.assert_not_called()
 
     def test_broken_first_sentence_is_tried_not_skipped(self) -> None:
-        self.announce("aa")
-        (self.inbox_dir / A0).write_bytes(b"not a wav")
-        write_wav(self.inbox_dir / A1, SECONDS)
+        self.player.start()
         with self.assertLogs("tts_player.queue", "WARNING"):  # длительность не-WAV не читается
-            self.player.start()
+            self.arrive(A0, data=b"not a wav")
+        self.arrive(A1)
         self.assertEqual([(A0, 0.0)], self.playback.starts)
         self.playback.fail("broken", False)
         self.assertEqual([(A0, 0.0), (A1, 0.0)], self.playback.starts)
@@ -451,12 +453,7 @@ class PlayerOutputAndExitTest(PlayerCase):
     def test_new_sentence_during_outage_does_not_jump_in(self) -> None:
         self.start_with(A0)
         self.playback.fail("no output", True)
-        self.announce("bb")
-        write_wav(self.inbox_dir / B0, SECONDS)
-        deadline = time.monotonic() + 5
-        while not self.path(B0).exists() and time.monotonic() < deadline:
-            GLib.MainContext.default().iteration(False)
-        self.assertTrue(self.path(B0).exists())
+        self.arrive(B0)
         self.assertEqual([A0], self.playback.played)
 
     def test_shutdown_cancels_pending_retry(self) -> None:
@@ -464,7 +461,6 @@ class PlayerOutputAndExitTest(PlayerCase):
         self.playback.fail("no output", True)
         self.player.shutdown()
         self.glib.source_remove.assert_called_once_with(42)
-        self.assertEqual([], list(self.inbox_dir.iterdir()))
 
     def test_successful_retry_clears_outage_and_position_moves(self) -> None:
         self.start_with(A0, A1)
@@ -623,7 +619,7 @@ class PlayerCursorTest(PlayerCase):
         path = self.store_dir / name
         write_wav(path, SECONDS)
         match = NAME_PATTERN.match(name)
-        self.player._on_sentence(Sentence(int(match["recv_ns"]), match["task_id"] or "unknown",
+        self.player.take_sentence(Sentence(int(match["recv_ns"]), match["task_id"] or "unknown",
                                           match["session_id"], match["token"],
                                           int(match["index"]), path))
 
@@ -2190,7 +2186,7 @@ class PlayerHookTasksTest(PlayerCase):
     def test_hook_task_goes_to_daemon_as_is_and_message_appears_with_text(self) -> None:
         task = self.hook_task()
         self.daemon.ids.append("aa")
-        self.player._on_hook_task(task)
+        self.player.take_task(task)
         self.assertEqual([task.fields], self.daemon.puts)
         state = self.states[-1]
         [message] = state.messages
@@ -2220,13 +2216,13 @@ class PlayerHookTasksTest(PlayerCase):
     def test_logs_task_line(self) -> None:
         self.daemon.ids.append("aa")
         with self.assertLogs("tts_player.player", "INFO") as logs:
-            self.player._on_hook_task(self.hook_task("t1", "четыре"))
+            self.player.take_task(self.hook_task("t1", "четыре"))
         self.assertIn("task t1 S 6 chars", [r.getMessage() for r in logs.records])
 
     def test_put_failure_marks_message_not_sent_with_hook_id_and_text(self) -> None:
         text = "x" * 79 + "yz"
         with self.assertLogs("tts_player.player", "WARNING") as logs:
-            self.player._on_hook_task(self.hook_task("h9", text))
+            self.player.take_task(self.hook_task("h9", text))
         [message] = self.state().messages
         self.assertEqual((False, set()), (message.sent, message.task_ids))
         self.assertIn("h9", logs.output[0])
@@ -2250,25 +2246,10 @@ class PlayerHookTasksTest(PlayerCase):
             write_wav(path, SECONDS)
             match = NAME_PATTERN.match(name)
             with self.assertLogs("tts_player.queue", "WARNING"):
-                self.player._on_sentence(Sentence(int(match["recv_ns"]), match["task_id"], "S",
+                self.player.take_sentence(Sentence(int(match["recv_ns"]), match["task_id"], "S",
                                                   "aa", 0, path))
             self.assertFalse(path.exists())
         self.assertEqual(([], []), (self.state().messages, self.playback.played))
-
-    def test_start_takes_existing_hook_tasks_into_daemon(self) -> None:
-        queue_dir = self.runtime / "hook-queue"
-        queue_dir.mkdir()
-        (queue_dir / "1.json").write_text('{"id": "z", "session_id": "S", "text": "xy"}')
-        sessions = Sessions(self.runtime / "sessions.json")
-        sessions.load()  # S из setUp
-        player = Player(self.runtime, None, hook_tasks_dir=queue_dir,
-                        sessions=sessions,
-                        daemon_queue=self.daemon, daemon_settings=self.settings)
-        self.daemon.ids.append("aa")
-        player.start()
-        player.shutdown()
-        self.assertEqual([{"id": "z", "session_id": "S", "text": "xy"}], self.daemon.puts)
-        self.assertEqual([], list(queue_dir.iterdir()))
 
     def test_add_and_remove_session_change_sessions_json_and_log(self) -> None:
         path = self.runtime / "sessions.json"
@@ -2285,59 +2266,11 @@ class PlayerHookTasksTest(PlayerCase):
         self.assertEqual([{"id": "S", "project": "proj"}],
                          json.loads(path.read_text())["sessions"])
 
-    def test_start_takes_control_before_hook_tasks(self) -> None:
-        control_dir = self.runtime / "tts-player" / "control"
-        control_dir.mkdir(parents=True)
-        (control_dir / "1.json").write_text('{"op": "add", "session": "u1", "cwd": "/p/X"}')
-        queue_dir = self.runtime / "hook-queue"
-        queue_dir.mkdir()
-        (queue_dir / "1.json").write_text('{"id": "z", "session_id": "u1", "text": "xy"}')
-        player = Player(self.runtime, None, hook_tasks_dir=queue_dir,
-                        sessions=Sessions(self.runtime / "sessions2.json"),
-                        control_dir=control_dir,
-                        daemon_queue=self.daemon, daemon_settings=self.settings)
-        self.addCleanup(player.shutdown)
-        with self.assertLogs("tts_player.player", "INFO") as logs:
-            player.start()
-        self.assertNotIn("dropped", "\n".join(logs.output))
-        self.assertEqual(["xy"], [m.text for m in player._queues["u1"].messages])
-        self.assertEqual([], list(control_dir.iterdir()))
-
     def test_duplicate_add_and_unknown_remove_are_not_logged(self) -> None:
         self.player.add_session("u1", "/p/X")
         with self.assertNoLogs("tts_player.player", "INFO"):
             self.player.add_session("u1", "/p/X")
             self.player.remove_session("nope")
-
-    def test_shutdown_stops_control_monitor(self) -> None:
-        control_dir = self.runtime / "tts-player" / "control"
-        player = Player(self.runtime, None,
-                        sessions=Sessions(self.runtime / "sessions2.json"),
-                        control_dir=control_dir,
-                        daemon_queue=self.daemon, daemon_settings=self.settings)
-        player.start()
-        (control_dir / "1.json").write_text('{"op": "add", "session": "u1", "cwd": "/p/X"}')
-        self.spin_real(lambda: not (control_dir / "1.json").exists())
-        self.assertFalse((control_dir / "1.json").exists())
-        player.shutdown()
-        (control_dir / "2.json").write_text('{"op": "add", "session": "u2", "cwd": "/p/X"}')
-        self.spin_real(None)
-        self.assertTrue((control_dir / "2.json").exists())
-
-    @staticmethod
-    def spin_real(until) -> None:
-        """Настоящий цикл GLib (в тестах плеера player.GLib подменён): до until или 300 мс."""
-        loop = GLib.MainLoop()
-        GLib.timeout_add(5000 if until else 300, loop.quit)
-        if until:
-            def check():
-                if until():
-                    loop.quit()
-                    return False
-                return True
-            GLib.timeout_add(20, check)
-        loop.run()
-
 
 class PlayerRevoiceTest(PlayerCase):
     """Начало проигрывания сообщения с устаревшим кэшем или без звука — переозвучка (12)."""
@@ -2467,7 +2400,7 @@ class PlayerRevoiceTest(PlayerCase):
         self.player.start()
         self.player._starts_by_itself = lambda: False
         with self.assertLogs("tts_player.player", "WARNING"):
-            self.player._on_hook_task(HookTask("h1", 1.0, "S", "proj", "text aa", "p", 1.0,
+            self.player.take_task(HookTask("h1", 1.0, "S", "proj", "text aa", "p", 1.0,
                                                {"id": "h1", "text": "text aa"}))
         self.daemon.ids.append("ee")
         self.player.toggle_play_pause()
@@ -2516,17 +2449,17 @@ class PlayerSessionsTest(PlayerCase):
     def hook(self, task_id: str, session: str, player: Player | None = None) -> None:
         """Задача хука; id задачи демона не запасён: в демон она уйти не должна."""
         player = self.player if player is None else player
-        player._on_hook_task(HookTask(f"hook-{task_id}", 1.0, session, "proj",
+        player.take_task(HookTask(f"hook-{task_id}", 1.0, session, "proj",
                                       f"text {task_id}", "p", 1.0,
                                       {"id": f"hook-{task_id}", "text": f"text {task_id}"}))
 
     def deliver(self, name: str) -> Path:
-        """Предложение, забранное inbox/, без задачи хука (в отличие от arrive)."""
+        """Предложение, пришедшее через API, без задачи хука (в отличие от arrive)."""
         path = self.store_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         write_wav(path, SECONDS)
         match = NAME_PATTERN.match(name)
-        self.player._on_sentence(Sentence(int(match["recv_ns"]), match["task_id"],
+        self.player.take_sentence(Sentence(int(match["recv_ns"]), match["task_id"],
                                           match["session_id"], match["token"],
                                           int(match["index"]), path))
         return path
@@ -2577,20 +2510,6 @@ class PlayerSessionsTest(PlayerCase):
         self.assertEqual([], self.daemon.puts)
         [message] = self.state().messages
         self.assertTrue(message.deferred)
-
-    def test_control_add_lying_before_task_is_taken_first(self) -> None:
-        control_dir = self.runtime / "tts-player" / "control"
-        control_dir.mkdir(parents=True)
-        (control_dir / "1.json").write_text('{"op": "add", "session": "C", "cwd": "/p/X"}')
-        player = Player(self.runtime, None,
-                        sessions=Sessions(self.runtime / "sessions2.json"),
-                        control_dir=control_dir,
-                        daemon_queue=self.daemon, daemon_settings=self.settings)
-        with self.assertLogs("tts_player.player", "INFO") as logs:
-            self.hook("c1", "C", player)
-        self.assertNotIn("dropped", "\n".join(logs.output))
-        self.assertEqual(["text c1"], [m.text for m in player._queues["C"].messages])
-        self.assertEqual([], list(control_dir.iterdir()))
 
     def test_select_stops_without_focus_then_play_voices_last_deferred(self) -> None:
         self.player.start()
@@ -2793,7 +2712,7 @@ class PlayerSessionsTest(PlayerCase):
         player = Player(self.runtime, None, sessions=sessions,
                         daemon_queue=self.daemon, daemon_settings=self.settings)
         player.remove_session("B")
-        player._on_hook_task(HookTask("h1", 1.0, "S", "proj", "x", "p", 1.0, {"id": "h1"}))
+        player.take_task(HookTask("h1", 1.0, "S", "proj", "x", "p", 1.0, {"id": "h1"}))
         self.assertEqual((["S"], ["x"]), ([s.id for s in player.state().sessions],
                                           [m.text for m in player.state().messages]))
 
@@ -3174,7 +3093,7 @@ class PlayerSentenceCountTest(PlayerCase):
         self.daemon.ids.append("aa")
         text = json.loads('"Привет \\ud83d."')
         with self.assertLogs("tts_player.sentence_counter", "WARNING"):
-            self.player._on_hook_task(HookTask("hook-aa", 1.0, "S", "proj", text, "p", 1.0,
+            self.player.take_task(HookTask("hook-aa", 1.0, "S", "proj", text, "p", 1.0,
                                                {"id": "hook-aa", "text": text}))
             context = GLib.MainContext.default()
             deadline = time.monotonic() + 10
@@ -3311,7 +3230,7 @@ class PlayerByPiecesTest(PlayerCase):
     def hook(self, hook_id: str, text: str = TEXT3, starts: list[int] | None = None) -> Message:
         """Ответ hook_id пришёл, и счётчик его поделил (по умолчанию — на три предложения)."""
         starts = STARTS3 if starts is None else starts
-        self.player._on_hook_task(HookTask(hook_id, 1.0, "S", "proj", text, "p", 1.0,
+        self.player.take_task(HookTask(hook_id, 1.0, "S", "proj", text, "p", 1.0,
                                            {"id": hook_id, "text": text}))
         message = self.state().messages[-1]
         self.counter.answer(len(starts), len(self.counter.requests) - 1, starts)
@@ -3323,7 +3242,7 @@ class PlayerByPiecesTest(PlayerCase):
         self.recv += 1
         path = self.store_dir / f"{1000000000000000000 + self.recv}_{task_id}_tts_queue_S_{task_id}_s0.wav"
         write_wav(path, SECONDS)
-        self.player._on_sentence(Sentence(1000000000000000000 + self.recv, task_id, "S",
+        self.player.take_sentence(Sentence(1000000000000000000 + self.recv, task_id, "S",
                                           task_id, 0, path))
         return path.name
 
@@ -3513,18 +3432,18 @@ class PlayerByPiecesTest(PlayerCase):
         self.assertEqual((b, [a0, b0]), (self.state().current, self.playback.played))
 
     def test_counter_failure_sends_waiting_answer_whole(self) -> None:
-        self.player._on_hook_task(HookTask("ha", 1.0, "S", "proj", TEXT3, "p", 1.0,
+        self.player.take_task(HookTask("ha", 1.0, "S", "proj", TEXT3, "p", 1.0,
                                            {"id": "ha", "text": TEXT3}))
         a = self.state().messages[-1]
         self.assertEqual([], self.texts())
         self.counter.break_down()
         self.assertEqual(([TEXT3], {"1f"}, {}), (self.texts(), a.task_ids, a.pieces))
-        self.player._on_hook_task(HookTask("hb", 1.0, "S", "proj", "x", "p", 1.0,
+        self.player.take_task(HookTask("hb", 1.0, "S", "proj", "x", "p", 1.0,
                                            {"id": "hb", "text": "x"}))
         self.assertEqual("x", self.texts()[-1])  # дальше — разом сразу
 
     def test_click_before_split_sends_text_whole(self) -> None:
-        self.player._on_hook_task(HookTask("ha", 1.0, "S", "proj", TEXT3, "p", 1.0,
+        self.player.take_task(HookTask("ha", 1.0, "S", "proj", TEXT3, "p", 1.0,
                                            {"id": "ha", "text": TEXT3}))
         a = self.state().messages[-1]
         self.player.play_message(a)

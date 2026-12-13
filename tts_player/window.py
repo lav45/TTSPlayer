@@ -332,10 +332,10 @@ class PlayerWindow(Gtk.Window):
             fields.attach(self.pause_others_check, 0, 3, 2, 1)
             fields.attach(Gtk.Label(label="Пауза до и после речи, мс", xalign=0.0), 0, 4, 1, 1)
             fields.attach(self.gap_spin, 1, 4, 1, 1)
-        # приём сообщений по сети (tts_player.net_intake): адрес и порт, 0 — не слушать
-        fields.attach(Gtk.Label(label="Адрес для сообщений по сети", xalign=0.0), 0, 5, 1, 1)
+        # HTTP API плеера (tts_player.api_server) — его единственный вход: адрес и порт
+        fields.attach(Gtk.Label(label="Адрес API плеера", xalign=0.0), 0, 5, 1, 1)
         fields.attach(self.listen_host_entry, 1, 5, 1, 1)
-        fields.attach(Gtk.Label(label="Порт (0 — не слушать)", xalign=0.0), 0, 6, 1, 1)
+        fields.attach(Gtk.Label(label="Порт API плеера", xalign=0.0), 0, 6, 1, 1)
         fields.attach(self.listen_port_spin, 1, 6, 1, 1)
         self.voice_combo.set_hexpand(True)
 

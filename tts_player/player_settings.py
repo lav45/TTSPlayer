@@ -1,12 +1,11 @@
 """Собственные настройки плеера: сколько последних реплик озвучивать (tail),
 кнопка автовоспроизведения ⏩ (autoplay: открываются ли новые сессии и ввод текста сами), пауза других проигрывателей на время речи (pause_others) и
-тишина до и после речи, пока они стоят (gap_ms), адрес и порт приёма сообщений по сети
-(listen_host, listen_port; tts_player.net_intake).
+тишина до и после речи, пока они стоят (gap_ms), адрес и порт HTTP API плеера — его
+единственного входа (listen_host, listen_port; tts_player.api_server).
 
 Файл $XDG_CONFIG_HOME/tts-player/settings.json (иначе ~/.config/tts-player/settings.json):
 {"tail": <целое 1-20>, "autoplay": <true|false>, "pause_others": <true|false>,
- "gap_ms": <целое 0-10000>, "listen_host": <строка>, "listen_port": <целое 0-65535>}.
-listen_port 0 — по сети не слушать.
+ "gap_ms": <целое 0-10000>, "listen_host": <строка>, "listen_port": <целое 1-65535>}.
 Лишние ключи игнорируются (и dictation_gap_ms прежних версий: поле «Продолжать после диктовки
 через» убрано — диктовка ставит озвучку на паузу, продолжает ▶). Чтение не бросает:
 на любой порче возвращаются значения по умолчанию и пишется предупреждение в лог (stderr).
@@ -41,7 +40,7 @@ class PlayerSettings:
     TAIL_MAX = 20
     GAP_MIN_MS = 0
     GAP_MAX_MS = 10000
-    PORT_MIN = 0
+    PORT_MIN = 1  # API — единственный вход плеера: «не слушать» нет
     PORT_MAX = 65535
 
     def __init__(self, path: Path) -> None:
@@ -106,7 +105,7 @@ class PlayerSettings:
                 f"gap_ms {prefs.gap_ms!r} вне диапазона {self.GAP_MIN_MS}-{self.GAP_MAX_MS}"
             )
         if not self._host_valid(prefs.listen_host):
-            raise SettingsError("Адрес для сообщений по сети пуст или содержит пробелы")
+            raise SettingsError("Адрес API плеера пуст или содержит пробелы")
         if not self._port_valid(prefs.listen_port):
             raise SettingsError(
                 f"Порт {prefs.listen_port!r} вне диапазона {self.PORT_MIN}-{self.PORT_MAX}"

@@ -73,7 +73,8 @@ class Message:
 
 @dataclass(frozen=True)
 class HookTask:
-    """Задача хука claude-tts из очереди хука hook-queue/ (контракт (11)).
+    """Задача озвучки, пришедшая через API (POST /speak: `claude-tts speak` хука, плагин OpenCode,
+    любой клиент; контракт (11)).
 
     fields — вся задача как есть: из неё берут остальное (голос, метод скорости и т.д.)."""
     id: str

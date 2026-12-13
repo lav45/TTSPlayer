@@ -23,17 +23,6 @@ def runtime_dir(environ: Mapping[str, str] = os.environ, system: str | None = No
     return None
 
 
-def inbox_dir(runtime: Path) -> Path:
-    """Буфер звука (контракт (13)): пишет `tts-player sink`, забирает плеер."""
-    return runtime / APP_DIR / "inbox"
-
-
 def player_log_path(runtime: Path) -> Path:
     """Вывод плеера: дописывают запуск из хука и плеер, ушедший в фон из терминала."""
     return runtime / APP_DIR / "player.log"
-
-
-def hook_queue_dir(runtime: Path) -> Path:
-    """Очередь задач хука (контракт (11)): `claude-tts speak` хука пишет сюда
-    (CLAUDE_TTS_QUEUE_DIR), плеер забирает."""
-    return runtime / APP_DIR / "hook-queue"

@@ -1,8 +1,9 @@
 """Единственный экземпляр плеера: flock на $XDG_RUNTIME_DIR/tts-player/player.lock.
 
 Блокировку держит процесс плеера, пока жив (дескриптор открыт); в файле — его PID.
-`tts-player` при втором запуске читает PID владельца (holder_pid); `session add|remove|has`
-проверяет блокировку пробой is_locked.
+`tts-player` при втором запуске читает PID владельца (holder_pid); install.sh и uninstall.sh находят
+процесс плеера, чтобы его остановить, пробой is_locked. Клиенты блокировку не смотрят: запущен ли плеер,
+они узнают по его API (GET /health).
 """
 import fcntl
 import os

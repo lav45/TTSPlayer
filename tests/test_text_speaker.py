@@ -417,17 +417,17 @@ class TextSpeakerCancelTest(TextSpeakerCase):
         speaker.shutdown()
         self.assertEqual(["release"], self.player.calls)
 
-    def test_cleanup_leftovers_keeps_inbox(self) -> None:
+    def test_cleanup_leftovers_keeps_store(self) -> None:
         speaker = self.make([])
         (self.text_dir / "3").mkdir(parents=True)
         (self.text_dir / "3" / "0.wav").write_bytes(b"x")
         (self.text_dir / "4.part").write_bytes(b"x")
-        inbox = self.runtime / "tts-player" / "inbox"
-        inbox.mkdir()
-        (inbox / "a.wav").write_bytes(b"x")
+        store = self.runtime / "tts-player" / "store"
+        store.mkdir()
+        (store / "a.wav").write_bytes(b"x")
         speaker.cleanup_leftovers()
         self.assertEqual([], list(self.text_dir.iterdir()))
-        self.assertTrue((inbox / "a.wav").exists())
+        self.assertTrue((store / "a.wav").exists())
 
     def test_cleanup_leftovers_without_text_dir(self) -> None:
         self.make([]).cleanup_leftovers()

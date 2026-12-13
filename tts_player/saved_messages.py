@@ -1,7 +1,7 @@
 """Сообщения между запусками плеера: $XDG_RUNTIME_DIR/tts-player/messages.json.
 
 Пишет Player.shutdown (снимки очередей всех сессий одним снимком, MessageQueue.release),
-читает Player.start до inbox/ и задач хука и раскладывает сообщения по очередям сессий по
+читает Player.start до приёма через API и раскладывает сообщения по очередям сессий по
 их session_id; файл живёт от выхода до следующего старта. Текст и кэш временные:
 перезапуск плеера их сохраняет, выход из сеанса ($XDG_RUNTIME_DIR) — нет."""
 import json
@@ -9,7 +9,7 @@ import logging
 from pathlib import Path
 
 from tts_player import atomic_json
-from tts_player.inbox import parse_sentence
+from tts_player.sentence_store import parse_sentence
 from tts_player.model import Message
 from tts_player.queue import QueueSnapshot
 

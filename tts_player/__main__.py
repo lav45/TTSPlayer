@@ -43,9 +43,9 @@ from tts_player.player import Player  # noqa: E402
 from tts_player.player_settings import PlayerSettings  # noqa: E402
 from tts_player.settings_error import SettingsError  # noqa: E402
 from tts_player.runtime_dir import (  # noqa: E402
-    MISSING, hook_queue_dir, player_log_path, runtime_dir)
+    MISSING, player_log_path, runtime_dir)
 from tts_player.sentence_counter import SentenceCounter  # noqa: E402
-from tts_player.sessions import Sessions, control_dir, sessions_path  # noqa: E402
+from tts_player.sessions import Sessions, sessions_path  # noqa: E402
 from tts_player import session_command  # noqa: E402
 from tts_player.text_speaker import TextSpeaker  # noqa: E402
 
@@ -139,20 +139,19 @@ def main(argv: list[str] | None = None) -> int:
         if dictation_available():
             watch.start()
         player = Player(runtime, args.audio_sink, pause,
-                        hook_tasks_dir=hook_queue_dir(runtime),
                         daemon_queue=DaemonQueue(tts_config_dir / "queue"),
                         daemon_settings=settings, sessions=sessions,
-                        control_dir=control_dir(runtime),
                         # процесс — с первым запросом, остановит Player.shutdown
                         sentence_counter=SentenceCounter(tts_python, SENTENCE_COUNT_WORKER),
                         output=output, dictation=gate)
         prefs = PlayerSettings(Path(args.settings_file).expanduser())
         loaded_prefs = prefs.load()
-        player.apply_prefs(loaded_prefs)  # до start(): накопленное в inbox/ играет по настройкам
+        player.apply_prefs(loaded_prefs)  # до start(): восстановленное режется по настройкам
         try:
             player.listen(loaded_prefs.listen_host, loaded_prefs.listen_port)
         except SettingsError as e:
-            logging.warning("сеть: %s — сообщения по сети не принимаются", e)
+            # API — единственный вход плеера: без него хуки, демон и клиенты до плеера не дойдут
+            logging.error("api: %s — плеер ничего не получит, пока адрес не исправят в настройках", e)
         if args.no_gui:
             loop = GLib.MainLoop()
             run(player, loop.run, loop.quit)

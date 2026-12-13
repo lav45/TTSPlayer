@@ -1,20 +1,17 @@
-"""Подкоманда `tts-player session add|remove|clear|select|has`: гейт хука Claude Code зовёт её на каждом хуке,
-поэтому модуль не импортирует плеер и gi — только instance, sessions и стандартную библиотеку.
+"""Подкоманда `tts-player session add|remove|clear|select|has`: клиент API плеера (tts_player.player_api).
+Гейт хука Claude Code зовёт её на каждом хуке, поэтому модуль не импортирует плеер и gi.
 
-add, remove, clear и select не трогают sessions.json: кладут запрос в <runtime>/tts-player/control/<ns>.json (tts_player.runtime_dir)
-(atomic_json.write_json: временный *.tmp рядом, затем rename; сбой убирает его);
-список меняет плеер. has только читает sessions.json.
+add, remove, clear и select — POST /session: ответ приходит, когда плеер запрос выполнил. has — GET
+/sessions. Плеер не отвечает: add — код 1 (сессия не добавлена: хук `start` запускает плеер и ждёт его
+раньше add); remove, clear, select — код 0, делать нечего; has — код 1. Плеер ответил ошибкой — код 1.
 """
 import sys
-import time
-from pathlib import Path
 
-from tts_player.atomic_json import write_json
-from tts_player.instance import is_locked
-from tts_player.runtime_dir import MISSING, runtime_dir
-from tts_player.sessions import control_dir, read_sessions, sessions_path
+from tts_player import player_api
+from tts_player.player_api import PlayerError, PlayerUnavailable
 
-SESSION_USAGE = "usage: tts-player session add <uuid> <cwd> | remove <uuid> | clear <uuid> <cwd> | select <uuid> | has <uuid>"
+SESSION_USAGE = ("usage: tts-player session add <uuid> <cwd> | remove <uuid> | clear <uuid> <cwd> | "
+                 "select <uuid> | has <uuid>")
 
 
 def main(args: list[str]) -> int:
@@ -33,114 +30,53 @@ def main(args: list[str]) -> int:
 
 
 def session_has(session_id: str) -> int:
-    """0 — UUID в sessions.json запущенного плеера; иначе 1 (нет runtime-каталога, плеера,
-    файла, битый файл, нет UUID). Ничего не создаёт и не пишет."""
-    runtime = runtime_dir()
-    if runtime is None or not is_locked(runtime):
-        return 1
+    """0 — сессия в списке запущенного плеера; иначе 1 (плеер не отвечает, ответил ошибкой, сессии
+    нет). Ничего не печатает."""
     try:
-        _active, sessions = read_sessions(sessions_path(runtime))
-    except ValueError:
+        listed = player_api.sessions().get("sessions")
+    except (PlayerUnavailable, PlayerError):
         return 1
-    return 0 if any(s.id == session_id for s in sessions) else 1
-
-
-def is_listed(runtime: Path, session_id: str) -> bool:
-    """В sessions.json; нет файла или он битый — список пуст."""
-    try:
-        _active, sessions = read_sessions(sessions_path(runtime))
-    except ValueError:
-        return False
-    return any(s.id == session_id for s in sessions)
-
-
-def has_pending_requests(runtime: Path) -> bool:
-    """В control/ лежит запрос, который плеер ещё не забрал: sessions.json за ним не поспевает."""
-    control = control_dir(runtime)
-    if not control.is_dir():
-        return False
-    return any(not p.name.startswith(".") for p in control.glob("*.json"))
+    if not isinstance(listed, list):
+        return 1
+    return 0 if any(isinstance(s, dict) and s.get("id") == session_id for s in listed) else 1
 
 
 def session_add(session_id: str, cwd: str) -> int:
-    request = {"op": "add", "session": session_id, "cwd": cwd}
-    return submit(session_id, request, noop_text="сессия уже в списке", sent_text="сессия передана плееру",
-                  offline_text="плеер не запущен — сессия добавится при его запуске", noop_when_listed=True)
+    return request("add", session_id, cwd, done="сессия в списке плеера",
+                   offline="плеер не запущен — сессия не добавлена", offline_code=1)
 
 
 def session_remove(session_id: str) -> int:
-    return submit_drop(session_id, {"op": "remove", "session": session_id})
+    return request("remove", session_id, None, done="сессия убрана из плеера",
+                   offline="плеер не запущен — убирать нечего", offline_code=0)
 
 
 def session_clear(session_id: str, cwd: str) -> int:
     """`/clear` в Claude Code: плеер убирает сессию, как remove; новая сессия, что придёт следом
-    (`add`), откроется сама, как любая новая. cwd в запросе плеер больше не использует."""
-    return submit_drop(session_id, {"op": "clear", "session": session_id, "cwd": cwd})
+    (`add`), откроется сама, как любая новая."""
+    return request("clear", session_id, cwd, done="сессия убрана из плеера",
+                   offline="плеер не запущен — убирать нечего", offline_code=0)
 
 
 def session_select(session_id: str) -> int:
-    """Ввод текста в сессии (хук UserPromptSubmit): плеер делает её активной, как клик по папке.
-    Запрос не нужен, когда плеер не запущен (некому выбирать) или сессия уже активна, а
-    необработанных запросов в control/ нет."""
-    runtime = runtime_dir()
-    if runtime is None:
-        print(f"tts-player: {MISSING}", file=sys.stderr)
-        return 1
-    if not is_locked(runtime):
-        print("плеер не запущен — выбирать некому")
-        return 0
-    if not has_pending_requests(runtime) and active_session(runtime) == session_id:
-        print("сессия уже активна")
-        return 0
+    """Ввод текста в сессии (хук UserPromptSubmit): плеер делает её активной, как клик по папке
+    (при отжатой ⏩ — ничего)."""
+    return request("select", session_id, None, done="сессия передана плееру на выбор",
+                   offline="плеер не запущен — выбирать некому", offline_code=0)
+
+
+def request(op: str, session_id: str, cwd: str | None, done: str, offline: str,
+            offline_code: int) -> int:
     try:
-        write_request(runtime, {"op": "select", "session": session_id})
-    except OSError as e:
-        print(f"tts-player: запрос не записан: {e}", file=sys.stderr)
+        player_api.session(op, session_id, cwd)
+    except PlayerUnavailable as error:
+        print(f"{offline} ({error})")
+        return offline_code
+    except PlayerError as error:
+        print(f"tts-player: session {op}: {error}", file=sys.stderr)
         return 1
-    print("сессия передана плееру на выбор")
+    print(done)
     return 0
-
-
-def active_session(runtime: Path) -> str | None:
-    """active из sessions.json; нет файла или он битый — None."""
-    try:
-        active, _sessions = read_sessions(sessions_path(runtime))
-    except ValueError:
-        return None
-    return active
-
-
-def submit_drop(session_id: str, request: dict) -> int:
-    """Общая часть remove и clear: запрос нужен, пока UUID в списке (или список отстаёт от control/)."""
-    return submit(session_id, request, noop_text="сессия не в списке", sent_text="сессия передана плееру на удаление",
-                  offline_text="плеер не запущен — сессия уберётся при его запуске", noop_when_listed=False)
-
-
-def submit(session_id: str, request: dict, noop_text: str, sent_text: str, offline_text: str,
-           noop_when_listed: bool) -> int:
-    """Запрос не нужен, если список уже в нужном состоянии: add — UUID есть, remove и clear — UUID нет.
-    Но пока в control/ лежат необработанные запросы, sessions.json устарел: тогда пишем всегда
-    (add, remove и clear в плеере идемпотентны)."""
-    runtime = runtime_dir()
-    if runtime is None:
-        print(f"tts-player: {MISSING}", file=sys.stderr)
-        return 1
-    if not has_pending_requests(runtime) and is_listed(runtime, session_id) == noop_when_listed:
-        print(noop_text)
-        return 0
-    try:
-        write_request(runtime, request)
-    except OSError as e:
-        print(f"tts-player: запрос не записан: {e}", file=sys.stderr)
-        return 1
-    print(sent_text if is_locked(runtime) else offline_text)
-    return 0
-
-
-def write_request(runtime: Path, request: dict) -> None:
-    control = control_dir(runtime)
-    control.mkdir(parents=True, exist_ok=True)
-    write_json(control / f"{time.time_ns()}.json", request)
 
 
 if __name__ == "__main__":

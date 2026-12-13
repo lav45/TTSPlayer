@@ -1,5 +1,6 @@
 """Приёмка стыка: проигрыватель, которым код демона играет предложение, — `tts-player sink` из
-player_command в config.json, а id сообщения приходит в CLAUDE_TTS_MESSAGE_ID."""
+player_command в config.json, а id сообщения приходит в CLAUDE_TTS_MESSAGE_ID; предложение доходит до
+API плеера (заглушка tests/fake_player_api.py)."""
 import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
 import json
 import os
@@ -8,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.fake_player_api import FakePlayerApi
 from tts_player.claude_tts_python import claude_tts_python
 
 BIN = Path(__file__).resolve().parent.parent / "bin" / "tts-player"
@@ -26,14 +28,9 @@ PLAY_SCRIPT = (
 )
 
 
-def wav_name(name):
-    """Имя WAV демона из имени в inbox/: без <recv_ns>_<id задачи>_ (контракт (13))."""
-    return name.split("_", 2)[2]
-
-
-def inbox_reader(inbox):
-    """Читатель-заглушка: имена предложений в порядке приёма, без служебных точечных файлов."""
-    return sorted(f for f in os.listdir(inbox) if not f.startswith("."))
+def wav_name(sentence):
+    """Имя WAV демона из имени в store/: без <recv_ns>_<id задачи>_ (контракт (13))."""
+    return sentence.path.name.split("_", 2)[2]
 
 
 class DaemonInterceptionTest(unittest.TestCase):
@@ -48,7 +45,8 @@ class DaemonInterceptionTest(unittest.TestCase):
         self.runtime.mkdir()
         self.queue = self.root / "queue"
         self.queue.mkdir()
-        self.inbox = self.runtime / "tts-player" / "inbox"
+        self.api = FakePlayerApi(self.root).start()
+        self.addCleanup(self.api.stop)
         # HOME — временный: config.json демона с player_command, настоящий не читается
         config = self.root / ".claude-tts" / "config.json"
         config.parent.mkdir()
@@ -58,30 +56,30 @@ class DaemonInterceptionTest(unittest.TestCase):
         wav = self.queue / name
         wav.write_bytes(data)
         env = {"PATH": os.environ.get("PATH", ""), "XDG_RUNTIME_DIR": str(self.runtime),
-               "HOME": str(self.root)}
+               "HOME": str(self.root), "TTS_PLAYER_URL": self.api.url}
         result = subprocess.run([str(self.python), "-I", "-c", PLAY_SCRIPT, str(wav), task_id],
                                 env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_sentences_reach_reader_in_order_intact_and_with_message_id(self):
-        sentences = {f"tts_queue_sess_tok_s{i}.wav": f"RIFF-sentence-{i}-".encode() + bytes([i, 255 - i]) * 7
+        sentences = {f"tts_queue_sess_ab12_s{i}.wav": f"RIFF-sentence-{i}-".encode() + bytes([i, 255 - i]) * 7
                      for i in (2, 0, 1)}
         for name, data in sentences.items():
             self.play(name, data, "a1b2c3")
-        names = inbox_reader(self.inbox)
-        self.assertEqual([wav_name(n) for n in names], list(sentences))
-        self.assertTrue(all(n.split("_")[1] == "a1b2c3" for n in names), names)
-        for name, data in zip(names, sentences.values()):
-            self.assertEqual((self.inbox / name).read_bytes(), data)
+        taken = self.api.player.sentences
+        self.assertEqual([wav_name(s) for s in taken], list(sentences))
+        self.assertTrue(all(s.task_id == "a1b2c3" for s in taken), taken)
+        for sentence, data in zip(taken, sentences.values()):
+            self.assertEqual(sentence.path.read_bytes(), data)
 
     def test_announcement_is_invisible_to_reader(self):
-        self.play("tts_queue_sess_tok_s0.wav", b"s0")
+        self.play("tts_queue_sess_ab12_s0.wav", b"s0")
         self.play("tts_announce.wav", b"announcement")
-        self.play("tts_queue_sess_tok_s1.wav", b"s1")
-        names = inbox_reader(self.inbox)
-        self.assertEqual([wav_name(n) for n in names],
-                         ["tts_queue_sess_tok_s0.wav", "tts_queue_sess_tok_s1.wav"])
-        self.assertTrue(all("_unknown_" in n for n in names), names)
+        self.play("tts_queue_sess_ab12_s1.wav", b"s1")
+        taken = self.api.player.sentences
+        self.assertEqual([wav_name(s) for s in taken],
+                         ["tts_queue_sess_ab12_s0.wav", "tts_queue_sess_ab12_s1.wav"])
+        self.assertTrue(all(s.task_id == "unknown" for s in taken), taken)
 
 
 if __name__ == "__main__":

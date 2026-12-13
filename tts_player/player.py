@@ -9,13 +9,10 @@ import gi
 gi.require_version("GLib", "2.0")
 from gi.repository import GLib  # noqa: E402
 
-from tts_player.control import ControlRequests  # noqa: E402
+from tts_player.api_server import ApiServer  # noqa: E402
 from tts_player.daemon_queue import DaemonQueue  # noqa: E402
 from tts_player.daemon_settings import ActiveVoice, DaemonSettings  # noqa: E402
 from tts_player.dictation_gate import DictationGate  # noqa: E402
-from tts_player.inbox import Inbox  # noqa: E402
-from tts_player.hook_tasks import HookTasks  # noqa: E402
-from tts_player.net_intake import NetIntake  # noqa: E402
 from tts_player.model import UNKNOWN_TASK, HookTask, Message, Sentence  # noqa: E402
 from tts_player.mpris_pause import MprisPause  # noqa: E402
 from tts_player.output_idle import OutputIdle  # noqa: E402
@@ -24,6 +21,7 @@ from tts_player.player_settings import Prefs  # noqa: E402
 from tts_player.queue import MessageQueue, QueueSnapshot, TaskOrder  # noqa: E402
 from tts_player.saved_messages import SavedMessages  # noqa: E402
 from tts_player.sentence_counter import SentenceCounter  # noqa: E402
+from tts_player.sentence_store import SentenceStore  # noqa: E402
 from tts_player.sessions import Session, Sessions  # noqa: E402
 from tts_player.settings_error import SettingsError  # noqa: E402
 
@@ -156,21 +154,18 @@ class Player:
     RETRY_SECONDS = 2
 
     def __init__(self, runtime_dir: Path, audio_sink: str | None,
-                 pause: MprisPause | None = None,
-                 hook_tasks_dir: Path | None = None, *,
+                 pause: MprisPause | None = None, *,
                  daemon_queue: DaemonQueue,
                  daemon_settings: DaemonSettings,
                  sessions: Sessions,
-                 control_dir: Path | None = None,
                  sentence_counter: SentenceCounter | None = None,
                  output: OutputIdle | None = None,
                  dictation: DictationGate | None = None) -> None:
         """pause None — других плееров не трогать; плеер её владелец (останавливает в shutdown);
-        hook_tasks_dir — queue/ хука (контракт (11)), None — без задач хука; daemon_queue —
-        очередь демона (контракт (12)), daemon_settings — текущий голос для переозвучки;
-        sessions — список сессий, уже загруженный: его сессиям очереди заводятся здесь, а
-        сообщения прошлого запуска раскладывает по ним start(); control_dir — control/
-        (контракт (14)), None — без запросов session add/remove;
+        daemon_queue — очередь демона (контракт (12)), daemon_settings — текущий голос для
+        переозвучки; sessions — список сессий, уже загруженный: его сессиям очереди заводятся
+        здесь, а сообщения прошлого запуска раскладывает по ним start(). Вход плеера — HTTP API
+        (ApiServer, слушает с первого listen()): задачи, предложения и запросы сессий;
         sentence_counter — счётчик предложений, плеер его владелец (останавливает в shutdown);
         None — число предложений неизвестно, конец сообщения по запасным признакам;
         output — простой вывода, общий со своим текстом (Playback), None — без тишины
@@ -191,25 +186,15 @@ class Player:
         self._playback.on_finished = self._on_finished
         self._playback.on_error = self._on_error
         self._playback.on_started = self._on_started
-        self._inbox = Inbox(runtime_dir, self._on_sentence)
+        self._store = SentenceStore(runtime_dir)
         self._saved = SavedMessages(Path(runtime_dir) / "tts-player" / "messages.json",
-                                    self._inbox.store)
+                                    self._store.store)
         self._daemon_queue = daemon_queue
         self._daemon_settings = daemon_settings
         self._counter = sentence_counter
         if sentence_counter is not None:
             sentence_counter.on_broken = self._on_counter_broken
-        self._control = None
-        if control_dir is not None:
-            self._control = ControlRequests(control_dir, self.add_session, self.remove_session,
-                                            self.clear_session, self.select_typed_session)
-        self._hook_tasks = None
-        if hook_tasks_dir is not None:
-            self._hook_tasks = HookTasks(hook_tasks_dir, self._on_hook_task)
-        # приём по сети пишет в те же ящики; слушает с первого listen()
-        self._net = None
-        if hook_tasks_dir is not None and control_dir is not None:
-            self._net = NetIntake(hook_tasks_dir, control_dir, self._network_voice)
+        self._api = ApiServer(self, self._store, self._network_voice)
         self._status: Status = "idle"
         self._current: Message | None = None
         self._stopped: Message | None = None  # снят кнопкой ⏹: сам не начинается (stop)
@@ -262,10 +247,19 @@ class Player:
         self._changed()
 
     def listen(self, host: str, port: int) -> None:
-        """Приём сообщений по сети на host:port (NetIntake), порт 0 — не слушать; тот же
-        адрес — ничего не меняется. Не удалось — SettingsError. Без ящиков хука — no-op."""
-        if self._net is not None:
-            self._net.listen(host, port)
+        """HTTP API плеера (ApiServer) на host:port; тот же адрес — ничего не меняется. Не
+        удалось — SettingsError."""
+        self._api.listen(host, port)
+
+    @property
+    def api_address(self) -> tuple[str, int] | None:
+        """Адрес, который слушает API (порт — настоящий), или None."""
+        return self._api.address
+
+    def sessions_view(self) -> dict:
+        """GET /sessions: активная сессия и список в порядке окна."""
+        return {"active": self._sessions.active,
+                "sessions": [{"id": s.id, "project": s.project} for s in self._sessions.sessions]}
 
     def _network_voice(self) -> dict | None:
         """Голос задачи из сети без persona — текущий голос плеера; config.json не читается —
@@ -321,10 +315,10 @@ class Player:
         self._changed()
 
     def start(self) -> None:
-        """Сообщения прошлого запуска (messages.json) восстанавливаются до inbox/ и задач хука,
+        """Сообщения прошлого запуска (messages.json) восстанавливаются до приёма через API,
         каждое — в очередь своей сессии; сообщения сессий не из списка не восстанавливаются.
         Поздние предложения восстановленных задач — их, а не чужие; файлы store/, на которые
-        сообщения не ссылаются, удаляет Inbox. Сам плеер ничего не начинает: открытая папка
+        сообщения не ссылаются, удаляет SentenceStore. Сам плеер ничего не начинает: открытая папка
         ждёт (idle, текущего нет), восстановленные очереди без фокуса режутся до tail; новые ответы
         играют как обычно. Восстановленным без деления текста (файл прошлой версии) оно
         запрашивается."""
@@ -334,11 +328,7 @@ class Player:
             for message in queue.messages:
                 if message.starts is None:
                     self._count(message)
-        self._inbox.start(self._store_files())
-        if self._control is not None:
-            self._control.start()  # раньше задач хука: их сессии уже в списке
-        if self._hook_tasks is not None:
-            self._hook_tasks.start()
+        self._store.start(self._store_files())
         self._changed()
 
     def _new_queue(self) -> MessageQueue:
@@ -346,7 +336,7 @@ class Player:
 
     def _restore(self, snapshot: QueueSnapshot) -> None:
         """Снимок прошлого запуска — по очередям сессий из списка; сообщения прочих сессий
-        забываются (их файлы удалит Inbox: на них никто не ссылается)."""
+        забываются (их файлы удалит SentenceStore: на них никто не ссылается)."""
         for session_id, queue in self._queues.items():
             messages = [m for m in snapshot.messages if m.session_id == session_id]
             started = [m for m in snapshot.started if m.session_id == session_id]
@@ -452,9 +442,9 @@ class Player:
         self._reset_cursor()
         self._changed()
 
-    def _on_hook_task(self, task: HookTask) -> None:
-        """Задача хука забрана. Сначала — запросы control/, лежащие сейчас:
-        `tts-player-hook start` пишет add раньше, чем немедленная озвучка — задачу. Сессии
+    def take_task(self, task: HookTask) -> None:
+        """Задача пришла через API (POST /speak: речь хука `claude-tts speak`, плагин OpenCode,
+        любой клиент; сессию клиент добавляет раньше — POST /session add или cwd задачи). Сессии
         нет в списке — задача удалена (строка «dropped»). Иначе (строка «chars» — её читает e2e)
         сообщение с её текстом — в конец очереди сессии, ещё без звука; сессия активна и
         плеер ведёт сам (признак _leads_itself: свой текст не звучит и его экран закрыт) — с ответом счётчика демону уйдёт первое предложение (_feed), а
@@ -462,8 +452,6 @@ class Player:
         отложено (строка «deferred») до play/pause. Деление текста запрашивается после
         отправки (сбой счёта её не задерживает), и у отложенного тоже: текст не меняется и
         при переозвучке."""
-        if self._control is not None:
-            self._control.drain()
         session_id = task.session_id
         if not self._sessions.has(session_id):
             log.info("task %s %s dropped: not in list", task.id, session_id)
@@ -538,6 +526,7 @@ class Player:
         непрослушанных остаются в store/, прослушанных — удаляются), вместе с id их задач:
         предложения, пришедшие после выхода, — их."""
         self._shut = True
+        self._api.stop()  # первым: новые запросы плеер уже не меняют
         if self._gap_id:
             GLib.source_remove(self._gap_id)
             self._gap_id = 0
@@ -548,13 +537,6 @@ class Player:
             self._pause.stop()
         if self._counter is not None:
             self._counter.stop()
-        self._inbox.stop()
-        if self._net is not None:
-            self._net.stop()
-        if self._control is not None:
-            self._control.stop()
-        if self._hook_tasks is not None:
-            self._hook_tasks.stop()
         position = self._now()
         self._halt()
         self._saved.save(self._release(position))
@@ -683,8 +665,9 @@ class Player:
         self._status = "idle"
         self._output_down = False
 
-    def _on_sentence(self, sentence: Sentence) -> None:
-        """Предложение — в очередь, которой принадлежит его задача; ничья — играемой, она
+    def take_sentence(self, sentence: Sentence) -> None:
+        """Предложение пришло через API (POST /sentence от `tts-player sink` демона) и уже лежит в
+        store/. Предложение — в очередь, которой принадлежит его задача; ничья — играемой, она
         удаляет его как чужое. Предложение другой сессии не играет, но может завершить
         ожидающее текущее: порядок задач общий. Предложение без id задачи (обёртка не нашла
         current_message в playback.json демона) относится к задаче своего прохода синтеза, если
@@ -800,7 +783,7 @@ class Player:
     def _leads_itself(self) -> bool:
         """Плеер ведёт сам, новое отдаётся демону сразу: свой текст не звучит (нет удержания)
         и экран своего текста закрыт. Единственное место
-        этого условия: по нему _starts_by_itself решает переходы, а _on_hook_task — отправку
+        этого условия: по нему _starts_by_itself решает переходы, а take_task — отправку
         или отсрочку задачи."""
         return not self._held and not self._text_open
 

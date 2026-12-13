@@ -26,7 +26,9 @@ start. Гейт режима: в ~/.claude-tts/config.json mode не queue (не
 claude_code_tts) — `claude-tts daemon start`. Звук демон отдаёт плееру по player_command из
 config.json: его читают на каждое предложение, перезапуск демона не нужен. Плеер не запущен
 (проба блокировки экземпляра) — `tts-player --tray` из этого же репозитория отвязанным процессом
-(новая сессия процессов, вывод в player.log); хук его не ждёт. Затем сессия — в список плеера.
+(новая сессия процессов, вывод в player.log), и хук ждёт, пока его API ответит на /health (не
+дольше PLAYER_START_WAIT). Затем сессия — в список плеера (POST /session add): с плеером хуки и
+команды говорят только через его API (tts_player.player_api).
 
 stop, post-tool-use, pre-tool-use, prompt. Гейт сессии: нет session_id или сессии нет в списке
 запущенного плеера — выход 0 молча. Иначе команда claude-tts получает вход хука как есть, её
@@ -37,15 +39,16 @@ transcript ляжет строка с tool_use_id из входа, не доль
 Не дождался — речь отдаётся как есть, текст прозвучит в PostToolUse после ответа. Повтора нет:
 claude-tts двигает водяной знак transcript за прочитанное, а вопросы читает только pre-tool-use.
 CLAUDE_TTS_SESSION — UUID сессии Claude
-Code (настройки сессий claude-tts ведутся по нему); у речи ещё CLAUDE_TTS_QUEUE_DIR — очередь хука
-плеера: задачу забирает плеер, хранит текст и сам кладёт её демону.
+Code (настройки сессий claude-tts ведутся по нему); у речи ещё CLAUDE_TTS_PLAYER_URL — адрес API
+плеера: `claude-tts speak` отдаёт задачу плееру (POST /speak), плеер хранит текст и сам кладёт её
+демону.
 
 stdout start и end пуст всегда (stdout SessionStart попал бы в контекст Claude): строки
 состояния дописываются в <runtime>/tts-player/hook.log, первой строкой каждого вызова start и
 end — событие `<дата время> start|end <UUID> source=… reason=… cwd=…`; ошибки — в stderr.
 Код 1: неверные аргументы (stdin не читается), stdin не один JSON-объект, нет session_id (у start
 и cwd) непустой строкой, у end с reason clear нет cwd, нет claude-tts в PATH (кроме end), нет
-каталога состояния, запрос в список сессий не записан.
+каталога состояния, плеер не ответил за PLAYER_START_WAIT, запрос в список сессий не выполнен.
 """
 import contextlib
 import json
@@ -57,14 +60,15 @@ from collections.abc import Callable
 from pathlib import Path
 from shutil import which
 
-from tts_player import session_command
-from tts_player.instance import is_locked
-from tts_player.runtime_dir import APP_DIR, MISSING, hook_queue_dir, runtime_dir
+from tts_player import player_api, session_command
+from tts_player.runtime_dir import APP_DIR, MISSING, runtime_dir
 
 USAGE = "Usage: tts-player-hook start|end|stop|post-tool-use|pre-tool-use|prompt (JSON хука на stdin)"
 PLAYER_BIN = Path(__file__).resolve().parent.parent / "bin" / "tts-player"
 SPEECH = {"stop": "stop", "post-tool-use": "post_tool_use", "pre-tool-use": "post_tool_use"}
 DAEMON_MARKS = ("claude-tts", "claude_code_tts")
+PLAYER_START_WAIT = 20.0  # запуск плеера до ответа API: GTK, трей, сессионная шина
+PLAYER_START_POLL = 0.1
 TOOL_USE_WAIT = 10.0
 TOOL_USE_POLL = 0.05
 # Начала текстов, которые Claude Code сам подаёт в UserPromptSubmit, — запасной признак, когда
@@ -219,14 +223,28 @@ def start(session_id: str, cwd: str, home: Path, state: Path, log: "Log", player
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         log("демон запущен" if daemon_alive(home) else
             "демон не запустился, см. ~/.claude-tts/daemon.log")
-    if is_locked(state.parent):
+    if player_api.health():
         log("плеер уже запущен")
     else:
         with open(state / "player.log", "ab") as player_log:
             subprocess.Popen([str(player_bin), "--tray"], stdin=subprocess.DEVNULL,
                              stdout=player_log, stderr=player_log, start_new_session=True)
-        log(f"запуск плеера отдан (ошибки - {state / 'player.log'})")
+        if not wait_for_player():
+            log(f"плеер не ответил за {PLAYER_START_WAIT:g} с, см. {state / 'player.log'}")
+            raise HookError(f"плеер не ответил на {player_api.player_url()}/health за"
+                            f" {PLAYER_START_WAIT:g} с, см. {state / 'player.log'}")
+        log("плеер запущен")
     return session_request(log, "session add", session_command.session_add, session_id, cwd)
+
+
+def wait_for_player() -> bool:
+    """Запущенный плеер отвечает на /health; не дольше PLAYER_START_WAIT."""
+    deadline = time.monotonic() + PLAYER_START_WAIT
+    while not player_api.health():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(PLAYER_START_POLL)
+    return True
 
 
 def claude_tts_mode(home: Path) -> str:
@@ -271,8 +289,7 @@ def voiced_event(event: str, raw: str) -> int:
     except ValueError:
         return 0
     session_id = field(data, "session_id") if isinstance(data, dict) else ""
-    runtime = runtime_dir()
-    if not session_id or runtime is None or session_command.session_has(session_id) != 0:
+    if not session_id or session_command.session_has(session_id) != 0:
         return 0
     claude_tts = which("claude-tts")
     if claude_tts is None:
@@ -283,7 +300,7 @@ def voiced_event(event: str, raw: str) -> int:
         return subprocess.run([claude_tts, "handy", "tone-context"], input=raw, text=True, env=env).returncode
     if event == "post-tool-use" and field(data, "tool_name") == "AskUserQuestion":
         select_typed(session_id)  # PostToolUse вопроса приходит после ответа пользователя
-    env["CLAUDE_TTS_QUEUE_DIR"] = str(hook_queue_dir(runtime))
+    env["CLAUDE_TTS_PLAYER_URL"] = player_api.player_url()
     if event == "pre-tool-use":
         wait_for_tool_use(field(data, "transcript_path"), field(data, "tool_use_id"))
     command = [claude_tts, "speak", "--from-hook", "--hook-type", SPEECH[event]]
