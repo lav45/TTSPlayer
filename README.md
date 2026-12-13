@@ -106,6 +106,23 @@ OpenCode не зовёт хуки Claude Code: ответы в плеер отп
 `git push origin lav45`. Обновление на новый релиз upstream — слиянием тега в `lav45`, затем `install.sh` (с
 `--claude-tts-source` локального клона, пока правки не отправлены).
 
+## Удаление
+
+Из клона репозитория:
+
+```bash
+./uninstall.sh [--purge] [--claude-tts]
+```
+
+Скрипт убирает хуки плеера из `~/.claude/settings.json` (копия — `settings.json.bak-<дата>`, чужие хуки остаются) и
+`player_command` из `~/.claude-tts/config.json` (демон снова играет звук сам). Он останавливает плеер и перезапускает
+запущенный демон. Затем удаляет ссылки `~/.local/bin/tts-player`, `tts-player-hook` и плагин OpenCode
+`~/.config/opencode/plugins/tts-player` — только если они ведут в этот клон. Последним удаляется `.python`. `--purge`
+удаляет ещё настройки плеера (`~/.config/tts-player`) и его каталоги в `$XDG_RUNTIME_DIR`. `--claude-tts` удаляет ещё
+`claude-tts` целиком: `claude-tts-install --uninstall`, `uv tool uninstall`, каталог `~/.claude-tts` с голосами и
+моделью Supertonic. Без `--claude-tts` озвучки в Claude Code нет, пока хуки `claude-tts` не вписаны снова
+(`claude-tts-install --upgrade`). Системные пакеты, uv и сам клон остаются: клон удаляется руками.
+
 ## Команды
 
 - `tts-player --tray` - плеер в трее (так его запускает хук);

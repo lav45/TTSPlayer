@@ -6,6 +6,9 @@ player_command = [<tts-player>, "sink"] (демон отдаёт звук пле
 SUPERTONIC (модель Supertonic 3, русский) добавляется, если её нет, и тогда же становится
 активной; уже настроенная не меняется. Остальные ключи файла не трогаются. Нет файла — выход 1:
 его создаёт установщик claude-tts. Запись атомарная. В stdout — что сделано.
+
+`--remove` вместо <tts-player> (зовёт uninstall.sh) убирает player_command, если он ведёт в
+`tts-player sink`: демон снова играет звук сам. Режим, персоны и остальное остаются; нет файла — выход 0.
 """
 import json
 import os
@@ -37,12 +40,24 @@ def player_config(config: dict, player: str) -> dict:
     return result
 
 
+def without_player(config: dict) -> dict:
+    """config без player_command плеера; чужой player_command остаётся; исходный dict не меняется."""
+    command = config.get("player_command")
+    is_player = (isinstance(command, list) and len(command) == 2 and command[1] == "sink"
+                 and isinstance(command[0], str) and Path(command[0]).name == "tts-player")
+    return {k: v for k, v in config.items() if k != "player_command"} if is_player else dict(config)
+
+
 def main(args: list[str], config_path: Path | None = None) -> int:
-    if len(args) != 1 or not os.path.isabs(args[0]):
-        print("usage: python3 -m tts_player.claude_tts_config <абсолютный путь к tts-player>",
+    removing = args == ["--remove"]
+    if len(args) != 1 or not (removing or os.path.isabs(args[0])):
+        print("usage: python3 -m tts_player.claude_tts_config <абсолютный путь к tts-player>|--remove",
               file=sys.stderr)
         return 2
     path = Path.home() / ".claude-tts" / "config.json" if config_path is None else config_path
+    if removing and not path.exists():
+        print(f"{path} нет — убирать нечего")
+        return 0
     try:
         config = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -51,12 +66,12 @@ def main(args: list[str], config_path: Path | None = None) -> int:
     if not isinstance(config, dict):
         print(f"{path} не объект JSON", file=sys.stderr)
         return 1
-    updated = player_config(config, args[0])
+    updated = without_player(config) if removing else player_config(config, args[0])
     if updated == config:
-        print(f"настройки плеера уже в {path}")
+        print(f"player_command плеера в {path} нет" if removing else f"настройки плеера уже в {path}")
         return 0
     write_atomic(path, json.dumps(updated, indent=2, ensure_ascii=False) + "\n")
-    print(f"настройки плеера вписаны в {path}")
+    print(f"player_command плеера убран из {path}" if removing else f"настройки плеера вписаны в {path}")
     return 0
 
 

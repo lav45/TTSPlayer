@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tts_player.claude_tts_config import SUPERTONIC, main, player_config
+from tts_player.claude_tts_config import SUPERTONIC, main, player_config, without_player
 
 PLAYER = "/home/u/.local/bin/tts-player"
 
@@ -36,6 +36,20 @@ class PlayerConfigTest(unittest.TestCase):
         self.assertEqual(once, player_config(once, PLAYER))
 
 
+class WithoutPlayerTest(unittest.TestCase):
+    def test_player_command_goes_rest_stays(self) -> None:
+        config = player_config({"mode": "direct"}, PLAYER)
+        result = without_player(config)
+        self.assertNotIn("player_command", result)
+        self.assertEqual("queue", result["mode"])
+        self.assertIn(SUPERTONIC, result["personas"])
+        self.assertIn("player_command", config, "исходный dict не меняется")
+
+    def test_foreign_player_command_stays(self) -> None:
+        config = {"player_command": ["/usr/bin/mpv", "-"]}
+        self.assertEqual(config, without_player(config))
+
+
 class MainTest(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -60,6 +74,19 @@ class MainTest(unittest.TestCase):
         code, _out, err = self.run_main(PLAYER)
         self.assertEqual(1, code)
         self.assertIn("установщик claude-tts", err)
+        self.assertFalse(self.path.exists())
+
+    def test_remove(self) -> None:
+        self.path.write_text(json.dumps({"mode": "direct"}))
+        self.run_main(PLAYER)
+        code, out, _err = self.run_main("--remove")
+        self.assertEqual(0, code)
+        self.assertNotIn("player_command", json.loads(self.path.read_text()))
+        self.assertIn("убран", out)
+        self.assertIn("нет", self.run_main("--remove")[1])
+
+    def test_remove_without_config_is_ok(self) -> None:
+        self.assertEqual(0, self.run_main("--remove")[0])
         self.assertFalse(self.path.exists())
 
     def test_relative_player_is_refused(self) -> None:

@@ -1,6 +1,7 @@
 """Хуки плеера в ~/.claude/settings.json: `python3 -m tts_player.claude_settings <hook-command>`.
 
-Зовёт install.sh. <hook-command> — абсолютный путь к tts-player-hook. Для каждого события
+Зовёт install.sh; `--remove` вместо <hook-command> (зовёт uninstall.sh) убирает только хуки плеера
+(tts-player-hook): запись, оставшаяся пустой, и событие без записей убираются целиком. <hook-command> — абсолютный путь к tts-player-hook. Для каждого события
 Claude Code (EVENTS) запись плеера ставится одна; прежние записи озвучки убираются: свои
 (tts-player-hook), установщика claude-tts (speak-response.sh и другие его скрипты, `claude-tts
 speak --from-hook`, `claude-tts supersede --from-hook` — те же признаки, что у claude_code_tts
@@ -27,6 +28,7 @@ EVENTS: dict[str, tuple[str, int, bool, str | None]] = {
     "PreToolUse": ("pre-tool-use", 30, True, "AskUserQuestion"),
     "UserPromptSubmit": ("prompt", 5, False, "*"),
 }
+PLAYER_MARKER = "tts-player-hook"
 MARKERS = (
     "tts-player-hook", "tts-gate.sh",
     "speak-response.sh", "speak-intermediate.sh", "play-sound.sh", "voice-context.sh",
@@ -37,6 +39,35 @@ MARKERS = (
 def is_voice_hook(hook: object) -> bool:
     command = hook.get("command", "") if isinstance(hook, dict) else ""
     return isinstance(command, str) and any(marker in command for marker in MARKERS)
+
+
+def remove_hooks(settings: dict) -> dict:
+    """settings без хуков плеера; исходный dict не меняется."""
+    result = dict(settings)
+    if not isinstance(result.get("hooks"), dict):
+        return result
+    hooks = {}
+    for event, entries in result["hooks"].items():
+        if not isinstance(entries, list) or not entries:
+            hooks[event] = entries
+            continue
+        kept = []
+        for entry in entries:
+            if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+                kept.append(entry)
+                continue
+            inner = [h for h in entry["hooks"] if not is_player_hook(h)]
+            if inner or not entry["hooks"]:
+                kept.append({**entry, "hooks": inner})
+        if kept:
+            hooks[event] = kept
+    result["hooks"] = hooks
+    return result
+
+
+def is_player_hook(hook: object) -> bool:
+    command = hook.get("command", "") if isinstance(hook, dict) else ""
+    return isinstance(command, str) and PLAYER_MARKER in command
 
 
 def install_hooks(settings: dict, hook_command: str) -> dict:
@@ -64,22 +95,27 @@ def install_hooks(settings: dict, hook_command: str) -> dict:
 
 
 def main(args: list[str], settings_path: Path | None = None) -> int:
-    if len(args) != 1 or not os.path.isabs(args[0]):
-        print("usage: python3 -m tts_player.claude_settings <абсолютный путь к tts-player-hook>",
+    removing = args == ["--remove"]
+    if len(args) != 1 or not (removing or os.path.isabs(args[0])):
+        print("usage: python3 -m tts_player.claude_settings <абсолютный путь к tts-player-hook>|--remove",
               file=sys.stderr)
         return 2
     path = Path.home() / ".claude" / "settings.json" if settings_path is None else settings_path
+    if removing and not path.exists():
+        print(f"{path} нет — убирать нечего")
+        return 0
+    unchanged = "хуки не убраны" if removing else "хуки не вписаны"
     try:
         settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     except ValueError as error:
-        print(f"{path} не JSON ({error}) — хуки не вписаны", file=sys.stderr)
+        print(f"{path} не JSON ({error}) — {unchanged}", file=sys.stderr)
         return 1
     if not isinstance(settings, dict):
-        print(f"{path} не объект JSON — хуки не вписаны", file=sys.stderr)
+        print(f"{path} не объект JSON — {unchanged}", file=sys.stderr)
         return 1
-    updated = install_hooks(settings, args[0])
+    updated = remove_hooks(settings) if removing else install_hooks(settings, args[0])
     if updated == settings:
-        print(f"хуки плеера уже в {path}")
+        print(f"хуков плеера в {path} нет" if removing else f"хуки плеера уже в {path}")
         return 0
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -87,7 +123,7 @@ def main(args: list[str], settings_path: Path | None = None) -> int:
         shutil.copy2(path, backup)
         print(f"копия: {backup}")
     write_atomic(path, json.dumps(updated, indent=2, ensure_ascii=False) + "\n")
-    print(f"хуки плеера вписаны в {path}")
+    print(f"хуки плеера убраны из {path}" if removing else f"хуки плеера вписаны в {path}")
     return 0
 
 

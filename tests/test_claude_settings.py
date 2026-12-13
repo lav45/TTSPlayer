@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tts_player.claude_settings import EVENTS, install_hooks, main
+from tts_player.claude_settings import EVENTS, install_hooks, main, remove_hooks
 
 HOOK = "/home/u/.local/bin/tts-player-hook"
 
@@ -68,6 +68,28 @@ class InstallHooksTest(unittest.TestCase):
         self.assertEqual(once, install_hooks(once, HOOK))
 
 
+class RemoveHooksTest(unittest.TestCase):
+    def test_install_then_remove_leaves_foreign_hooks(self) -> None:
+        settings = {"model": "opus", "hooks": {
+            "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "rtk hook claude"}]}],
+            "Stop": [{"matcher": "*", "hooks": [{"type": "command", "command": "notify-send done"}]}],
+        }}
+        result = remove_hooks(install_hooks(settings, HOOK))
+        self.assertEqual(settings, result)
+
+    def test_player_hook_shared_with_foreign_one_goes_alone(self) -> None:
+        settings = {"hooks": {"Stop": [{"matcher": "*", "hooks": [
+            {"type": "command", "command": "notify-send done"},
+            {"type": "command", "command": f"{HOOK} stop"}]}]}}
+        self.assertEqual(["notify-send done"], commands(remove_hooks(settings), "Stop"))
+
+    def test_settings_without_player_hooks_do_not_change(self) -> None:
+        settings = {"hooks": {"Stop": [{"matcher": "*", "hooks": [
+            {"type": "command", "command": "/h/speak-response.sh"}]}], "Empty": []}}
+        self.assertEqual(settings, remove_hooks(settings))
+        self.assertEqual({"model": "opus"}, remove_hooks({"model": "opus"}))
+
+
 class MainTest(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -112,6 +134,24 @@ class MainTest(unittest.TestCase):
         self.assertEqual(1, code)
         self.assertEqual("{broken", self.path.read_text())
         self.assertIn("не JSON", err)
+
+    def test_remove_writes_with_backup(self) -> None:
+        self.path.write_text(json.dumps({"заметка": "привет"}, ensure_ascii=False))
+        self.run_main(HOOK)
+        for backup in self.dir.glob("*.bak-*"):
+            backup.unlink()
+        code, out, _err = self.run_main("--remove")
+        self.assertEqual(0, code)
+        self.assertEqual({"заметка": "привет", "hooks": {}}, json.loads(self.path.read_text()))
+        self.assertEqual(1, len(list(self.dir.glob("*.bak-*"))))
+        self.assertIn("убраны", out)
+        code, out, _err = self.run_main("--remove")
+        self.assertEqual(0, code)
+        self.assertIn("нет", out)
+
+    def test_remove_without_file_creates_nothing(self) -> None:
+        self.assertEqual(0, self.run_main("--remove")[0])
+        self.assertFalse(self.path.exists())
 
     def test_relative_hook_path_is_refused(self) -> None:
         self.assertEqual(2, self.run_main("tts-player-hook")[0])
