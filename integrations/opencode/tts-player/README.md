@@ -47,7 +47,13 @@ tail -f "$XDG_RUNTIME_DIR/tts-player-opencode/plugin.log"
   а `/clear` и ctrl+w только закрывают вкладку и серверу ничего не сообщают. Плагин следит за файлом: новая вкладка —
   `tts-player session add`, закрытая — `session remove` (для плеера это конец сессии, как `session clear` Claude Code).
   Сессии, закрытые, пока плагин не работал, убираются со старта по списку
-  `$XDG_RUNTIME_DIR/tts-player-opencode/tabs-seen.json`.
+  `$XDG_RUNTIME_DIR/tts-player-opencode/tabs-seen.json`. Файл виден, только если сервер OpenCode работает на той же
+  машине, что и TUI.
+- Плагин TUI (`tui.ts`: OpenCode берёт его из того же каталога, отдельной установки нет) работает в самом TUI и видит
+  вкладки напрямую, где бы ни был сервер: открытая вкладка (и восстановленные при запуске) — `session add`, закрытая
+  (`/clear`, ctrl+w) — `session remove`, выход из TUI (`/exit`) — `session remove` всех его вкладок, как SessionEnd
+  Claude Code; выход ждёт, пока запросы уйдут. Повтор того же запроса от серверного плагина плееру безвреден. Строки
+  плагина TUI в `plugin.log` начинаются с `TUI:` или помечены `(TUI: …)`.
 - При отжатой ⏩ плеер `select` не выполняет: открытую сессию выбирает пользователь щелчком в плеере.
 
 Задача не отправляется, если в `~/.claude-tts/config.json` этой машины `claude-tts` не в режиме `queue` или включён
