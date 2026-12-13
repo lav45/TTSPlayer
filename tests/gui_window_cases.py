@@ -62,6 +62,7 @@ class FakePlayer:
         self.snapshot = snapshot
         self.calls: list[tuple] = []
         self.on_change = lambda st: None
+        self.listen_error: SettingsError | None = None
 
     def state(self) -> PlayerState:
         return self.snapshot
@@ -80,6 +81,12 @@ class FakePlayer:
         """Как Player: настройки применены, окно получает новый снимок."""
         self.calls.append(("apply_prefs", prefs))
         self.change(replace(self.snapshot, autoplay=prefs.autoplay))
+
+    def listen(self, host: str, port: int) -> None:
+        """Как Player: приём по сети; listen_error — SettingsError, которую бросит вызов."""
+        self.calls.append(("listen", host, port))
+        if self.listen_error is not None:
+            raise self.listen_error
 
     def seek(self, position_s: float) -> None:
         self.calls.append(("seek", position_s))
@@ -833,7 +840,9 @@ class SettingsScreenTest(unittest.TestCase):
         w.save_button.clicked()
         expected = Prefs(tail=7, pause_others=False)
         self.assertEqual(("save", expected), self.prefs.calls[-1])
-        self.assertEqual([("apply_prefs", expected)], self.player.calls)
+        self.assertEqual([("apply_prefs", expected),
+                          ("listen", expected.listen_host, expected.listen_port)],
+                         self.player.calls)
 
     def test_autoplay_click_keeps_pause_others_from_file(self) -> None:
         w = self.window
@@ -870,7 +879,9 @@ class SettingsScreenTest(unittest.TestCase):
         w.save_button.clicked()
         expected = Prefs(tail=7, gap_ms=2500)
         self.assertEqual(("save", expected), self.prefs.calls[-1])
-        self.assertEqual([("apply_prefs", expected)], self.player.calls)
+        self.assertEqual([("apply_prefs", expected),
+                          ("listen", expected.listen_host, expected.listen_port)],
+                         self.player.calls)
 
     def test_autoplay_click_keeps_gap_ms_from_file(self) -> None:
         w = self.window
@@ -902,7 +913,9 @@ class SettingsScreenTest(unittest.TestCase):
         w.save_button.clicked()
         expected = Prefs(tail=9, pause_others=False)
         self.assertEqual(("save", expected), self.prefs.calls[-1])
-        self.assertEqual([("apply_prefs", expected)], self.player.calls)
+        self.assertEqual([("apply_prefs", expected),
+                          ("listen", expected.listen_host, expected.listen_port)],
+                         self.player.calls)
         self.assertEqual([("load",)], self.settings.calls)
         self.assertEqual({"success"}, css_classes(w.settings_status))
 
@@ -928,12 +941,42 @@ class SettingsScreenTest(unittest.TestCase):
         w.save_button.clicked()
         expected = Prefs(tail=4)
         self.assertEqual(("save", expected), self.prefs.calls[-1])
-        self.assertEqual([("apply_prefs", expected)], self.player.calls)
+        self.assertEqual([("apply_prefs", expected),
+                          ("listen", expected.listen_host, expected.listen_port)],
+                         self.player.calls)
         self.assertEqual(("save", "aria", 2.3), self.settings.calls[-1])
         self.assertEqual("settings", w.stack.get_visible_child_name())
         self.assertTrue(w.settings_status.get_visible())
         self.assertEqual("Настройки сохранены", w.settings_status.get_text())
         self.assertEqual({"success"}, css_classes(w.settings_status))
+
+    def test_listen_fields_loaded_on_open_and_saved_then_listened(self) -> None:
+        w = self.window
+        self.prefs.loaded = Prefs(listen_host="0.0.0.0", listen_port=9000)
+        w.settings_button.clicked()
+        self.assertEqual("0.0.0.0", w.listen_host_entry.get_text())
+        self.assertEqual(9000, w.listen_port_spin.get_value_as_int())
+        w.listen_host_entry.set_text(" 192.168.1.5 ")
+        w.listen_port_spin.set_value(0)
+        w.save_button.clicked()
+        expected = Prefs(listen_host="192.168.1.5", listen_port=0)
+        self.assertEqual(("save", expected), self.prefs.calls[-1])
+        self.assertEqual(("listen", "192.168.1.5", 0), self.player.calls[-1])
+
+    def test_listen_error_shown_after_prefs_saved(self) -> None:
+        w = self.window
+        self.player.listen_error = SettingsError("Не удалось слушать 127.0.0.1:8737: занят")
+        w.settings_button.clicked()
+        w.save_button.clicked()
+        self.assertEqual("save", self.prefs.calls[-1][0])
+        self.assertEqual("Не удалось слушать 127.0.0.1:8737: занят",
+                         w.settings_status.get_text())
+        self.assertEqual({"error"}, css_classes(w.settings_status))
+
+    def test_listen_port_spin_range(self) -> None:
+        spin = self.window.listen_port_spin
+        self.assertEqual((0.0, 65535.0), tuple(spin.get_range()))
+        self.assertEqual(0, spin.get_digits())
 
     def test_settings_screen_fields_are_voice_speed_tail_pause_others_gap(self) -> None:
         labels = []
@@ -947,7 +990,8 @@ class SettingsScreenTest(unittest.TestCase):
         collect(self.window.stack.get_child_by_name("settings"))
         self.assertEqual({"Настройки", "Голос", "Скорость", "Хвост очереди",
                           "Ставить другие плееры на паузу",
-                          "Пауза до и после речи, мс", "Сохранить"},
+                          "Пауза до и после речи, мс", "Адрес для сообщений по сети",
+                          "Порт (0 — не слушать)", "Сохранить"},
                          {text for text in labels if text})
 
     def wait_ms(self, ms: int) -> None:
@@ -1029,7 +1073,8 @@ class SettingsScreenTest(unittest.TestCase):
         # хвост уже записан и применён к плееру до сбоя записи голоса
         prefs_saves = [call for call in self.prefs.calls if call[0] == "save"]
         self.assertEqual(1, len(prefs_saves))
-        self.assertEqual([("apply_prefs", prefs_saves[0][1])], self.player.calls)
+        self.assertEqual([("apply_prefs", prefs_saves[0][1]),
+                          ("listen", "127.0.0.1", 8737)], self.player.calls)
         self.assertEqual(1, len([call for call in self.settings.calls if call[0] == "save"]))
         self.assertEqual("не удалось записать", w.settings_status.get_text())
 

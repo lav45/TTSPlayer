@@ -41,6 +41,7 @@ from tts_player.mpris_pause import MprisPause  # noqa: E402
 from tts_player.output_idle import OutputIdle  # noqa: E402
 from tts_player.player import Player  # noqa: E402
 from tts_player.player_settings import PlayerSettings  # noqa: E402
+from tts_player.settings_error import SettingsError  # noqa: E402
 from tts_player.runtime_dir import (  # noqa: E402
     MISSING, hook_queue_dir, player_log_path, runtime_dir)
 from tts_player.sentence_counter import SentenceCounter  # noqa: E402
@@ -146,7 +147,12 @@ def main(argv: list[str] | None = None) -> int:
                         sentence_counter=SentenceCounter(tts_python, SENTENCE_COUNT_WORKER),
                         output=output, dictation=gate)
         prefs = PlayerSettings(Path(args.settings_file).expanduser())
-        player.apply_prefs(prefs.load())  # до start(): накопленное в inbox/ играет по настройкам
+        loaded_prefs = prefs.load()
+        player.apply_prefs(loaded_prefs)  # до start(): накопленное в inbox/ играет по настройкам
+        try:
+            player.listen(loaded_prefs.listen_host, loaded_prefs.listen_port)
+        except SettingsError as e:
+            logging.warning("сеть: %s — сообщения по сети не принимаются", e)
         if args.no_gui:
             loop = GLib.MainLoop()
             run(player, loop.run, loop.quit)

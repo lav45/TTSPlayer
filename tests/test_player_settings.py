@@ -151,18 +151,50 @@ class LoadTest(PlayerSettingsCase):
             self.assertEqual(Prefs(tail=7, gap_ms=1500), self.settings.load())
 
 
+class ListenLoadTest(PlayerSettingsCase):
+    def test_missing_listen_keys_default_without_warning(self):
+        self.write_raw('{"tail": 3}')
+        with self.assertNoLogs("tts_player.player_settings", "WARNING"):
+            prefs = self.settings.load()
+        self.assertEqual(("127.0.0.1", 8737), (prefs.listen_host, prefs.listen_port))
+
+    def test_bad_listen_values_default_keep_others(self):
+        for raw in ('{"tail": 7, "listen_host": ""}', '{"tail": 7, "listen_host": 1}',
+                    '{"tail": 7, "listen_port": 70000}', '{"tail": 7, "listen_port": "1"}'):
+            with self.subTest(raw=raw):
+                self.assertEqual(Prefs(7), self.load_warned(raw))
+
+
 class SaveTest(PlayerSettingsCase):
     def test_roundtrip_creates_dir_without_tmp(self):
         self.settings.save(Prefs(3))
         self.assertEqual(self.settings.load(), Prefs(3))
         self.assertEqual(json.loads(self.path.read_text()),
-                         {"tail": 3, "autoplay": True, "pause_others": True, "gap_ms": 3000})
+                         {"tail": 3, "autoplay": True, "pause_others": True, "gap_ms": 3000,
+                          "listen_host": "127.0.0.1", "listen_port": 8737})
         self.assertEqual([p.name for p in self.dir.iterdir()], ["settings.json"])
 
     def test_pause_others_false_is_written(self):
         self.settings.save(Prefs(4, pause_others=False))
         self.assertEqual(json.loads(self.path.read_text()),
-                         {"tail": 4, "autoplay": True, "pause_others": False, "gap_ms": 3000})
+                         {"tail": 4, "autoplay": True, "pause_others": False, "gap_ms": 3000,
+                          "listen_host": "127.0.0.1", "listen_port": 8737})
+
+    def test_listen_address_is_written_and_read_back(self):
+        self.settings.save(Prefs(listen_host="0.0.0.0", listen_port=0))
+        data = json.loads(self.path.read_text())
+        self.assertEqual(("0.0.0.0", 0), (data["listen_host"], data["listen_port"]))
+        self.assertEqual(Prefs(listen_host="0.0.0.0", listen_port=0), self.settings.load())
+
+    def test_bad_listen_address_leaves_file_untouched(self):
+        self.write_raw('{"tail": 4}')
+        before = self.path.read_bytes()
+        for prefs in (Prefs(listen_host=""), Prefs(listen_host="a b"), Prefs(listen_host=5),
+                      Prefs(listen_port=-1), Prefs(listen_port=65536), Prefs(listen_port="80"),
+                      Prefs(listen_port=True)):
+            with self.subTest(prefs=prefs), self.assertRaises(SettingsError):
+                self.settings.save(prefs)
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_gap_ms_is_written(self):
         self.settings.save(Prefs(gap_ms=1500))

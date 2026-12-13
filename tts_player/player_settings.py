@@ -1,10 +1,12 @@
 """Собственные настройки плеера: сколько последних реплик озвучивать (tail),
 кнопка автовоспроизведения ⏩ (autoplay: открываются ли новые сессии и ввод текста сами), пауза других проигрывателей на время речи (pause_others) и
-тишина до и после речи, пока они стоят (gap_ms).
+тишина до и после речи, пока они стоят (gap_ms), адрес и порт приёма сообщений по сети
+(listen_host, listen_port; tts_player.net_intake).
 
 Файл $XDG_CONFIG_HOME/tts-player/settings.json (иначе ~/.config/tts-player/settings.json):
 {"tail": <целое 1-20>, "autoplay": <true|false>, "pause_others": <true|false>,
- "gap_ms": <целое 0-10000>}.
+ "gap_ms": <целое 0-10000>, "listen_host": <строка>, "listen_port": <целое 0-65535>}.
+listen_port 0 — по сети не слушать.
 Лишние ключи игнорируются (и dictation_gap_ms прежних версий: поле «Продолжать после диктовки
 через» убрано — диктовка ставит озвучку на паузу, продолжает ▶). Чтение не бросает:
 на любой порче возвращаются значения по умолчанию и пишется предупреждение в лог (stderr).
@@ -30,6 +32,8 @@ class Prefs:
     autoplay: bool = True
     pause_others: bool = True
     gap_ms: int = 3000
+    listen_host: str = "127.0.0.1"
+    listen_port: int = 8737
 
 
 class PlayerSettings:
@@ -37,6 +41,8 @@ class PlayerSettings:
     TAIL_MAX = 20
     GAP_MIN_MS = 0
     GAP_MAX_MS = 10000
+    PORT_MIN = 0
+    PORT_MAX = 65535
 
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
@@ -76,7 +82,19 @@ class PlayerSettings:
             log.warning("%s: gap_ms %r вне %d-%d или не целое, взято %d",
                         self._path, gap_ms, self.GAP_MIN_MS, self.GAP_MAX_MS, defaults.gap_ms)
             gap_ms = defaults.gap_ms
-        return Prefs(tail=tail, autoplay=autoplay, pause_others=pause_others, gap_ms=gap_ms)
+        listen_host = data.get("listen_host", defaults.listen_host)
+        if not self._host_valid(listen_host):
+            log.warning("%s: listen_host %r не непустая строка, взято %s",
+                        self._path, listen_host, defaults.listen_host)
+            listen_host = defaults.listen_host
+        listen_port = data.get("listen_port", defaults.listen_port)
+        if not self._port_valid(listen_port):
+            log.warning("%s: listen_port %r вне %d-%d или не целое, взято %d",
+                        self._path, listen_port, self.PORT_MIN, self.PORT_MAX,
+                        defaults.listen_port)
+            listen_port = defaults.listen_port
+        return Prefs(tail=tail, autoplay=autoplay, pause_others=pause_others, gap_ms=gap_ms,
+                     listen_host=listen_host, listen_port=listen_port)
 
     def save(self, prefs: Prefs) -> None:
         if not self._tail_valid(prefs.tail):
@@ -87,8 +105,15 @@ class PlayerSettings:
             raise SettingsError(
                 f"gap_ms {prefs.gap_ms!r} вне диапазона {self.GAP_MIN_MS}-{self.GAP_MAX_MS}"
             )
+        if not self._host_valid(prefs.listen_host):
+            raise SettingsError("Адрес для сообщений по сети пуст или содержит пробелы")
+        if not self._port_valid(prefs.listen_port):
+            raise SettingsError(
+                f"Порт {prefs.listen_port!r} вне диапазона {self.PORT_MIN}-{self.PORT_MAX}"
+            )
         data = {"tail": prefs.tail, "autoplay": prefs.autoplay,
-                "pause_others": prefs.pause_others, "gap_ms": prefs.gap_ms}
+                "pause_others": prefs.pause_others, "gap_ms": prefs.gap_ms,
+                "listen_host": prefs.listen_host, "listen_port": prefs.listen_port}
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             atomic_json.write_json(self._path, data)
@@ -120,6 +145,14 @@ class PlayerSettings:
     @classmethod
     def _gap_valid(cls, value) -> bool:
         return cls._int_within(value, cls.GAP_MIN_MS, cls.GAP_MAX_MS)
+
+    @classmethod
+    def _port_valid(cls, value) -> bool:
+        return cls._int_within(value, cls.PORT_MIN, cls.PORT_MAX)
+
+    @staticmethod
+    def _host_valid(value) -> bool:
+        return isinstance(value, str) and bool(value) and not any(c.isspace() for c in value)
 
     @staticmethod
     def _int_within(value, low: int, high: int) -> bool:

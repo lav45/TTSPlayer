@@ -15,6 +15,7 @@ from tts_player.daemon_settings import ActiveVoice, DaemonSettings  # noqa: E402
 from tts_player.dictation_gate import DictationGate  # noqa: E402
 from tts_player.inbox import Inbox  # noqa: E402
 from tts_player.hook_tasks import HookTasks  # noqa: E402
+from tts_player.net_intake import NetIntake  # noqa: E402
 from tts_player.model import UNKNOWN_TASK, HookTask, Message, Sentence  # noqa: E402
 from tts_player.mpris_pause import MprisPause  # noqa: E402
 from tts_player.output_idle import OutputIdle  # noqa: E402
@@ -205,6 +206,10 @@ class Player:
         self._hook_tasks = None
         if hook_tasks_dir is not None:
             self._hook_tasks = HookTasks(hook_tasks_dir, self._on_hook_task)
+        # приём по сети пишет в те же ящики; слушает с первого listen()
+        self._net = None
+        if hook_tasks_dir is not None and control_dir is not None:
+            self._net = NetIntake(hook_tasks_dir, control_dir, self._network_voice)
         self._status: Status = "idle"
         self._current: Message | None = None
         self._stopped: Message | None = None  # снят кнопкой ⏹: сам не начинается (stop)
@@ -255,6 +260,22 @@ class Player:
         for queue in [*self._queues.values(), self._no_session]:
             queue.tail = prefs.tail
         self._changed()
+
+    def listen(self, host: str, port: int) -> None:
+        """Приём сообщений по сети на host:port (NetIntake), порт 0 — не слушать; тот же
+        адрес — ничего не меняется. Не удалось — SettingsError. Без ящиков хука — no-op."""
+        if self._net is not None:
+            self._net.listen(host, port)
+
+    def _network_voice(self) -> dict | None:
+        """Голос задачи из сети без persona — текущий голос плеера; config.json не читается —
+        None (строка в журнал), демон возьмёт голос сам. Зовётся из потока сервера: только
+        чтение файла."""
+        try:
+            return self._daemon_settings.active_voice().fields
+        except SettingsError as e:
+            log.warning("сеть: голос не прочитан, задача без голоса: %s", e)
+            return None
 
     def hold(self) -> None:
         """Свой текст начал звучать: playing → paused с запомненной позицией; пока держит,
@@ -528,6 +549,8 @@ class Player:
         if self._counter is not None:
             self._counter.stop()
         self._inbox.stop()
+        if self._net is not None:
+            self._net.stop()
         if self._control is not None:
             self._control.stop()
         if self._hook_tasks is not None:

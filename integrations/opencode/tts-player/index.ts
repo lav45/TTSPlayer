@@ -3,24 +3,26 @@
  *
  * Claude Code зовёт `tts-player-hook stop|post-tool-use` на события хуков. У OpenCode таких хуков нет, зато есть поток
  * событий сервера: на каждое завершение шага (`session.step.ended`) здесь берётся текст ответа ассистента из
- * `ctx.session.context` и кладётся задачей в очередь хука плеера ($XDG_RUNTIME_DIR/tts-player/hook-queue) — тот же вход,
- * куда пишет `claude-tts speak` хука Claude Code. Дальше всё делает плеер: хранит текст, отдаёт демону, синтезирует,
- * делит на предложения.
+ * `ctx.session.context` и уходит по сети в плеер: POST /speak на адрес, который плеер слушает (настройки плеера
+ * listen_host/listen_port, tts_player/net_intake.py). Плеер может быть и на другой машине: адрес задаёт переменная
+ * TTS_PLAYER_URL (http://host:port), без неё — адрес из settings.json плеера на этой машине. Дальше всё делает плеер:
+ * кладёт задачу в свою очередь хука, хранит текст, отдаёт демону (голос — текущий голос плеера), делит на предложения.
  *
  * Сессии: список плеера повторяет вкладки TUI OpenCode. Вкладки TUI хранит сам TUI в
  * <state>/opencode/<канал>/tui/tabs.json, и `/clear` (как и ctrl+w) только закрывает вкладку: события сервера о ней
  * молчат. Поэтому плагин следит за файлом вкладок: вкладка открылась — `session add`, закрылась — `session remove`,
- * тот же конец сессии, что у `session clear` Claude Code. Набор вкладок прошлого запуска плагина лежит в
+ * тот же конец сессии, что у `session clear` Claude Code; запросы сессий — POST /session. Набор вкладок прошлого запуска плагина лежит в
  * tabs-seen.json: закрытые, пока плагин не работал, тоже убираются со старта. `session.created` добавляет сессию
  * сразу (вкладка появляется шагом позже), `session.deleted` убирает. Дочерние сессии субагентов в
  * список не попадают — их текст уходит в корневую сессию, как хук субагента в Claude Code. Переключение активной
  * сессии остаётся за пользователем: плеер сам решает, чья речь звучит, а чья копится отложенной (⏩ влияет на это по
  * своим правилам, как и в Claude Code).
  *
- * Задача пишется атомарно: временный *.tmp рядом и rename. Повторный забор того же текста (плагин загружен дважды, шаг
- * пришёл в два экземпляра) отсекает маркер `seen/` — файл открывается с O_EXCL, побеждает один.
+ * Запросы к плееру уходят по одному, в порядке событий: remove закрытой вкладки не обгонит add той же сессии. Плеер
+ * недоступен — строка в журнал, речь пропускается. Повторный забор того же текста (плагин загружен дважды, шаг пришёл в
+ * два экземпляра) отсекает маркер `seen/` — файл открывается с O_EXCL, побеждает один.
  */
-import { createHash, randomBytes } from "node:crypto"
+import { randomBytes } from "node:crypto"
 import {
   closeSync,
   mkdirSync,
@@ -33,12 +35,16 @@ import {
   watch,
   writeFileSync,
 } from "node:fs"
-import { homedir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { homedir, tmpdir } from "node:os"
+import { dirname, join } from "node:path"
 
 import { Plugin } from "@opencode/plugin"
 
 const APP_DIR = "tts-player"
+const PLAYER_SETTINGS_FILE = "settings.json"
+const DEFAULT_LISTEN_HOST = "127.0.0.1"
+const DEFAULT_LISTEN_PORT = 8737
+const REQUEST_TIMEOUT_MS = 5000
 const STATE_DIR = "tts-player-opencode"
 const TABS_FILE = "tabs.json"
 const TABS_SEEN_FILE = "tabs-seen.json"
@@ -94,22 +100,17 @@ interface PluginContext {
 interface Voice {
   speak: boolean
   reason: string
-  persona: string
-  speed?: number
-  speedMethod: string
   maxChars: number
 }
 
-/** Пути плеера и состояние плагина; без каталога сеанса ($XDG_RUNTIME_DIR / $TMPDIR) — null. */
-function runtimeBase(): string | null {
+/** Состояние плагина (журнал, маркеры, вкладки): $XDG_RUNTIME_DIR, на macOS $TMPDIR, иначе временный каталог. */
+function runtimeBase(): string {
   if (process.env.XDG_RUNTIME_DIR) return process.env.XDG_RUNTIME_DIR
-  if (process.platform === "darwin" && process.env.TMPDIR) return process.env.TMPDIR
-  return null
+  return tmpdir()
 }
 
 function stateDir(): string | null {
-  const base = runtimeBase()
-  return base ? join(base, STATE_DIR) : null
+  return join(runtimeBase(), STATE_DIR)
 }
 
 function log(line: string): void {
@@ -123,14 +124,63 @@ function log(line: string): void {
   }
 }
 
-function controlDir(): string | null {
-  const base = runtimeBase()
-  return base ? join(base, APP_DIR, "control") : null
+/** Слушающий адрес по всем интерфейсам — к нему со своей машины ходим через 127.0.0.1. */
+function connectHost(host: string): string {
+  if (host === "0.0.0.0" || host === "::" || host === "") return DEFAULT_LISTEN_HOST
+  return host.includes(":") ? `[${host}]` : host
 }
 
-function hookQueueDir(): string | null {
-  const base = runtimeBase()
-  return base ? join(base, APP_DIR, "hook-queue") : null
+/**
+ * Адрес плеера: TTS_PLAYER_URL, иначе listen_host/listen_port из settings.json плеера на этой машине
+ * ($XDG_CONFIG_HOME/tts-player, без него ~/.config/tts-player), иначе значения плеера по умолчанию. Порт 0 — плеер по
+ * сети не слушает: null.
+ */
+function playerUrl(): string | null {
+  const fromEnv = process.env.TTS_PLAYER_URL?.trim()
+  if (fromEnv) return fromEnv.replace(/\/+$/, "")
+  let host = DEFAULT_LISTEN_HOST
+  let port = DEFAULT_LISTEN_PORT
+  const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
+  try {
+    const settings = JSON.parse(readFileSync(join(configHome, APP_DIR, PLAYER_SETTINGS_FILE), "utf8"))
+    if (typeof settings?.listen_host === "string" && settings.listen_host) host = settings.listen_host
+    if (Number.isInteger(settings?.listen_port) && settings.listen_port >= 0 && settings.listen_port <= 65535) {
+      port = settings.listen_port
+    }
+  } catch {
+    // файла нет или он битый — как у плеера: значения по умолчанию
+  }
+  if (port === 0) return null
+  return `http://${connectHost(host)}:${port}`
+}
+
+let requests: Promise<void> = Promise.resolve()
+
+/** Запрос к плееру по очереди за предыдущими; сбой — строка в журнал, исключение наружу не уходит. */
+function post(path: string, body: Record<string, unknown>, what: string): Promise<void> {
+  requests = requests.then(async () => {
+    const url = playerUrl()
+    if (url === null) {
+      log(`${what}: плеер не слушает сеть (listen_port 0), пропущено`)
+      return
+    }
+    try {
+      const response = await fetch(`${url}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      })
+      if (!response.ok) {
+        log(`${what}: ${url}${path} ответил ${response.status}: ${await response.text()}`)
+        return
+      }
+      log(what)
+    } catch (error) {
+      log(`${what}: плеер ${url} недоступен: ${String(error)}`)
+    }
+  })
+  return requests
 }
 
 /** Каталог состояния TUI OpenCode: $XDG_STATE_HOME (~/.local/state) + opencode. */
@@ -244,48 +294,39 @@ function writeAtomic(dir: string, name: string, data: string): void {
   renameSync(tmp, join(dir, name))
 }
 
-/**
- * Запрос `tts-player session add` в control/ — тот же контракт (14), что у CLI плеера. Плеер забирает запросы по
- * порядку имён; add идемпотентен (повторный — no-op).
- */
+/** Запрос `tts-player session add` (контракт (14)) через POST /session; add идемпотентен (повторный — no-op). */
 function addSession(sessionID: string, directory: string): void {
-  const dir = controlDir()
-  if (dir === null) {
-    log(`session add ${sessionID}: нет каталога сеанса ($XDG_RUNTIME_DIR/$TMPDIR)`)
-    return
-  }
-  const request = { op: "add", session: sessionID, cwd: directory }
-  writeAtomic(dir, `${Date.now()}-${randomBytes(3).toString("hex")}.json`, JSON.stringify(request))
-  log(`session add ${sessionID} ${directory}`)
+  void post("/session", { op: "add", session: sessionID, cwd: directory }, `session add ${sessionID} ${directory}`)
 }
 
 function removeSession(sessionID: string): void {
-  const dir = controlDir()
-  if (dir === null) return
-  const request = { op: "remove", session: sessionID }
-  writeAtomic(dir, `${Date.now()}-${randomBytes(3).toString("hex")}.json`, JSON.stringify(request))
-  log(`session remove ${sessionID}`)
+  void post("/session", { op: "remove", session: sessionID }, `session remove ${sessionID}`)
 }
 
-/** Голос из ~/.claude-tts/config.json (общая персона); режим не queue или muted — речи нет, как у хука. */
+/**
+ * Озвучивать ли и сколько знаков: ~/.claude-tts/config.json на этой машине; режим не queue или muted — речи нет, как у
+ * хука. Файла нет (плеер на другой машине, claude-tts здесь не стоит) — говорим, предел по умолчанию. Голос плагин не
+ * шлёт: задачу без persona плеер озвучивает своим текущим голосом.
+ */
 function readVoice(): Voice {
-  const silent = (reason: string): Voice => ({ speak: false, reason, persona: "", speedMethod: "", maxChars: DEFAULT_MAX_CHARS })
+  const silent = (reason: string): Voice => ({ speak: false, reason, maxChars: DEFAULT_MAX_CHARS })
   let config: Record<string, any>
   try {
     config = JSON.parse(readFileSync(join(homedir(), ".claude-tts", "config.json"), "utf8"))
   } catch (error) {
+    if ((error as { code?: string })?.code === "ENOENT") {
+      return { speak: true, reason: "", maxChars: DEFAULT_MAX_CHARS }
+    }
     return silent(`config.json не читается: ${String(error)}`)
   }
   if (config?.mode !== "queue") return silent(`режим claude-tts ${config?.mode ?? "direct"}, плеер не участвует`)
   if (config?.muted === true) return silent("озвучка выключена (muted)")
   const persona = typeof config.active_persona === "string" ? config.active_persona : ""
   const settings = persona && config.personas ? config.personas[persona] : undefined
-  const speed = typeof settings?.speed === "number" ? settings.speed : undefined
-  const speedMethod = typeof settings?.speed_method === "string" ? settings.speed_method : ""
   const maxChars = typeof settings?.max_chars === "number" && settings.max_chars > 0
     ? settings.max_chars
     : DEFAULT_MAX_CHARS
-  return { speak: true, reason: "", persona, speed, speedMethod, maxChars }
+  return { speak: true, reason: "", maxChars }
 }
 
 /** Маркер «этот текст уже отправлен»: O_EXCL, побеждает один из двух экземпляров плагина. */
@@ -321,46 +362,20 @@ function cleanMarkers(): void {
   }
 }
 
-/** Плеер запущен: PID из player.lock жив. Не запущен — задачи в очередь не кладём, речь пропускается. */
-function playerAlive(): boolean {
-  const base = runtimeBase()
-  if (base === null) return false
-  try {
-    const pid = Number.parseInt(readFileSync(join(base, APP_DIR, "player.lock"), "utf8").trim(), 10)
-    if (!Number.isInteger(pid) || pid <= 0) return false
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/** Задача в очередь хука плеера: те же поля, что пишет `claude-tts speak` (persona/speed нужны демону). */
-function enqueue(sessionID: string, directory: string, text: string, voice: Voice, marker: string): void {
-  const dir = hookQueueDir()
-  if (dir === null) {
-    log("очередь хука недоступна: нет каталога сеанса")
-    return
-  }
-  if (!playerAlive()) {
-    log(`enqueue ${sessionID}: плеер не запущен, речь пропущена`)
-    return
-  }
+/**
+ * Задача в плеер: POST /speak с cwd — плеер сначала добавит сессию (если её ещё нет), затем возьмёт задачу; голос
+ * выбирает плеер. Маркер отсекает второй экземпляр плагина на том же шаге.
+ */
+function enqueue(sessionID: string, directory: string, text: string, marker: string): void {
   if (!claim(marker)) return
   const task: Record<string, unknown> = {
     id: randomBytes(8).toString("hex"),
     timestamp: Date.now() / 1000,
     session_id: sessionID,
-    project: basename(directory || ""),
     text,
   }
-  if (voice.persona) task.persona = voice.persona
-  if (voice.speed !== undefined) task.speed = voice.speed
-  if (voice.speedMethod) task.speed_method = voice.speedMethod
-  const tag = createHash("sha1").update(marker).digest("hex").slice(0, 16)
-  const name = `${(Date.now() / 1000).toFixed(6)}_${tag}.json`
-  writeAtomic(dir, name, JSON.stringify(task))
-  log(`enqueue ${sessionID} ${text.length} chars: ${text.slice(0, 80)}`)
+  if (directory) task.cwd = directory
+  void post("/speak", task, `enqueue ${sessionID} ${text.length} chars: ${text.slice(0, 80)}`)
 }
 
 /** Идентификатор сессии из объекта v2: у session.created он в поле sessionID, у session.get — в id. */
@@ -570,7 +585,7 @@ async function speakStep(
   }
   const text = speakableText(messageText(message), voice.maxChars)
   if (!text) return
-  enqueue(root, sessions.directory(root) || directory, text, voice, `step:${messageID}`)
+  enqueue(root, sessions.directory(root) || directory, text, `step:${messageID}`)
 }
 
 export default Plugin.define({
@@ -579,10 +594,6 @@ export default Plugin.define({
     const ctx = rawCtx as unknown as PluginContext
     const sessions = new Sessions()
     const controller = new AbortController()
-    if (runtimeBase() === null) {
-      log("нет каталога сеанса ($XDG_RUNTIME_DIR/$TMPDIR) — плагин молчит")
-      return
-    }
     cleanMarkers()
 
     const knownTabs = new Map<string, string>()
@@ -628,7 +639,7 @@ export default Plugin.define({
       adoptTabs(trackedTabs)
     }
 
-    log(`setup pid=${process.pid}`)
+    log(`setup pid=${process.pid} player=${playerUrl() ?? "не слушает сеть"}`)
     trackTabs()
     void (async () => {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
