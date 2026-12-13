@@ -85,10 +85,11 @@ Claude Code ──SessionStart / SessionEnd──> tts-player-hook start | end �
 
 OpenCode не зовёт хуки Claude Code: ответы в плеер отправляет плагин
 [`integrations/opencode/tts-player`](integrations/opencode/tts-player/README.md). Он слушает события сервера
-(`session.created`, `session.step.ended`, `session.deleted`) и вкладки TUI (`<state>/opencode/<канал>/tui/tabs.json`:
-`/clear` только закрывает вкладку), повторяет вкладки в списке плеера и кладёт текст ответов в `hook-queue/` с голосом
-из `~/.claude-tts/config.json`. Установка — симлинком в `~/.config/opencode/plugins/`. Активную сессию плагин не
-переключает: её выбирают щелчком в плеере.
+(`session.created`, `session.inbox.enqueued`, `session.step.ended`, `session.deleted`) и вкладки TUI
+(`<state>/opencode/<канал>/tui/tabs.json`: `/clear` только закрывает вкладку), повторяет вкладки в списке плеера и
+кладёт текст ответов в `hook-queue/` с голосом из `~/.claude-tts/config.json`. Установка — симлинком в
+`~/.config/opencode/plugins/`. Новую сессию и сессию, где ввели текст, плагин просит открыть (`session select`): при
+нажатой ⏩ она становится активной, как по хуку `UserPromptSubmit` Claude Code.
 
 ### Демон из форка
 

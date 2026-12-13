@@ -14,9 +14,10 @@
  * тот же конец сессии, что у `session clear` Claude Code; запросы сессий — POST /session. Набор вкладок прошлого запуска плагина лежит в
  * tabs-seen.json: закрытые, пока плагин не работал, тоже убираются со старта. `session.created` добавляет сессию
  * сразу (вкладка появляется шагом позже), `session.deleted` убирает. Дочерние сессии субагентов в
- * список не попадают — их текст уходит в корневую сессию, как хук субагента в Claude Code. Переключение активной
- * сессии остаётся за пользователем: плеер сам решает, чья речь звучит, а чья копится отложенной (⏩ влияет на это по
- * своим правилам, как и в Claude Code).
+ * список не попадают — их текст уходит в корневую сессию, как хук субагента в Claude Code. Активной плагин просит
+ * сделать (`session select`) новую сессию (`session.created`) и сессию, в которой ввели текст (`session.inbox.enqueued`
+ * с записью пользователя, как хук UserPromptSubmit в Claude Code); выполняет просьбу плеер только при нажатой ⏩,
+ * при отжатой папку открывает щелчок.
  *
  * Запросы к плееру уходят по одному, в порядке событий: remove закрытой вкладки не обгонит add той же сессии. Плеер
  * недоступен — строка в журнал, речь пропускается. Повторный забор того же текста (плагин загружен дважды, шаг пришёл в
@@ -297,6 +298,11 @@ function writeAtomic(dir: string, name: string, data: string): void {
 /** Запрос `tts-player session add` (контракт (14)) через POST /session; add идемпотентен (повторный — no-op). */
 function addSession(sessionID: string, directory: string): void {
   void post("/session", { op: "add", session: sessionID, cwd: directory }, `session add ${sessionID} ${directory}`)
+}
+
+/** Запрос `tts-player session select` через POST /session: открыть сессию; при отжатой ⏩ плеер его не выполняет. */
+function selectSession(sessionID: string): void {
+  void post("/session", { op: "select", session: sessionID }, `session select ${sessionID}`)
 }
 
 function removeSession(sessionID: string): void {
@@ -656,6 +662,15 @@ export default Plugin.define({
               continue
             }
             sessions.register(id, directory)
+            selectSession(id)
+          } else if (event.type === "session.inbox.enqueued") {
+            const item = data.item as { type?: unknown } | undefined
+            const sessionID = typeof data.sessionID === "string" ? data.sessionID : ""
+            if (item?.type !== "user" || !sessionID) continue
+            const directory = event.location?.directory ?? ""
+            const root = await sessions.resolve(ctx, sessionID, directory)
+            sessions.register(root, sessions.directory(root) || directory)
+            selectSession(root)
           } else if (event.type === "session.deleted") {
             const id = sessionIDOf(data.info) || sessionIDOf(data) || (typeof data.sessionID === "string" ? data.sessionID : "")
             if (id) {

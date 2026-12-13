@@ -33,8 +33,11 @@ tail -f "$XDG_RUNTIME_DIR/tts-player-opencode/plugin.log"
 
 ## Что делает
 
-- `session.created` — `POST /session` с `op: add`: сессия появляется в списке плеера. Дочерние сессии субагентов в
-  список не добавляются, их текст уходит в корневую сессию.
+- `session.created` — `POST /session` с `op: add`, затем с `op: select`: сессия появляется в списке плеера и при нажатой
+  ⏩ становится открытой (активной), даже если открыта была другая. Дочерние сессии субагентов в список не добавляются,
+  их текст уходит в корневую сессию.
+- `session.inbox.enqueued` с записью пользователя (`item.type` = `user`: в сессии ввели текст) — `POST /session` с
+  `op: select` для корневой сессии, как хук `UserPromptSubmit` Claude Code: при нажатой ⏩ плеер открывает её.
 - `session.step.ended` (и `session.step.failed`) — берёт из `ctx.session.context` текст assistant-сообщения шага,
   выбрасывает markdown, код, ссылки и служебные блоки (те же правила, что у фильтра `claude-tts`) и шлёт `POST /speak` с
   папкой сессии (`cwd`): плеер кладёт задачу в свою очередь хука — тот же вход, куда пишет хук Claude Code. Голос плагин
@@ -45,8 +48,7 @@ tail -f "$XDG_RUNTIME_DIR/tts-player-opencode/plugin.log"
   `tts-player session add`, закрытая — `session remove` (для плеера это конец сессии, как `session clear` Claude Code).
   Сессии, закрытые, пока плагин не работал, убираются со старта по списку
   `$XDG_RUNTIME_DIR/tts-player-opencode/tabs-seen.json`.
-- Активную сессию плагин не переключает: открытую сессию выбирает пользователь щелчком в плеере (в отличие от хука
-  `UserPromptSubmit` Claude Code сессию не выбирает).
+- При отжатой ⏩ плеер `select` не выполняет: открытую сессию выбирает пользователь щелчком в плеере.
 
 Задача не отправляется, если в `~/.claude-tts/config.json` этой машины `claude-tts` не в режиме `queue` или включён
 `muted` (файла нет — отправляется, предел длины 10000 знаков). Плеер не отвечает — строка в `plugin.log`, речь
