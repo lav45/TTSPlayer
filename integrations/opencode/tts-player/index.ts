@@ -7,10 +7,15 @@
  * куда пишет `claude-tts speak` хука Claude Code. Дальше всё делает плеер: хранит текст, отдаёт демону, синтезирует,
  * делит на предложения.
  *
- * Сессии: `session.created` добавляет сессию в список плеера (`session add`); дочерние сессии субагентов в список не
- * попадают — их текст уходит в корневую сессию, как хук субагента в Claude Code. `session.deleted` убирает сессию из
- * списка. Переключение активной сессии остаётся за пользователем: плеер сам решает, чья речь звучит, а чья копится
- * отложенной (⏩ влияет на это по своим правилам, как и в Claude Code).
+ * Сессии: список плеера повторяет вкладки TUI OpenCode. Вкладки TUI хранит сам TUI в
+ * <state>/opencode/<канал>/tui/tabs.json, и `/clear` (как и ctrl+w) только закрывает вкладку: события сервера о ней
+ * молчат. Поэтому плагин следит за файлом вкладок: вкладка открылась — `session add`, закрылась — `session remove`,
+ * тот же конец сессии, что у `session clear` Claude Code. Набор вкладок прошлого запуска плагина лежит в
+ * tabs-seen.json: закрытые, пока плагин не работал, тоже убираются со старта. `session.created` добавляет сессию
+ * сразу (вкладка появляется шагом позже), `session.deleted` убирает. Дочерние сессии субагентов в
+ * список не попадают — их текст уходит в корневую сессию, как хук субагента в Claude Code. Переключение активной
+ * сессии остаётся за пользователем: плеер сам решает, чья речь звучит, а чья копится отложенной (⏩ влияет на это по
+ * своим правилам, как и в Claude Code).
  *
  * Задача пишется атомарно: временный *.tmp рядом и rename. Повторный забор того же текста (плагин загружен дважды, шаг
  * пришёл в два экземпляра) отсекает маркер `seen/` — файл открывается с O_EXCL, побеждает один.
@@ -25,15 +30,20 @@ import {
   renameSync,
   statSync,
   unlinkSync,
+  watch,
   writeFileSync,
 } from "node:fs"
 import { homedir } from "node:os"
-import { basename, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 
 import { Plugin } from "@opencode/plugin"
 
 const APP_DIR = "tts-player"
 const STATE_DIR = "tts-player-opencode"
+const TABS_FILE = "tabs.json"
+const TABS_SEEN_FILE = "tabs-seen.json"
+const TABS_DEBOUNCE_MS = 50
+const TABS_RECHECK_MS = 1000
 const DEFAULT_MAX_CHARS = 10000
 const MARKER_TTL_SECONDS = 3 * 24 * 60 * 60
 const CONTEXT_ATTEMPTS = 10
@@ -121,6 +131,109 @@ function controlDir(): string | null {
 function hookQueueDir(): string | null {
   const base = runtimeBase()
   return base ? join(base, APP_DIR, "hook-queue") : null
+}
+
+/** Каталог состояния TUI OpenCode: $XDG_STATE_HOME (~/.local/state) + opencode. */
+function openCodeStateDir(): string {
+  return join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "opencode")
+}
+
+/**
+ * Файл вкладок TUI OpenCode: <state>/opencode/<канал>/tui/tabs.json (канал выпуска — latest, beta; берётся
+ * менявшийся последним). Нет ни одного — null.
+ */
+function tabsFile(): string | null {
+  const root = openCodeStateDir()
+  let newest: { path: string; mtime: number } | null = null
+  try {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const path = join(root, entry.name, "tui", TABS_FILE)
+      try {
+        const mtime = statSync(path).mtimeMs
+        if (newest === null || mtime > newest.mtime) newest = { path, mtime }
+      } catch {
+        // канал без TUI
+      }
+    }
+  } catch {
+    return null
+  }
+  return newest?.path ?? null
+}
+
+interface TabsState {
+  tabs?: { sessionID?: string }[]
+}
+
+interface TabsDocument {
+  global?: TabsState
+  cwd?: Record<string, TabsState>
+}
+
+/**
+ * Открытые вкладки: sessionID → каталог сессии (у вкладок глобальной области каталога нет — пусто). Файла нет,
+ * он недописан или битый — null: состояние неизвестно, менять нечего.
+ */
+function readTabs(path: string): Map<string, string> | null {
+  let document: TabsDocument
+  try {
+    document = JSON.parse(readFileSync(path, "utf8")) as TabsDocument
+  } catch {
+    return null
+  }
+  if (typeof document !== "object" || document === null) return null
+  const tabs = new Map<string, string>()
+  const collect = (state: TabsState | undefined, directory: string): void => {
+    for (const tab of Array.isArray(state?.tabs) ? state.tabs : []) {
+      const id = typeof tab?.sessionID === "string" ? tab.sessionID : ""
+      if (id && id !== "dummy") tabs.set(id, directory)
+    }
+  }
+  collect(document.global, "")
+  if (typeof document.cwd === "object" && document.cwd !== null) {
+    for (const [directory, state] of Object.entries(document.cwd)) collect(state, directory)
+  }
+  return tabs
+}
+
+/** Вкладки, которые плагин видел в прошлый раз: закрытые без него сессии убираются со старта. */
+function readSeenTabs(): string[] {
+  const dir = stateDir()
+  if (dir === null) return []
+  try {
+    const value = JSON.parse(readFileSync(join(dir, TABS_SEEN_FILE), "utf8"))
+    return Array.isArray(value) ? value.filter((id: unknown): id is string => typeof id === "string") : []
+  } catch {
+    return []
+  }
+}
+
+function writeSeenTabs(ids: string[]): void {
+  const dir = stateDir()
+  if (dir === null) return
+  try {
+    writeAtomic(dir, TABS_SEEN_FILE, JSON.stringify([...ids].sort()))
+  } catch (error) {
+    log(`вкладки: ${TABS_SEEN_FILE} не записан: ${String(error)}`)
+  }
+}
+
+/** Наблюдение за каталогом вкладок: TUI пишет временный файл и rename, поэтому смотрим за каталогом. */
+function watchTabs(path: string, onChange: () => void): ReturnType<typeof watch> | null {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const watcher = watch(dirname(path), (_event, name) => {
+      if (name !== null && name !== TABS_FILE) return
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(onChange, TABS_DEBOUNCE_MS)
+    })
+    watcher.on("error", (error) => log(`вкладки ${path}: наблюдение сломалось: ${String(error)}`))
+    return watcher
+  } catch (error) {
+    log(`вкладки ${path}: наблюдение не включено: ${String(error)}`)
+    return null
+  }
 }
 
 /** Запись файла атомарно: *.tmp рядом, затем rename; полузаписанного плеер не увидит. */
@@ -325,6 +438,23 @@ class Sessions {
     addSession(sessionID, directory)
   }
 
+  /** Вкладка открыта (в том числе снова): сессия — в список. Каталог из вкладки, иначе у сервера. */
+  async adopt(ctx: PluginContext, sessionID: string, directory: string): Promise<void> {
+    if (this.registered.has(sessionID)) return
+    const known = directory || this.directory(sessionID)
+    if (known) {
+      this.register(sessionID, known)
+      return
+    }
+    const info = await this.get(ctx, sessionID)
+    this.register(sessionID, directoryOf(info, { type: "" }))
+  }
+
+  /** Вкладка закрыта: сессия может вернуться (её открыли снова, шаг фоновой работы) — register добавит опять. */
+  forget(sessionID: string): void {
+    this.registered.delete(sessionID)
+  }
+
   private async get(ctx: PluginContext, sessionID: string): Promise<SessionInfo | undefined> {
     try {
       const info = await ctx.session.get({ sessionID })
@@ -454,10 +584,56 @@ export default Plugin.define({
       return
     }
     cleanMarkers()
+
+    const knownTabs = new Map<string, string>()
+    let trackedTabs: string | null = null
+    let tabsChecked = 0
+    let tabsWatcher: ReturnType<typeof watch> | null = null
+
+    /** Сверка вкладок TUI со списком плеера: закрытая вкладка — remove, новая — add. */
+    const adoptTabs = (path: string): void => {
+      const current = readTabs(path)
+      if (current === null) return
+      const closed = [...knownTabs.keys()].filter((id) => !current.has(id))
+      const opened = [...current].filter(([id]) => !knownTabs.has(id))
+      if (closed.length === 0 && opened.length === 0) return
+      for (const id of closed) {
+        sessions.forget(id)
+        removeSession(id)
+        log(`вкладка закрыта: ${id}`)
+      }
+      for (const [id, directory] of opened) {
+        void sessions.adopt(ctx, id, directory)
+      }
+      knownTabs.clear()
+      for (const [id, directory] of current) knownTabs.set(id, directory)
+      writeSeenTabs([...current.keys()])
+    }
+
+    /** Включить наблюдение, когда TUI создал файл вкладок; дальше — запасная сверка по событиям. */
+    const trackTabs = (): void => {
+      if (trackedTabs === null) {
+        const path = tabsFile()
+        if (path === null) return
+        trackedTabs = path
+        for (const id of readSeenTabs()) knownTabs.set(id, "")
+        log(`вкладки ${path}`)
+        adoptTabs(path)
+        tabsWatcher = watchTabs(path, () => adoptTabs(path))
+        return
+      }
+      const now = Date.now()
+      if (now - tabsChecked < TABS_RECHECK_MS) return
+      tabsChecked = now
+      adoptTabs(trackedTabs)
+    }
+
     log(`setup pid=${process.pid}`)
+    trackTabs()
     void (async () => {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
         try {
+          trackTabs()
           const data = event.data ?? {}
           if (event.type === "session.created") {
             const info = data as SessionInfo
@@ -471,7 +647,10 @@ export default Plugin.define({
             sessions.register(id, directory)
           } else if (event.type === "session.deleted") {
             const id = sessionIDOf(data.info) || sessionIDOf(data) || (typeof data.sessionID === "string" ? data.sessionID : "")
-            if (id) removeSession(id)
+            if (id) {
+              sessions.forget(id)
+              removeSession(id)
+            }
           } else if (event.type === "session.step.ended" || event.type === "session.step.failed") {
             const sessionID = typeof data.sessionID === "string" ? data.sessionID : ""
             const messageID = typeof data.assistantMessageID === "string" ? data.assistantMessageID : ""
@@ -483,6 +662,9 @@ export default Plugin.define({
         }
       }
     })()
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      tabsWatcher?.close()
+    }
   },
 })

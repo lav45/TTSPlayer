@@ -1,7 +1,7 @@
 # Плагин OpenCode для TTS Player
 
-Плагин слушает события сервера OpenCode и отправляет ответы ассистента в плеер так же, как это делают хуки Claude Code:
-текст копится по сессиям, озвучивается открытая в плеере сессия.
+Плагин слушает события сервера OpenCode и вкладки TUI и отправляет ответы ассистента в плеер так же, как это делают
+хуки Claude Code: текст копится по сессиям, озвучивается открытая в плеере сессия.
 
 ## Установка
 
@@ -28,6 +28,11 @@ tail -f "$XDG_RUNTIME_DIR/tts-player-opencode/plugin.log"
   `$XDG_RUNTIME_DIR/tts-player/hook-queue` — тот же вход, куда пишет хук Claude Code. Голос (`persona`, `speed`,
   `speed_method`) берётся из `~/.claude-tts/config.json`, как у хука.
 - `session.deleted` — `tts-player session remove`.
+- Вкладки TUI — то же, что список плеера. Открытые вкладки TUI хранит в `~/.local/state/opencode/<канал>/tui/tabs.json`,
+  а `/clear` и ctrl+w только закрывают вкладку и серверу ничего не сообщают. Плагин следит за файлом: новая вкладка —
+  `tts-player session add`, закрытая — `session remove` (для плеера это конец сессии, как `session clear` Claude Code).
+  Сессии, закрытые, пока плагин не работал, убираются со старта по списку
+  `$XDG_RUNTIME_DIR/tts-player-opencode/tabs-seen.json`.
 - Активную сессию плагин не переключает: открытую сессию выбирает пользователь щелчком в плеере (в отличие от хука
   `UserPromptSubmit` Claude Code сессию не выбирает).
 
