@@ -192,7 +192,7 @@ Cassandra; возможно, SQLite с расширениями, которые 
   — 7 (Supertonic в sherpa, atempo, player_command, таблицы, речь в HTTP API плеера) — `git log upstream/main..lav45`
   (2026-12-18)
 - Н52. Что плеер берёт из claude-tts сейчас (по коду):
-  1. речь хука — `claude-tts speak --from-hook` (`tts_player/hook_command.py:305`): `_speak_from_hook` (`cli.py:2476`,
+  1. речь хука — `claude-tts speak --from-hook` (`tts_player/hook_command.py:306`): `_speak_from_hook` (`cli.py:2476`,
      ~300 строк) читает transcript по `transcript_path`, ведёт водяной знак прочитанного и отложенные записи, отсекает
      повторы через `spoken.py` (277), чистит текст `filter.py` (673: markdown, код, таблицы, пути, секреты, ссылки) и
      шлёт задачу плееру `POST /speak` (`msgqueue.py:123`);
@@ -203,7 +203,7 @@ Cassandra; возможно, SQLite с расширениями, которые 
      `daemon_generate_speech`;
   4. персоны и скорость по сессиям — `config.json`, `sessions.d/` (плеер пишет их сам,
      `tts_player/daemon_settings.py:1`);
-  5. `claude-tts handy tone-context` на UserPromptSubmit (`tts_player/hook_command.py:299`) — тон голоса из записей
+  5. `claude-tts handy tone-context` на UserPromptSubmit (`tts_player/hook_command.py:300`) — тон голоса из записей
      приложения Handy (`~/Library/Application Support/com.pais.handy`, macOS); на этой машине каталога нет (журнал
      демона 2026-12-17), то есть на Linux вызов холостой (2026-12-18)
 - Н53. Что из форка плеер не использует (по импортам и вызовам): установщик `install.py`, почти весь `cli.py` (status,
