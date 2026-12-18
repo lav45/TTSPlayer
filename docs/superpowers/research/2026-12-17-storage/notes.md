@@ -159,6 +159,24 @@ Cassandra; возможно, SQLite с расширениями, которые 
 - Н44. Клиент в контейнере на Linux реализуем (Н36, Н37), на macOS — только обходами Н43. Сервер связей с рабочим столом
   не имеет (сеть и диск), его контейнер одинаково работает на обеих ОС. Клиент без контейнера на обеих ОС уже ставится:
   `install.sh` — apt на Linux, Homebrew на macOS (`install.sh:3`, `install.sh:124`) — вывод агента (2026-12-18)
+- Н45. Клиент: «текущий вариант с питоновским скриптом, который запускает UI, наиболее работоспособный — и на Linux, и
+  на Mac»; проектирование клиента на этом пока закончить — партнёр (2026-12-18)
+- Н46. Движок озвучки лежит не в проекте, а сбоку — форк claude-code-tts (github.com/lav45/claude-code-tts, ветка
+  `lav45`; рабочий клон `~/Programs/claude-code-tts`). `install.sh` ставит его `uv tool install` из git
+  (`install.sh:27`, `:235`) в `~/.local/share/uv/tools/claude-code-tts` (1,8 MB), команды `claude-tts`,
+  `claude-tts-install` в `~/.local/bin`; затем `claude-tts-install --enable-sherpa` создаёт отдельное окружение
+  sherpa-onnx `~/.claude-tts/venvs/sherpa` (49 MB), `install.sh` скачивает модель Supertonic 3 с релизов
+  k2-fsa/sherpa-onnx с проверкой sha256 в `~/.claude-tts/sherpa-models/supertonic-3` (139 MB) (`install.sh:28`, `:176`);
+  голоса Piper — `~/.local/share/piper-voices` (61 MB). Настройки и состояние демона — `~/.claude-tts/` (config.json,
+  sessions.d, voice.d, daemon.*) (2026-12-18)
+- Н47. Синтез сейчас в двух местах: демон claude-tts (процесс `claude-tts daemon start` на Python из uv-окружения)
+  синтезирует ответы агентов и через `player_command` отдаёт WAV плееру; сам плеер для «Озвучки текста» запускает
+  `tts_player/synth_worker.py` интерпретатором claude-tts, импортируя `claude_code_tts`
+  (`tts_player/synth_worker.py:1`). То есть плеер уже умеет синтезировать сам, но через чужой пакет и чужое окружение
+  (2026-12-18)
+- Н48. Работающее состояние расходится с описанием `install.sh`: в `~/.claude-tts/config.json` (изменён 2026-12-13) нет
+  `player_command` и персоны Supertonic, активна `claude-prime` (Piper), то есть демон играет сам; плеер запущен, но его
+  API не слушает: `listen_host` 100.104.115.79 — не адрес этой машины (журнал плеера 2026-12-18 09:26) (2026-12-18)
 
 ## Варианты
 
