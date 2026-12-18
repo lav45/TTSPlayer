@@ -4,7 +4,7 @@
 ⏹. Проигрывает звук, который синтезирует демон `claude-tts` в режиме `queue`.
 
 Дизайн:
-[docs/superpowers/specs/2026-10-09-tts-player-design.md](docs/superpowers/specs/2026-10-09-tts-player-design.md),
+[docs/superpowers/specs/2026-10-09-tts-player/design.md](docs/superpowers/specs/2026-10-09-tts-player/design.md),
 установка на двух ОС:
 [docs/superpowers/specs/2026-10-19-tts-player-macos-install-design.md](docs/superpowers/specs/2026-10-19-tts-player-macos-install-design.md).
 
