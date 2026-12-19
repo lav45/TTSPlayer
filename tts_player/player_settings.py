@@ -1,22 +1,30 @@
 """Собственные настройки плеера: сколько последних реплик озвучивать (tail),
 кнопка автовоспроизведения ⏩ (autoplay: открываются ли новые сессии и ввод текста сами), пауза других проигрывателей на время речи (pause_others) и
 тишина до и после речи, пока они стоят (gap_ms), адрес и порт HTTP API плеера — его
-единственного входа (listen_host, listen_port; tts_player.api_server).
+единственного входа (listen_host, listen_port; tts_player.api_server), адрес TTS сервиса
+(tts_url) и голос озвучки (voice, speaker, lang, speed — поля POST /synthesize, К5).
 
 Файл $XDG_CONFIG_HOME/tts-player/settings.json (иначе ~/.config/tts-player/settings.json):
 {"tail": <целое 1-20>, "autoplay": <true|false>, "pause_others": <true|false>,
- "gap_ms": <целое 0-10000>, "listen_host": <строка>, "listen_port": <целое 1-65535>}.
+ "gap_ms": <целое 0-10000>, "listen_host": <строка>, "listen_port": <целое 1-65535>,
+ "tts_url": "http://<хост>:<порт>", "voice": <строка>, "speaker": <целое ≥ 0>,
+ "lang": <строка>, "speed": <число 0.5-4.0>}.
+Голос по умолчанию — персона supertonic-3, которую ставил install.sh (claude_tts_config);
+первый запуск без голоса в файле берёт его из активной персоны claude-tts (import_voice).
 Лишние ключи игнорируются (и dictation_gap_ms прежних версий: поле «Продолжать после диктовки
 через» убрано — диктовка ставит озвучку на паузу, продолжает ▶). Чтение не бросает:
 на любой порче возвращаются значения по умолчанию и пишется предупреждение в лог (stderr).
 """
 import json
 import logging
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from tts_player import atomic_json
+from tts_player.claude_tts_config import SUPERTONIC, SUPERTONIC_PERSONA
+from tts_player.model import SpeechVoice
+from tts_player.server_address import parse_server_address
 from tts_player.settings_error import SettingsError
 
 log = logging.getLogger(__name__)
@@ -33,6 +41,15 @@ class Prefs:
     gap_ms: int = 3000
     listen_host: str = "127.0.0.1"
     listen_port: int = 8737
+    tts_url: str = "http://127.0.0.1:8738"  # TTS сервис на хосте (tts/.env)
+    voice: str = SUPERTONIC
+    speaker: int = SUPERTONIC_PERSONA["speaker_sherpa"]
+    lang: str = "ru"  # персона SUPERTONIC — русский
+    speed: float = SUPERTONIC_PERSONA["speed"]
+
+    @property
+    def speech_voice(self) -> SpeechVoice:
+        return SpeechVoice(self.voice, self.speaker, self.lang, self.speed)
 
 
 class PlayerSettings:
@@ -42,6 +59,8 @@ class PlayerSettings:
     GAP_MAX_MS = 10000
     PORT_MIN = 1  # API — единственный вход плеера: «не слушать» нет
     PORT_MAX = 65535
+    SPEED_MIN = 0.5  # TTS сервис: speed вне 0.5–4.0 — 400 (К5)
+    SPEED_MAX = 4.0
 
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
@@ -93,7 +112,36 @@ class PlayerSettings:
                         defaults.listen_port)
             listen_port = defaults.listen_port
         return Prefs(tail=tail, autoplay=autoplay, pause_others=pause_others, gap_ms=gap_ms,
-                     listen_host=listen_host, listen_port=listen_port)
+                     listen_host=listen_host, listen_port=listen_port,
+                     tts_url=self._loaded(data, "tts_url", defaults, self._url_valid),
+                     voice=self._loaded(data, "voice", defaults, self._text_valid),
+                     speaker=self._loaded(data, "speaker", defaults, self._speaker_valid),
+                     lang=self._loaded(data, "lang", defaults, self._text_valid),
+                     speed=self._loaded(data, "speed", defaults, self._speed_valid))
+
+    def _loaded(self, data: dict, key: str, defaults: Prefs, valid: Callable[[object], bool]):
+        """Значение key голоса или адреса TTS сервиса из файла; нет — по умолчанию молча,
+        негодное — по умолчанию с предупреждением."""
+        default = getattr(defaults, key)
+        value = data.get(key, default)
+        if not valid(value):
+            log.warning("%s: %s %r негодно, взято %r", self._path, key, value, default)
+            return default
+        return value
+
+    def import_voice(self, persona: dict) -> None:
+        """Первый запуск: голоса в файле нет — значения persona (voice, speaker, speed из
+        активной персоны claude-tts, claude_tts_config.persona_voice) записываются в файл.
+        Голос в файле уже есть или persona пуста — ничего."""
+        data = self._read_object() or {}
+        valid = {"voice": self._text_valid, "speaker": self._speaker_valid,
+                 "speed": self._speed_valid}
+        persona = {key: value for key, value in persona.items() if valid[key](value)}
+        if "voice" in data or not persona:
+            return
+        prefs = replace(self.load(), **persona)
+        log.info("голос из персоны claude-tts перенесён в настройки плеера: %s", persona)
+        self.save(prefs)
 
     def save(self, prefs: Prefs) -> None:
         if not self._tail_valid(prefs.tail):
@@ -110,9 +158,21 @@ class PlayerSettings:
             raise SettingsError(
                 f"Порт {prefs.listen_port!r} вне диапазона {self.PORT_MIN}-{self.PORT_MAX}"
             )
+        if not self._url_valid(prefs.tts_url):
+            raise SettingsError(f"Адрес TTS сервиса {prefs.tts_url!r} не http://хост:порт")
+        if not self._text_valid(prefs.voice) or not self._text_valid(prefs.lang):
+            raise SettingsError("Голос и язык не должны быть пустыми")
+        if not self._speaker_valid(prefs.speaker):
+            raise SettingsError(f"Говорящий {prefs.speaker!r} не целое ≥ 0")
+        if not self._speed_valid(prefs.speed):
+            raise SettingsError(
+                f"Скорость {prefs.speed!r} вне диапазона {self.SPEED_MIN}-{self.SPEED_MAX}"
+            )
         data = {"tail": prefs.tail, "autoplay": prefs.autoplay,
                 "pause_others": prefs.pause_others, "gap_ms": prefs.gap_ms,
-                "listen_host": prefs.listen_host, "listen_port": prefs.listen_port}
+                "listen_host": prefs.listen_host, "listen_port": prefs.listen_port,
+                "tts_url": prefs.tts_url, "voice": prefs.voice, "speaker": prefs.speaker,
+                "lang": prefs.lang, "speed": prefs.speed}
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             atomic_json.write_json(self._path, data)
@@ -150,6 +210,30 @@ class PlayerSettings:
         return cls._int_within(value, cls.PORT_MIN, cls.PORT_MAX)
 
     @staticmethod
+    def _url_valid(value) -> bool:
+        if not isinstance(value, str):
+            return False
+        try:
+            parse_server_address(value)
+        except ValueError:
+            return False
+        return True
+
+    @staticmethod
+    def _text_valid(value) -> bool:
+        return isinstance(value, str) and bool(value.strip())
+
+    @staticmethod
+    def _speaker_valid(value) -> bool:
+        return not isinstance(value, bool) and isinstance(value, int) and value >= 0
+
+    @classmethod
+    def _speed_valid(cls, value) -> bool:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        return cls.SPEED_MIN <= value <= cls.SPEED_MAX
+
+    @staticmethod
     def _host_valid(value) -> bool:
         return isinstance(value, str) and bool(value) and not any(c.isspace() for c in value)
 
@@ -159,3 +243,4 @@ class PlayerSettings:
         if isinstance(value, bool) or not isinstance(value, int):
             return False
         return low <= value <= high
+

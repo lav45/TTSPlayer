@@ -6,7 +6,7 @@ sources:
   - resource: ../../../tests/test_window_gui.py
   - resource: ../../../tests/gui_window_cases.py
   - resource: ../../../tests/test_player_e2e.py
-verified: 2026-12-18T23:58:29Z
+verified: 2026-12-19T14:53:11Z
 ---
 
 # GUI-тесты окна и e2e плеера
@@ -15,12 +15,12 @@ verified: 2026-12-18T23:58:29Z
 
 ## Окно: gui_window_cases.py и test_window_gui.py
 
-`tests/gui_window_cases.py` — случаи окна плеера поверх подменённого контроллера (`FakePlayer`, `FakeSettings`,
-`FakePrefs`, `FakeTextSpeaker`, `FakeMediaKeys`). Классы: `PlayerWindowTest`, `SettingsScreenTest`, `TextScreenTest`,
-`HotkeysTest`, `TrayMenuTest`, `TrayClickTest`, `MissingMechanismsTest`, `TrayFallbackTest`. Имя не `test_*.py`, поэтому
-`discover` модуль не подбирает. Без `GDK_BACKEND=broadway` и без `TTS_PLAYER_GUI_TESTS=1` модуль пропускается
-(`SkipTest`); с `TTS_PLAYER_GUI_TESTS=1` случаи идут на настоящем дисплее, только вручную. Значок XApp в случаях не
-создаётся; запасной `Gtk.StatusIcon` — только в `TrayFallbackTest`.
+`tests/gui_window_cases.py` — случаи окна плеера поверх подменённого контроллера (`FakePlayer`, `FakeTts` — голоса
+сервиса приходят по `answer()` теста, `FakePrefs`, `FakeTextSpeaker`, `FakeMediaKeys`). Классы: `PlayerWindowTest`,
+`SettingsScreenTest`, `TextScreenTest`, `HotkeysTest`, `TrayMenuTest`, `TrayClickTest`, `MissingMechanismsTest`,
+`TrayFallbackTest`. Имя не `test_*.py`, поэтому `discover` модуль не подбирает. Без `GDK_BACKEND=broadway` и без
+`TTS_PLAYER_GUI_TESTS=1` модуль пропускается (`SkipTest`); с `TTS_PLAYER_GUI_TESTS=1` случаи идут на настоящем дисплее,
+только вручную. Значок XApp в случаях не создаётся; запасной `Gtk.StatusIcon` — только в `TrayFallbackTest`.
 
 `tests/test_window_gui.py` (`WindowGuiTest`) запускает эти случаи:
 
@@ -36,7 +36,9 @@ verified: 2026-12-18T23:58:29Z
 
 `PlayerProcessCase` запускает процесс `tts_player` во временном окружении: свои `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`,
 `HOME` и сессионная шина `FakeBus` (настоящие плееры пользователя на паузу не ставятся). API плеера слушает свободный
-порт из `settings.json`; его адрес — `TTS_PLAYER_URL` для клиентов. Сессии и задачи приходят запросами `POST /session` и
-`POST /speak`, предложения — настоящим `bin/tts-player sink` (`POST /sentence`); результат проверяется по строкам stderr
-плеера. Задачи демону плеер пишет в `.claude-tts/queue` во временном `HOME`. Звук — короткие WAV, создаваемые
-`make_wav`.
+порт из `settings.json`; его адрес — `TTS_PLAYER_URL` для клиентов. Синтез — заглушка TTS сервиса `FakeTtsService`
+(`http.server` в процессе теста, её адрес — `tts_url` в `settings.json`): по умолчанию держит `POST /synthesize`, и
+предложения кладёт тест настоящим `bin/tts-player sink` (`POST /sentence`) с id задачи синтеза из строк журнала плеера
+`piece`/`whole`; с `answering` отвечает WAV — синтез идёт по-настоящему через процесс плеера. Сессии и задачи приходят
+запросами `POST /session` и `POST /speak`; результат проверяется по строкам stderr плеера. Звук — короткие WAV,
+создаваемые `make_wav`.

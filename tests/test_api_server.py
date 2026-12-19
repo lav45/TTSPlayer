@@ -18,7 +18,6 @@ from tts_player.api_server import (  # noqa: E402
 from tts_player.sentence_store import SentenceStore  # noqa: E402
 from tts_player.settings_error import SettingsError  # noqa: E402
 
-VOICE = {"persona": "nova", "speed": 1.5, "speed_method": "playback"}
 WAV = "tts_queue_S_ab_s0.wav"
 
 
@@ -57,9 +56,7 @@ class ApiServerTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.runtime = Path(tmp.name)
         self.player = FakePlayer()
-        self.voice = dict(VOICE)
-        self.api = ApiServer(self.player, SentenceStore(self.runtime), lambda: self.voice,
-                             on_main=lambda fn: fn())
+        self.api = ApiServer(self.player, SentenceStore(self.runtime), on_main=lambda fn: fn())
         self.addCleanup(self.api.stop)
         self.api.listen("127.0.0.1", 0)
         self.port = self.api.address[1]
@@ -118,10 +115,8 @@ class ApiServerTest(unittest.TestCase):
         self.assertEqual(("add", "s1", "/home/u/proj"), add)
         self.assertEqual("task", kind)
         self.assertEqual(reply["id"], task.id)
-        self.assertEqual(("привет", "s1", "proj", "nova", 1.5),
-                         (task.text, task.session_id, task.project, task.persona, task.speed))
+        self.assertEqual(("привет", "s1", "proj"), (task.text, task.session_id, task.project))
         self.assertNotIn("cwd", task.fields)
-        self.assertEqual("playback", task.fields["speed_method"])
         self.assertIsInstance(task.timestamp, float)
 
     def test_task_without_cwd_does_not_add_session(self) -> None:
@@ -136,10 +131,12 @@ class ApiServerTest(unittest.TestCase):
         self.assertEqual(("echo", 2.0), (task.persona, task.speed))
         self.assertNotIn("speed_method", task.fields)
 
-    def test_no_voice_leaves_task_as_is(self) -> None:
-        self.voice = None
+    def test_task_without_persona_gets_no_voice_fields(self) -> None:
+        """Голос — из настроек плеера: задача без persona уходит в плеер как есть."""
         self.post_json("/speak", {"text": "x", "session_id": "s"})
-        self.assertEqual("", self.tasks()[0].persona)
+        [task] = self.tasks()
+        self.assertEqual(("", 1.0), (task.persona, task.speed))
+        self.assertNotIn("speed_method", task.fields)
 
     def test_plain_text_goes_to_network_session(self) -> None:
         status, _ = self.request("/speak", "просто текст".encode(), content_type="text/plain")

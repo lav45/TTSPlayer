@@ -29,6 +29,30 @@ SUPERTONIC_PERSONA = {
 }
 
 
+def persona_voice(path: Path) -> dict:
+    """Голос активной персоны config.json для настроек плеера (PlayerSettings.import_voice):
+    voice ← voice_sherpa (непустая строка), speaker ← speaker_sherpa (целое ≥ 0; -1 claude-tts —
+    «по умолчанию»), speed ← speed (число). Чего нет или что не того вида — не входит; файла нет
+    или он битый — пусто."""
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+        persona = config["personas"][config["active_persona"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    if not isinstance(persona, dict):
+        return {}
+    voice = {}
+    if isinstance(persona.get("voice_sherpa"), str) and persona["voice_sherpa"]:
+        voice["voice"] = persona["voice_sherpa"]
+    speaker = persona.get("speaker_sherpa")
+    if isinstance(speaker, int) and not isinstance(speaker, bool) and speaker >= 0:
+        voice["speaker"] = speaker
+    speed = persona.get("speed")
+    if isinstance(speed, (int, float)) and not isinstance(speed, bool):
+        voice["speed"] = speed
+    return voice
+
+
 def player_config(config: dict, player: str) -> dict:
     """config с настройками плеера; исходный dict не меняется."""
     result = {**config, "mode": "queue", "player_command": [player, "sink"]}

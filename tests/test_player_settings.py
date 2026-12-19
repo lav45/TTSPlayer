@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tts_player.model import SpeechVoice
 from tts_player.settings_error import SettingsError
 from tts_player.player_settings import PlayerSettings, Prefs
 
@@ -172,14 +173,18 @@ class SaveTest(PlayerSettingsCase):
         self.assertEqual(self.settings.load(), Prefs(3))
         self.assertEqual(json.loads(self.path.read_text()),
                          {"tail": 3, "autoplay": True, "pause_others": True, "gap_ms": 3000,
-                          "listen_host": "127.0.0.1", "listen_port": 8737})
+                          "listen_host": "127.0.0.1", "listen_port": 8737,
+                          "tts_url": "http://127.0.0.1:8738", "voice": "supertonic-3",
+                          "speaker": 3, "lang": "ru", "speed": 1.7})
         self.assertEqual([p.name for p in self.dir.iterdir()], ["settings.json"])
 
     def test_pause_others_false_is_written(self):
         self.settings.save(Prefs(4, pause_others=False))
         self.assertEqual(json.loads(self.path.read_text()),
                          {"tail": 4, "autoplay": True, "pause_others": False, "gap_ms": 3000,
-                          "listen_host": "127.0.0.1", "listen_port": 8737})
+                          "listen_host": "127.0.0.1", "listen_port": 8737,
+                          "tts_url": "http://127.0.0.1:8738", "voice": "supertonic-3",
+                          "speaker": 3, "lang": "ru", "speed": 1.7})
 
     def test_listen_address_is_written_and_read_back(self):
         self.settings.save(Prefs(listen_host="0.0.0.0", listen_port=9000))
@@ -239,6 +244,59 @@ class SaveTest(PlayerSettingsCase):
             with self.assertRaises(TypeError):
                 self.settings.save(Prefs(3))
         self.assertEqual(list(self.dir.iterdir()), [])
+
+
+class VoiceTest(PlayerSettingsCase):
+    """Голос озвучки и адрес TTS сервиса (К5): голос, говорящий, язык, скорость."""
+
+    def test_defaults_are_installed_supertonic_voice_and_local_service(self):
+        prefs = self.settings.load()
+        self.assertEqual(SpeechVoice("supertonic-3", 3, "ru", 1.7), prefs.speech_voice)
+        self.assertEqual("http://127.0.0.1:8738", prefs.tts_url)
+
+    def test_saved_voice_is_read_back(self):
+        prefs = Prefs(voice="other", speaker=1, lang="en", speed=2.25,
+                      tts_url="http://10.0.0.2:9000")
+        self.settings.save(prefs)
+        self.assertEqual(prefs, self.settings.load())
+
+    def test_bad_voice_values_are_defaults_with_warning(self):
+        defaults = Prefs()
+        for key, value in (("voice", ""), ("voice", 3), ("speaker", -1), ("speaker", True),
+                           ("lang", ""), ("speed", 0.4), ("speed", 4.5), ("speed", "2"),
+                           ("tts_url", "http://h:1/path"), ("tts_url", 5)):
+            with self.subTest(key=key, value=value):
+                prefs = self.load_warned(json.dumps({key: value}))
+                self.assertEqual(getattr(defaults, key), getattr(prefs, key))
+
+    def test_bad_voice_values_are_not_saved(self):
+        for prefs in (Prefs(voice=""), Prefs(speaker=-1), Prefs(lang=""), Prefs(speed=5.0),
+                      Prefs(tts_url="ftp://h:1")):
+            with self.subTest(prefs=prefs), self.assertRaises(SettingsError):
+                self.settings.save(prefs)
+        self.assertFalse(self.path.exists())
+
+
+class ImportVoiceTest(PlayerSettingsCase):
+    """Первый запуск: голос, говорящий и скорость — из активной персоны claude-tts."""
+
+    def test_without_voice_in_file_persona_values_are_saved(self):
+        self.write_raw('{"tail": 7}')
+        self.settings.import_voice({"voice": "supertonic-2", "speaker": 5, "speed": 1.5})
+        self.assertEqual(Prefs(7, voice="supertonic-2", speaker=5, speed=1.5), self.settings.load())
+
+    def test_saved_voice_is_not_replaced(self):
+        self.settings.save(Prefs(voice="mine"))
+        self.settings.import_voice({"voice": "supertonic-2"})
+        self.assertEqual("mine", self.settings.load().voice)
+
+    def test_persona_speed_out_of_range_is_not_taken(self):
+        self.settings.import_voice({"voice": "supertonic-2", "speed": 9})
+        self.assertEqual(Prefs(voice="supertonic-2"), self.settings.load())
+
+    def test_no_file_and_no_persona_values_writes_nothing(self):
+        self.settings.import_voice({})
+        self.assertFalse(self.path.exists())
 
 
 if __name__ == "__main__":

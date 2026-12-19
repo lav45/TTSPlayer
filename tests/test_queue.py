@@ -196,7 +196,7 @@ class MessageQueueTest(unittest.TestCase):
         """Число предложений известно: сообщение завершено, когда у его последней задачи
         есть все индексы 0…n−1, — без предложения следующей задачи."""
         message = self.message("t1")
-        message.sentence_count = 3
+        message.speech = ["…"] * 3
         self.queue.add(self.sentence(1, "t1", 0))
         self.queue.add(self.sentence(2, "t1", 2))
         self.assertFalse(self.queue.is_complete(message))
@@ -207,7 +207,7 @@ class MessageQueueTest(unittest.TestCase):
         """Пауза демона: проход bb начат с оборванного предложения 1 — дубль индекса 1 не
         мешает, индексы считаются по всем проходам задачи."""
         message = self.message("t1")
-        message.sentence_count = 3
+        message.speech = ["…"] * 3
         for recv_ns, index, token in ((1, 0, "aa"), (2, 1, "aa"), (4, 1, "bb")):
             self.queue.add(self.sentence(recv_ns, "t1", index, token=token))
         self.assertFalse(self.queue.is_complete(message))
@@ -217,13 +217,13 @@ class MessageQueueTest(unittest.TestCase):
     def test_zero_sentences_is_complete_at_once(self):
         """Пустой текст: демон не синтезирует ничего, ждать нечего."""
         message = self.message("t1")
-        message.sentence_count = 0
+        message.speech = ["…"] * 0
         self.assertTrue(self.queue.is_complete(message))
 
     def test_indices_count_only_for_last_task(self):
         """Переозвучка: предложения прежней задачи новую не завершают."""
         message = self.message("t1")
-        message.sentence_count = 1
+        message.speech = ["…"] * 1
         self.queue.add(self.sentence(1, "t1", 0))
         self.queue.link(message, "t2")
         self.assertFalse(self.queue.is_complete(message))
@@ -590,7 +590,7 @@ class SnapshotTest(unittest.TestCase):
         self.add(1, task="t1")
         first, = self.queue.messages
         first.text = "текст"
-        first.starts = [0]
+        first.speech = ["Раз."]
         first.pieces = {"t1": 0}
         self.queue.mark_heard(first)
         snapshot = self.queue.release()
@@ -652,7 +652,7 @@ class SnapshotTest(unittest.TestCase):
         """Выход посреди сообщения: доигранные предложения удалены, но пришли — после
         перезапуска сообщение завершено по числу предложений."""
         message = self.message("t1")
-        message.sentence_count = 2
+        message.speech = ["…"] * 2
         self.queue.add(self.sentence(1, "t1", 0))
         self.queue.add(self.sentence(2, "t1", 1))
         with mock.patch.object(MessageQueue, "_duration", return_value=1.0):
@@ -665,7 +665,7 @@ class SnapshotTest(unittest.TestCase):
 
     def test_forget_audio_forgets_played_indices(self):
         message = self.message("t1")
-        message.sentence_count = 2
+        message.speech = ["…"] * 2
         self.queue.add(self.sentence(1, "t1", 0))
         self.queue.add(self.sentence(2, "t1", 1))
         with mock.patch.object(MessageQueue, "_duration", return_value=1.0):

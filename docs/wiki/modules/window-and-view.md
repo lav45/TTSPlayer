@@ -6,23 +6,25 @@ sources:
   - resource: ../../../tts_player/window.py
   - resource: ../../../tts_player/view.py
   - resource: ../../../tts_player/__main__.py
-verified: 2026-12-19T00:00:01Z
+verified: 2026-12-19T14:53:11Z
 ---
 
 # Окно, представление и запуск
 
 ## Запуск
 
-`__main__.py` разбирает аргументы (`--audio-sink`, `--tts-config-dir`, `--settings-file`, `--tts-python`, `--no-gui`,
-`--show`, `--tray`, `--foreground`) и собирает процесс. `session ...` в первом аргументе уходит в
+`__main__.py` разбирает аргументы (`--audio-sink`, `--tts-config-dir`, `--settings-file`, `--no-gui`, `--show`,
+`--tray`, `--foreground`) и собирает процесс. `session ...` в первом аргументе уходит в
 [session_command](player-api.md).
 
 Порядок: каталог состояния ([runtime_dir](settings-and-runtime.md)); запуск из терминала без `--foreground` — в фон
-([Background](settings-and-runtime.md)); интерпретатор claude-tts; единственный экземпляр (`Instance`); проверка
-графической сессии (без неё выход 1, если нет `--no-gui`). Затем создаются общие на процесс `OutputIdle`,
-`DictationGate`, `DictationWatch` (только Linux с `pactl`), `Player` с `SentenceCounter`, `DaemonQueue`, `Sessions`;
-настройки применяются до `start()`, API слушает адрес из настроек. С окном создаются `TextSpeaker`, `PlayerWindow`,
-`TrayIcon` и `MediaKeys` (главный цикл `Gtk.main`); с `--no-gui` — `GLib.MainLoop`.
+([Background](settings-and-runtime.md)); единственный экземпляр (`Instance`); проверка графической сессии (без неё выход
+1, если нет `--no-gui`). Затем настройки: первый запуск переносит голос персоны claude-tts (`import_voice`, каталог —
+`--tts-config-dir`), из них — `TtsClient` по `tts_url` и [Synthesizer](synthesis-and-storage.md); общие на процесс
+`OutputIdle`, `DictationGate`, `DictationWatch` (только Linux с `pactl`), `Player` с `Synthesizer`, `SentenceSplitter`,
+`Sessions`; настройки применяются до `start()`, API слушает адрес из настроек. С окном создаются `TextSpeaker` (тот же
+`Synthesizer`), `PlayerWindow` (тот же `TtsClient`), `TrayIcon` и `MediaKeys` (главный цикл `Gtk.main`); с `--no-gui` —
+`GLib.MainLoop`.
 
 `run` ставит выход по SIGTERM, SIGINT и SIGHUP; при выходе сначала `TextSpeaker.shutdown`, затем `Player.shutdown`
 (сообщения сохраняются). Нет сессионной шины D-Bus — плеер работает без паузы других плееров и без медиакнопок.
@@ -40,12 +42,15 @@ verified: 2026-12-19T00:00:01Z
 
 `PlayerWindow` (`window.py`) — три экрана в `Gtk.Stack`:
 
-- `main` — служебные значки («Настройки», «Озвучить свой текст»), дерево сессий, ползунок позиции (`SeekSlider`), время,
-  ⏹, play/pause и ⏩. Клик по закрытой папке открывает сессию, по открытой — закрывает; папку перетаскивают за заголовок;
-  ссылка «[ удалить ]» после подтверждения вызывает `Player.remove_session`.
-- `settings` — хвост очереди, голос и скорость, пауза других плееров и её тишина (показаны, только если есть MPRIS),
-  адрес и порт API; «Сохранить» пишет в [PlayerSettings и DaemonSettings](settings-and-runtime.md) и остаётся на экране,
-  итог показан внизу.
+- `main` — служебные значки («Настройки», «Озвучить свой текст»), дерево сессий, ползунок позиции (`SeekSlider`), строка
+  сбоя синтеза (`PlayerState.error`, пока она есть), время, ⏹, play/pause и ⏩. Клик по закрытой папке открывает сессию,
+  по открытой — закрывает; папку перетаскивают за заголовок; ссылка «[ удалить ]» после подтверждения вызывает
+  `Player.remove_session`.
+- `settings` — голос, скорость, хвост очереди, пауза других плееров и её тишина (показаны, только если есть MPRIS),
+  адрес и порт API. Голоса — `TtsClient.voices` в фоновом потоке при каждом входе (до ответа — голос настроек; ответ
+  прежнего входа и после уничтожения окна не показывается); голоса настроек нет — выбран тот, которым звучит синтез
+  (`pick_voice`), и строка об этом; сбой — строка причины. «Сохранить» пишет [PlayerSettings](settings-and-runtime.md)
+  (говорящий, язык и `tts_url` — из файла как есть), применяет к плееру и остаётся на экране, итог показан внизу.
 - `text` — «Озвучка текста»: поле ввода, ползунок, ошибка, play/pause, мусорка «Очистить»; звучащее предложение
   подсвечено. Вход на экран — как переход в другую сессию: главный плеер на паузе и сам не начинает.
 

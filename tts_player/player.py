@@ -10,26 +10,23 @@ gi.require_version("GLib", "2.0")
 from gi.repository import GLib  # noqa: E402
 
 from tts_player.api_server import ApiServer  # noqa: E402
-from tts_player.daemon_queue import DaemonQueue  # noqa: E402
-from tts_player.daemon_settings import ActiveVoice, DaemonSettings  # noqa: E402
 from tts_player.dictation_gate import DictationGate  # noqa: E402
-from tts_player.model import UNKNOWN_TASK, HookTask, Message, Sentence  # noqa: E402
+from tts_player.model import UNKNOWN_TASK, HookTask, Message, Sentence, SpeechVoice  # noqa: E402
 from tts_player.mpris_pause import MprisPause  # noqa: E402
 from tts_player.output_idle import OutputIdle  # noqa: E402
 from tts_player.playback import Playback  # noqa: E402
 from tts_player.player_settings import Prefs  # noqa: E402
 from tts_player.queue import MessageQueue, QueueSnapshot, TaskOrder  # noqa: E402
 from tts_player.saved_messages import SavedMessages  # noqa: E402
-from tts_player.sentence_counter import SentenceCounter  # noqa: E402
+from tts_player.sentence_splitter import SentenceSplitter  # noqa: E402
 from tts_player.sentence_store import SentenceStore  # noqa: E402
 from tts_player.sessions import Session, Sessions  # noqa: E402
-from tts_player.settings_error import SettingsError  # noqa: E402
+from tts_player.speech_text import speech_sentences  # noqa: E402
+from tts_player.synthesizer import Synthesizer  # noqa: E402
 
 log = logging.getLogger("tts_player.player")
 
 Status = Literal["playing", "paused", "stopped", "idle"]
-
-LOGGED_TEXT_CHARS = 80  # столько знаков текста задачи в строке о сбое её записи
 
 
 @dataclass(frozen=True)
@@ -47,6 +44,7 @@ class PlayerState:
     sessions: list[Session]  # порядок списка (Sessions.sessions)
     active: str | None  # активная сессия; None — не выбрана
     autoplay: bool = True  # кнопка автовоспроизведения ⏩: последний apply_prefs
+    error: str = ""  # последний сбой синтеза; "" — нет или следующее предложение уже готово
 
 
 class Player:
@@ -62,7 +60,7 @@ class Player:
 
     Длина истории — по фокусу (_focused): у очереди активной сессии фокус — пока
     текущее звучит, стоит на паузе или выбрано и не запущено (stopped), а в idle — пока есть
-    отданный демону в этом запуске ответ, до которого дойдёт автопереход (новее текущего,
+    отданный в синтез в этом запуске ответ, до которого дойдёт автопереход (новее текущего,
     ещё не завершён); у закрытых папок фокуса нет. Без фокуса очередь режется до tail
     (MessageQueue.trim): старшие — прослушанные, непрослушанные, отложенные — удаляются с
     файлами; текущее места в tail не занимает и остаётся. С фокусом сообщения новее курсора
@@ -87,33 +85,37 @@ class Player:
     когда звук пошёл (Playback.on_started); повтор, упавший до звука, — тот же отказ.
 
     Сессии (Sessions, вход «сессии»): у каждой сессии из списка своя MessageQueue — свой
-    хвост, — все над одним TaskOrder: демон синтезирует задачи всех сессий по одной.
+    хвост, — все над одним TaskOrder: Synthesizer синтезирует задачи всех сессий по одной.
     Курсор ходит по очереди активной сессии (_queue); нет активной — по пустой очереди.
     Предложение (13) идёт в очередь, которой принадлежит его задача (MessageQueue.owns);
     чужое предложение удаляет играемая очередь.
 
     Сообщение заводит задача хука (контракт (11)) своей сессии: сессия активна и свой текст не
-    звучит — задача сразу уходит в очередь демона (12), иначе сообщение отложено (deferred) —
-    только текст; сессии нет в списке — задача удалена. Число предложений текста
-    (sentence_count, по нему конец сообщения — MessageQueue.is_complete) считает
-    SentenceCounter один раз на сообщение; ответ асинхронный (_on_count), и пришедший после
+    звучит — текст сразу уходит в синтез (Synthesizer, TTS сервис К5), иначе сообщение отложено
+    (deferred) — только текст; сессии нет в списке — задача удалена. Предложения текста для
+    синтеза (Message.speech, по их числу конец сообщения — MessageQueue.is_complete) делит
+    SentenceSplitter один раз на сообщение; ответ асинхронный (_on_split), и пришедший после
     конца полученного завершает ожидающее сообщение. Сообщение с текстом — в конец своей
-    очереди, ещё без звука; предложения приходят по id задачи демона (13). Начало
-    проигрывания (_start: play/pause, автопереход) отложенного сообщения отдаёт
-    его текст демону текущим голосом; сообщения, которое демон уже не озвучивает, — сверяет
-    его голос с текущим из config.json: устарел — кэш удаляется и текст уходит в демон
-    заново (переозвучка). В обоих случаях сообщение играет по мере прихода предложений, как
-    растущее. Сообщение без звука (не отложенное) переозвучивает только команда пользователя;
-    автозапуск его пропускает (прослушано).
-    Текст по предложениям (_feed): когда деление текста известно (счётчик), демону уходит по
-    одному предложению на задачу, и у каждого сообщения — запись, какое предложение какой
-    задачей отдано (Message.pieces). Текущему, пока оно играет или стоит на паузе, — следующее
-    неотданное, как только демон озвучил предыдущее: в работе у демона не больше одного его
-    предложения. Новому ответу открытой сессии, пока плеер ведёт сам, — только первое
-    предложение; следующему за текущим отложенному — тоже. Остальное ждёт, пока сообщение не
-    станет текущим. Ушёл с дорожки — её предложения больше не отдаются, демон договаривает одно;
-    вернулся — с первого неотданного. Счётчика нет или он сломался — текст уходит разом, как
-    раньше.
+    очереди, ещё без звука; предложения приходят по id задачи синтеза (take_sentence). Начало
+    проигрывания (_start: play/pause, автопереход) отложенного сообщения отдаёт его текст в
+    синтез голосом настроек (apply_prefs); сообщения, которое синтез уже не озвучивает, —
+    сверяет его голос с голосом настроек: другой голос, говорящий, язык или скорость, или синтез
+    его предложения сорвался (Message.failed) — кэш удаляется и текст уходит в синтез заново
+    (переозвучка). В обоих случаях сообщение играет по мере прихода предложений, как растущее.
+    Сообщение без звука (не отложенное) переозвучивает только команда пользователя; автозапуск
+    его пропускает (прослушано).
+    Текст по предложениям (_feed): когда деление текста известно, в синтез уходит по одному
+    предложению на задачу, и у каждого сообщения — запись, какое предложение какой задачей
+    отдано (Message.pieces). Текущему, пока оно играет или стоит на паузе, — следующее
+    неотданное, как только синтез озвучил предыдущее: в работе не больше одного его
+    предложения, первое звучит, пока синтезируется второе. Новому ответу открытой сессии, пока
+    плеер ведёт сам, — только первое предложение; следующему за текущим отложенному — тоже.
+    Остальное ждёт, пока сообщение не станет текущим. Ушёл с дорожки — её предложения больше не
+    отдаются, синтез договаривает одно; вернулся — с первого неотданного. Деления ещё нет (play
+    раньше ответа SentenceSplitter) или нет делителя — текст уходит в синтез разом.
+    Сбой синтеза (TTS сервис не ответил или ошибся, _on_synthesis_failed) — предложение не
+    звучит и считается готовым (Message.failed), в снимке для окна — строка error до следующего
+    готового предложения; дозвучавшее со сбоем сообщение не прослушано.
 
     Пауза других плееров (pause, контракт (9')): плеер начал звучать (_speaking стал True) —
     pause.pause_playing, и звук ждёт ответа: кто-то встал на паузу — первый звук через
@@ -155,19 +157,19 @@ class Player:
 
     def __init__(self, runtime_dir: Path, audio_sink: str | None,
                  pause: MprisPause | None = None, *,
-                 daemon_queue: DaemonQueue,
-                 daemon_settings: DaemonSettings,
+                 synthesizer: Synthesizer,
                  sessions: Sessions,
-                 sentence_counter: SentenceCounter | None = None,
+                 splitter: SentenceSplitter | None = None,
                  output: OutputIdle | None = None,
                  dictation: DictationGate | None = None) -> None:
         """pause None — других плееров не трогать; плеер её владелец (останавливает в shutdown);
-        daemon_queue — очередь демона (контракт (12)), daemon_settings — текущий голос для
-        переозвучки; sessions — список сессий, уже загруженный: его сессиям очереди заводятся
-        здесь, а сообщения прошлого запуска раскладывает по ним start(). Вход плеера — HTTP API
-        (ApiServer, слушает с первого listen()): задачи, предложения и запросы сессий;
-        sentence_counter — счётчик предложений, плеер его владелец (останавливает в shutdown);
-        None — число предложений неизвестно, конец сообщения по запасным признакам;
+        synthesizer — синтез сообщений через TTS сервис, плеер его владелец (останавливает в
+        shutdown), голос — из настроек (apply_prefs); sessions — список сессий, уже
+        загруженный: его сессиям очереди заводятся здесь, а сообщения прошлого запуска
+        раскладывает по ним start(). Вход плеера — HTTP API (ApiServer, слушает с первого
+        listen()): задачи, предложения и запросы сессий; splitter — деление текста на
+        предложения, плеер его владелец (останавливает в shutdown); None — деления нет, текст
+        уходит в синтез разом, конец сообщения по запасным признакам;
         output — простой вывода, общий со своим текстом (Playback), None — без тишины
         пробуждения; dictation — ворота диктовки, общие со своим текстом, None — без них;
         владелец — процесс, плеер только подписывается."""
@@ -177,7 +179,8 @@ class Player:
         # тишина перед первым словом, если кто-то встал на паузу, и тишина плеера, после
         # которой другие продолжают (apply_prefs)
         self._gap_ms = defaults.gap_ms
-        self._task_order = TaskOrder()  # общий порядок задач демона для очередей сессий
+        self._voice = defaults.speech_voice
+        self._task_order = TaskOrder()  # общий порядок задач синтеза для очередей сессий
         self._sessions = sessions
         # по session_id, сессии из Sessions; нет активной — курсор ходит по пустой
         self._queues = {session.id: self._new_queue() for session in sessions.sessions}
@@ -189,13 +192,13 @@ class Player:
         self._store = SentenceStore(runtime_dir)
         self._saved = SavedMessages(Path(runtime_dir) / "tts-player" / "messages.json",
                                     self._store.store)
-        self._daemon_queue = daemon_queue
-        self._daemon_settings = daemon_settings
-        self._counter = sentence_counter
-        if sentence_counter is not None:
-            sentence_counter.on_broken = self._on_counter_broken
-        self._api = ApiServer(self, self._store, self._network_voice)
+        self._synthesizer = synthesizer
+        synthesizer.on_sentence = self.take_sentence
+        synthesizer.on_failed = self._on_synthesis_failed
+        self._splitter = splitter
+        self._api = ApiServer(self, self._store)
         self._status: Status = "idle"
+        self._error = ""  # последний сбой синтеза (PlayerState.error)
         self._current: Message | None = None
         self._stopped: Message | None = None  # снят кнопкой ⏹: сам не начинается (stop)
         # Позиция, с которой запущен _file (без файла — курсор); _file_base — начало
@@ -222,7 +225,7 @@ class Player:
         self._pause_others = defaults.pause_others  # флажок паузы других (apply_prefs)
         # кнопка ⏩: отжата — новые сессии и ввод текста в сессии её не открывают (apply_prefs)
         self._autoplay = defaults.autoplay
-        # Отданные демону в этом запуске (_send) и ещё живые в очередях: только они, пока
+        # Отданные в синтез в этом запуске (_send) и ещё живые в очередях: только они, пока
         # синтезируются, дают фокус в idle (_focused); восстановленные из messages.json — нет
         self._sent_in_run: set[Message] = set()
         self._dictation = dictation
@@ -232,7 +235,8 @@ class Player:
 
     def apply_prefs(self, prefs: Prefs) -> None:
         """Настройки плеера: хвост очереди каждой сессии, флажок
-        паузы других плееров, тишина до и после речи; играющее не трогается. Флажок снят —
+        паузы других плееров, тишина до и после речи, голос озвучки (новые задачи синтеза и
+        переозвучка при начале проигрывания); играющее не трогается. Флажок снят —
         другие продолжают сразу, звук без тишины (_follow_status); поставлен — пауза со
         следующего начала речи. Новая тишина — с ближайшего таймера. Очереди без
         фокуса режутся до нового tail сразу, с фокусом — хвост начатых постепенно
@@ -242,6 +246,7 @@ class Player:
         self._autoplay = prefs.autoplay
         self._pause_others = prefs.pause_others
         self._gap_ms = prefs.gap_ms
+        self._voice = prefs.speech_voice
         for queue in [*self._queues.values(), self._no_session]:
             queue.tail = prefs.tail
         self._changed()
@@ -261,15 +266,10 @@ class Player:
         return {"active": self._sessions.active,
                 "sessions": [{"id": s.id, "project": s.project} for s in self._sessions.sessions]}
 
-    def _network_voice(self) -> dict | None:
-        """Голос задачи из сети без persona — текущий голос плеера; config.json не читается —
-        None (строка в журнал), демон возьмёт голос сам. Зовётся из потока сервера: только
-        чтение файла."""
-        try:
-            return self._daemon_settings.active_voice().fields
-        except SettingsError as e:
-            log.warning("сеть: голос не прочитан, задача без голоса: %s", e)
-            return None
+    @property
+    def voice(self) -> SpeechVoice:
+        """Голос озвучки из настроек (последний apply_prefs): им же синтезируется свой текст."""
+        return self._voice
 
     def hold(self) -> None:
         """Свой текст начал звучать: playing → paused с запомненной позицией; пока держит,
@@ -320,14 +320,14 @@ class Player:
         Поздние предложения восстановленных задач — их, а не чужие; файлы store/, на которые
         сообщения не ссылаются, удаляет SentenceStore. Сам плеер ничего не начинает: открытая папка
         ждёт (idle, текущего нет), восстановленные очереди без фокуса режутся до tail; новые ответы
-        играют как обычно. Восстановленным без деления текста (файл прошлой версии) оно
-        запрашивается."""
+        играют как обычно. Деление текста на предложения в messages.json не хранится —
+        восстановленным оно запрашивается заново (та же функция — то же деление)."""
         self._restore(self._saved.load())
         self._trim_history()
         for queue in self._queues.values():
             for message in queue.messages:
-                if message.starts is None:
-                    self._count(message)
+                if message.speech is None:
+                    self._split(message)
         self._store.start(self._store_files())
         self._changed()
 
@@ -447,84 +447,89 @@ class Player:
         любой клиент; сессию клиент добавляет раньше — POST /session add или cwd задачи). Сессии
         нет в списке — задача удалена (строка «dropped»). Иначе (строка «chars» — её читает e2e)
         сообщение с её текстом — в конец очереди сессии, ещё без звука; сессия активна и
-        плеер ведёт сам (признак _leads_itself: свой текст не звучит и его экран закрыт) — с ответом счётчика демону уйдёт первое предложение (_feed), а
-        без счётчика поля задачи как есть уходят в очередь демона; иначе сообщение
-        отложено (строка «deferred») до play/pause. Деление текста запрашивается после
-        отправки (сбой счёта её не задерживает), и у отложенного тоже: текст не меняется и
-        при переозвучке."""
+        плеер ведёт сам (признак _leads_itself: свой текст не звучит и его экран закрыт) — с
+        делением текста в синтез уйдёт первое предложение (_feed), а без делителя текст уходит
+        в синтез разом; иначе сообщение отложено (строка «deferred») до play/pause. Деление
+        текста запрашивается и у отложенного: текст не меняется и при переозвучке. Голос и
+        скорость задачи хука не используются: голос — из настроек плеера."""
         session_id = task.session_id
         if not self._sessions.has(session_id):
             log.info("task %s %s dropped: not in list", task.id, session_id)
             return
         log.info("task %s %s %d chars", task.id, session_id, len(task.text))
         message = Message(session_id, project=task.project, text=task.text,
-                          persona=task.persona, speed=task.speed, received_at=task.timestamp)
+                          received_at=task.timestamp)
         queue = self._queues[session_id]
         queue.append(message)
         if session_id == self._sessions.active and self._leads_itself():
-            if self._splits():
+            if self._splitter is not None:
                 message.sent = False  # первое предложение — с делением текста (_feed)
-                message.fields = task.fields
             else:
-                self._send(queue, message, task.fields, f"задача хука {task.id}")
+                self._send(queue, message, f"задача хука {task.id}")
         else:
             message.sent = False
             message.deferred = True
             log.info("task %s %s deferred", task.id, session_id)
-        self._count(message)  # после отправки: сбой счёта задачу демону не задерживает
+        self._split(message)
         self._changed()
 
-    def _send(self, queue: MessageQueue, message: Message, fields: dict, origin: str) -> None:
-        """Задача демону для message очереди queue; отложенное перестаёт им быть. Сбой
-        записи — сообщение «не отправлено» и строка в журнал с origin и началом текста:
-        задача не теряется молча."""
-        task_id = self._daemon_queue.put(fields)
-        message.sent = task_id is not None
-        if task_id is None:
-            log.warning("%s не отправлена в демон: %.*s", origin, LOGGED_TEXT_CHARS,
-                        message.text or "")
-            return
+    def _send(self, queue: MessageQueue, message: Message, origin: str) -> None:
+        """Весь текст message очереди queue — в синтез одной задачей голосом настроек;
+        отложенное перестаёт им быть. Деления ещё нет — текст делится здесь той же функцией.
+        Произносить нечего — задачи нет, ждать нечего (sent False), строка в журнал с origin."""
         message.deferred = False
+        message.voice = self._voice
+        sentences = (message.speech if message.speech is not None
+                     else speech_sentences(message.text or ""))
+        if not sentences:
+            message.sent = False
+            log.info("%s %s: произносить нечего", origin, message.session_id)
+            return
+        task_id = self._synthesizer.put(sentences, self._voice, message.session_id)
+        log.info("whole %s %d %s", message.session_id, len(sentences), task_id)
+        message.sent = True
         queue.link(message, task_id)
         self._sent_in_run.add(message)
 
-    def _splits(self) -> bool:
-        """Деление текста будет: счётчик есть и не сломан."""
-        return self._counter is not None and self._counter.available
-
-    def _on_counter_broken(self) -> None:
-        """Счётчик сломался: новые ответы, ждавшие деления текста, чтобы отдать демону первое
-        предложение, уходят демону целиком с полями своей задачи хука."""
-        for queue in self._queues.values():
-            for message in queue.messages:
-                if (message.fields is not None and not message.task_ids
-                        and message.starts is None):
-                    self._send(queue, message, message.fields, "ответ без деления текста")
-        self._changed()
-
-    def _count(self, message: Message) -> None:
-        """Запрос числа предложений текста message; ответ — в _on_count. Без счётчика или
-        текста — ничего: число остаётся неизвестным."""
-        if self._counter is None or message.text is None:
+    def _split(self, message: Message) -> None:
+        """Запрос деления текста message на предложения; ответ — в _on_split. Без делителя или
+        текста — ничего: деление остаётся неизвестным."""
+        if self._splitter is None or message.text is None:
             return
-        self._counter.count(message.text,
-                            lambda count, starts: self._on_count(message, count, starts))
+        self._splitter.split(message.text, lambda speech: self._on_split(message, speech))
 
-    def _on_count(self, message: Message, count: int, starts: list[int]) -> None:
-        """Число предложений и их позиции пришли: дальше текст — по предложениям (_feed), если
-        разом он демону не отдавался. Текущее, доигранное до конца полученного и ждущее
-        предложения, могло этим завершиться: тогда — конец сообщения."""
-        message.sentence_count = count
-        message.starts = starts
+    def _on_split(self, message: Message, speech: list[str]) -> None:
+        """Предложения текста пришли: дальше текст — по предложениям (_feed), если разом он в
+        синтез не отдавался. Текущее, доигранное до конца полученного и ждущее предложения,
+        могло этим завершиться: тогда — конец сообщения."""
+        message.speech = speech
         if message is self._current:
             self._end_if_waiting()
         self._changed()
 
+    def _on_synthesis_failed(self, task_id: str, index: int, reason: str) -> None:
+        """Synthesizer: предложение index задачи task_id не синтезировано. Предложение не
+        звучит и считается готовым (Message.failed: индекс текста у задачи предложения, индекс
+        задачи у последней задачи всего текста), сообщение с ним не прослушано; строка error —
+        в снимок для окна. Задача ничья (сообщение ушло из очереди, переозвучено) — только
+        строка error."""
+        self._error = reason
+        for queue in self._queues.values():
+            message = queue.message_of(task_id)
+            if message is None:
+                continue
+            if task_id in message.pieces:
+                message.failed.add(message.pieces[task_id])
+            elif task_id == queue.task_of(message):
+                message.failed.add(index)
+            if message is self._current:
+                self._end_if_waiting()
+        self._changed()
+
     def shutdown(self) -> None:
-        """Выход процесса: другие плееры продолжают сразу, без тишины; счётчик
-        предложений остановлен; сообщения — в messages.json для следующего запуска (файлы
-        непрослушанных остаются в store/, прослушанных — удаляются), вместе с id их задач:
-        предложения, пришедшие после выхода, — их."""
+        """Выход процесса: другие плееры продолжают сразу, без тишины; деление текста и синтез
+        остановлены; сообщения — в messages.json для следующего запуска (файлы
+        непрослушанных остаются в store/, прослушанных — удаляются), вместе с id их задач."""
         self._shut = True
         self._api.stop()  # первым: новые запросы плеер уже не меняют
         if self._gap_id:
@@ -535,8 +540,9 @@ class Player:
         if self._pause is not None:
             self._pause.resume()
             self._pause.stop()
-        if self._counter is not None:
-            self._counter.stop()
+        if self._splitter is not None:
+            self._splitter.stop()
+        self._synthesizer.stop()
         position = self._now()
         self._halt()
         self._saved.save(self._release(position))
@@ -562,7 +568,7 @@ class Player:
         sessions = self._sessions.sessions
         return PlayerState(self._status, current, self._now(), length,
                            messages, self._output_down, lengths,
-                           sessions, self._sessions.active, self._autoplay)
+                           sessions, self._sessions.active, self._autoplay, self._error)
 
     def toggle_play_pause(self) -> None:
         """Кнопка play/pause: playing — пауза с запомненной позицией; paused — с неё дальше;
@@ -666,12 +672,13 @@ class Player:
         self._output_down = False
 
     def take_sentence(self, sentence: Sentence) -> None:
-        """Предложение пришло через API (POST /sentence от `tts-player sink` демона) и уже лежит в
-        store/. Предложение — в очередь, которой принадлежит его задача; ничья — играемой, она
-        удаляет его как чужое. Предложение другой сессии не играет, но может завершить
+        """Предложение синтезировано (Synthesizer; или пришло через API, POST /sentence) и уже
+        лежит в store/; строки error больше нет: синтез снова идёт. Предложение — в очередь,
+        которой принадлежит его задача; ничья — играемой, она удаляет его как чужое. Предложение другой сессии не играет, но может завершить
         ожидающее текущее: порядок задач общий. Предложение без id задачи (обёртка не нашла
-        current_message в playback.json демона) относится к задаче своего прохода синтеза, если
+        current_message в playback.json демона claude-tts) относится к задаче своего прохода синтеза, если
         у какого-то сообщения уже есть предложение с той же меткой прохода."""
+        self._error = ""
         sentence = self._claim_unknown(sentence)
         queue = next((q for q in self._queues.values() if q.owns(sentence.task_id)), self._queue)
         current = self._current
@@ -758,7 +765,10 @@ class Player:
         if not self._queue.is_complete(current):
             return  # ждём предложение: статус playing, звук молчит
         log.info("ended %s %s", current.session_id, self._queue.task_of(current))
-        self._queue.mark_heard(current)
+        if current.failed:
+            log.info("не прослушано: синтез предложений %s сорвался", sorted(current.failed))
+        else:
+            self._queue.mark_heard(current)
         if not self._starts_by_itself():
             self._stop_after(current)
             return
@@ -781,7 +791,7 @@ class Player:
         return self._leads_itself()
 
     def _leads_itself(self) -> bool:
-        """Плеер ведёт сам, новое отдаётся демону сразу: свой текст не звучит (нет удержания)
+        """Плеер ведёт сам, новое отдаётся в синтез сразу: свой текст не звучит (нет удержания)
         и экран своего текста закрыт. Единственное место
         этого условия: по нему _starts_by_itself решает переходы, а take_task — отправку
         или отсрочку задачи."""
@@ -816,7 +826,7 @@ class Player:
         сообщение входит в хвост; отложенное или с устаревшим кэшем — озвучка с начала.
         requested — команда пользователя (play/pause); только она переозвучивает
         сообщение без звука, автозапуск его пропускает (_play_at: прослушано, дальше
-        следующее), кроме отложенного: его текст демону ещё не отдавался."""
+        следующее), кроме отложенного: его текст в синтез ещё не отдавался."""
         self._queue.start(message)
         self._current = message
         self._stopped = None
@@ -826,12 +836,11 @@ class Player:
         self._play_at(position)
 
     def _voice_if_due(self, message: Message, requested: bool) -> bool:
-        """Сообщение, которое демон уже не озвучивает (is_complete), с голосом, отличным от
-        текущего, или без звука (отложенное — всегда, прочее — только requested): файлы
-        удалены, текст — в демон текущим голосом. True — озвучка начата (и при сбое записи
-        задачи: старого звука уже нет). Сбой чтения config.json — кэш считается актуальным,
-        строка в журнал; отложенное тогда остаётся без звука и пропускается, как не
-        отправленное. Текст по предложениям — _revoice_pieces."""
+        """Сообщение, которое синтез уже не озвучивает (is_complete), с голосом, отличным от
+        голоса настроек, со сбоем синтеза (failed) или без звука (отложенное — всегда, прочее —
+        только requested): файлы удалены, текст — в синтез голосом настроек. True — озвучка
+        начата (и когда произносить нечего: старого звука уже нет). Текст по предложениям —
+        _revoice_pieces."""
         if self._queue.by_sentence(message):
             return self._revoice_pieces(message, requested)
         if not self._queue.is_complete(message):
@@ -839,67 +848,43 @@ class Player:
         silent = not message.sentences
         if silent and not requested and not message.deferred:
             return False
-        voice = self._active_voice(message)
-        if voice is None:
-            return False
-        if not silent and (message.persona, message.speed) == (voice.persona, voice.speed):
+        if not silent and message.voice == self._voice and not message.failed:
             return False
         if message.deferred:
-            log.info("voice deferred %s: %s %s", message.session_id, voice.persona, voice.speed)
+            log.info("voice deferred %s: %s", message.session_id, self._voice)
             origin = "отложенное сообщение"
         else:
-            log.info("revoice %s %s: %s %s -> %s %s", message.session_id,
-                     self._queue.task_of(message), message.persona, message.speed,
-                     voice.persona, voice.speed)
+            log.info("revoice %s %s: %s -> %s", message.session_id,
+                     self._queue.task_of(message), message.voice, self._voice)
             origin = "переозвучка"
-        self._voice(message, voice, origin)
-        return True
-
-    def _voice(self, message: Message, voice: ActiveVoice, origin: str) -> None:
-        """Кэш сообщения удалён, весь текст — демону голосом voice."""
         self._queue.forget_audio(message)
-        message.persona = voice.persona
-        message.speed = voice.speed
-        self._send(self._queue, message, self._fields(message, voice, message.text), origin)
-
-    @staticmethod
-    def _fields(message: Message, voice: ActiveVoice, text: str) -> dict:
-        """Задача демону: text сообщения message голосом voice."""
-        return {**voice.fields, "text": text, "session_id": message.session_id,
-                "project": message.project}
+        self._send(self._queue, message, origin)
+        return True
 
     def _revoice_pieces(self, message: Message, requested: bool) -> bool:
         """Начало сообщения с текстом по предложениям: оно больше не отложено, дальше его
-        предложения отдаёт _feed. Отданное прежним голосом — кэш удалён, текст отдаётся заново
-        с первого предложения (True); озвученное без звука (демон ничего не прислал) — так же,
-        но только по команде пользователя: автозапуск его пропускает. Голос не прочитан —
-        кэш считается актуальным."""
+        предложения отдаёт _feed. Отданное другим голосом или со сбоем синтеза — кэш удалён,
+        текст отдаётся заново с первого предложения (True); озвученное без звука (синтез ничего
+        не прислал) — так же, но только по команде пользователя: автозапуск его пропускает."""
         message.deferred = False
         if not message.pieces:
             return False
-        try:
-            voice = self._daemon_settings.active_voice()
-        except SettingsError as error:
-            log.warning("голос не прочитан (%s), кэш считается актуальным", error)
-            return False
-        stale = (message.persona, message.speed) != (voice.persona, voice.speed)
+        stale = message.voice != self._voice or bool(message.failed)
         silent = requested and not message.sentences and self._queue.is_complete(message)
         if not stale and not silent:
             return False
-        log.info("revoice %s %s: %s %s -> %s %s", message.session_id,
-                 self._queue.task_of(message), message.persona, message.speed,
-                 voice.persona, voice.speed)
+        log.info("revoice %s %s: %s -> %s", message.session_id,
+                 self._queue.task_of(message), message.voice, self._voice)
         self._queue.forget_audio(message)
-        message.fields = None  # заново — текущим голосом
         return True
 
     def _feed(self) -> None:
-        """Предложения текста — демону по одному (текст по предложениям, MessageQueue.by_sentence)
-        очереди активной сессии: текущему, пока оно играет или на паузе, — следующее
-        неотданное; новому ответу (не отложен, ничего не отдавалось) — первое; следующему за
-        текущим отложенному, пока плеер ведёт сам, — первое (оно остаётся отложенным). Одно в
-        работе на сообщение (MessageQueue.in_flight): ушёл с сообщения — его следующие
-        предложения ждут, пока оно снова не станет текущим."""
+        """Предложения текста — в синтез по одному (текст по предложениям,
+        MessageQueue.by_sentence) очереди активной сессии: текущему, пока оно играет или на
+        паузе, — следующее неотданное; новому ответу (не отложен, ничего не отдавалось) —
+        первое; следующему за текущим отложенному, пока плеер ведёт сам, — первое (оно остаётся
+        отложенным). Одно в работе на сообщение (MessageQueue.in_flight): ушёл с сообщения —
+        его следующие предложения ждут, пока оно снова не станет текущим."""
         queue = self._queue
         current = self._current
         listening = (current is not None and self._status in ("playing", "paused")
@@ -916,59 +901,25 @@ class Player:
 
     @staticmethod
     def _unfed(queue: MessageQueue, message: Message) -> bool:
-        """Текст по предложениям, и демону ещё не отдавалось ни одно."""
-        return queue.by_sentence(message) and not message.pieces and not message.skipped
+        """Текст по предложениям, и в синтез ещё не отдавалось ни одно."""
+        return queue.by_sentence(message) and not message.pieces and not message.failed
 
     def _feed_next(self, queue: MessageQueue, message: Message) -> None:
-        """Следующее неотданное предложение message — задачей демону, если у демона нет в
-        работе другого его предложения: с полями задачи хука (новый ответ), иначе текущим
-        голосом из config.json. Голос не прочитан или задача не записана — предложение
-        пропущено (skipped, строка в журнал): в этом запуске не повторяется, сообщение без
-        него."""
+        """Следующее неотданное предложение message — задачей синтеза голосом настроек, если
+        в работе нет другого его предложения."""
         if queue.in_flight(message):
             return
         index = queue.next_piece(message)
         if index is None:
             return
-        starts = message.starts
-        end = starts[index + 1] if index + 1 < len(starts) else len(message.text)
-        text = message.text[starts[index]:end]
-        if message.fields is not None:
-            fields = {**message.fields, "text": text}
-        else:
-            try:
-                voice = self._daemon_settings.active_voice()
-            except SettingsError as error:
-                log.warning("голос не прочитан (%s): предложение %d %s не отдано", error,
-                            index, message.session_id)
-                message.skipped.add(index)
-                return
-            message.persona = voice.persona
-            message.speed = voice.speed
-            fields = self._fields(message, voice, text)
-        task_id = self._daemon_queue.put(fields)
-        if task_id is None:
-            log.warning("предложение %d не отдано в демон: %.*s", index, LOGGED_TEXT_CHARS, text)
-            message.skipped.add(index)
-            return
+        message.voice = self._voice
+        task_id = self._synthesizer.put([message.speech[index]], self._voice,
+                                        message.session_id)
         message.sent = True
         queue.link_piece(message, task_id, index)
         self._sent_in_run.add(message)
-        log.info("piece %s %d/%d %s", message.session_id, index + 1, len(starts), task_id)
-
-    def _active_voice(self, message: Message) -> ActiveVoice | None:
-        """Текущий голос для озвучки message; сбой чтения — None и строка в журнал: у
-        озвученного кэш считается актуальным, отложенное остаётся без звука."""
-        try:
-            return self._daemon_settings.active_voice()
-        except SettingsError as error:
-            if message.deferred:
-                log.warning("голос не прочитан (%s): отложенное сообщение %s не озвучено;"
-                            " автопереход пропустит его как прослушанное, play"
-                            " пользователя повторит", error, message.session_id)
-            else:
-                log.warning("голос не прочитан (%s), кэш считается актуальным", error)
-            return None
+        log.info("piece %s %d/%d %s", message.session_id, index + 1, len(message.speech),
+                 task_id)
 
     def _play_at(self, position: float) -> None:
         current = self._current
@@ -1168,8 +1119,8 @@ class Player:
         """Фокус очереди — только у играемой (активной сессии); у закрытых папок его нет
         никогда. У играемой фокус: текущее есть
         и статус playing, paused или stopped; либо в idle есть ответ, до которого дойдёт
-        автопереход, — новее текущего (без текущего — любой), отданный демону в этом запуске
-        и ещё синтезируемый (не отложен, не прослушан, у демона в работе его предложение): его первое предложение начнёт его само, и пачка ответов быстрее синтеза не
+        автопереход, — новее текущего (без текущего — любой), отданный в синтез в этом запуске
+        и ещё синтезируемый (не отложен, не прослушан, в синтезе его предложение): его первое предложение начнёт его само, и пачка ответов быстрее синтеза не
         теряет ранние. Восстановленное из messages.json фокуса не даёт, даже растущее: иначе
         сообщение, чей конец прошёл без плеера и уже не будет замечен, держало бы очередь
         необрезанной."""
@@ -1197,7 +1148,7 @@ class Player:
 
     def _changed(self) -> None:
         """Каждая смена статуса доходит сюда: сначала длина очередей по фокусу, предложения
-        демону, пауза других и ворота звука по статусу, затем окно."""
+        в синтез, пауза других и ворота звука по статусу, затем окно."""
         self._trim_history()
         self._feed()
         self._follow_status()

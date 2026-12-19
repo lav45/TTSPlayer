@@ -6,7 +6,7 @@ sources:
   - resource: ../../../tts_player/api_server.py
   - resource: ../../../tts_player/player_api.py
   - resource: ../../../tts_player/session_command.py
-verified: 2026-12-19T00:00:01Z
+verified: 2026-12-19T14:53:11Z
 ---
 
 # HTTP API плеера и клиент
@@ -28,7 +28,8 @@ HTTP API — единственный вход плеера: хуки Claude Cod
 - `GET /sessions` — активная сессия и список `{id, project}`.
 - `POST /session` — `{"op": "add"|"remove"|"clear"|"select", "session", "cwd"}`; `cwd` нужен для `add` и `clear`.
 - `POST /speak` — задача хука JSON-объектом (`text` обязателен) или просто текст. Без `session_id` сессия `network`; с
-  `cwd` (и для `network` всегда) сначала `add`. Без `persona` голос — текущий голос плеера. Ответ 202 с id.
+  `cwd` (и для `network` всегда) сначала `add`. Голос задачи (`persona`, `speed`) плеер не берёт: озвучивает голосом
+  своих настроек. Ответ 202 с id.
 - `POST /sentence?task=<id>&name=<имя>` — тело WAV (до `MAX_SENTENCE_BYTES`); файл ложится в `store/`
   ([SentenceStore](synthesis-and-storage.md)) в потоке сервера, предложение уходит в плеер. Ответ 202.
 

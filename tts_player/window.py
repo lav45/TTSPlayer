@@ -1,6 +1,7 @@
 """Окно плеера и значок в трее. Что показывать — решает tts_player.view над player.state();
 команды уходят в Player только через его методы."""
 import logging
+import threading
 from dataclasses import replace
 from typing import Callable
 
@@ -16,14 +17,15 @@ try:  # значок XApp — в Cinnamon, MATE, Xfce; без библиотек
 except (ValueError, ImportError):
     XApp = None
 
-from tts_player.daemon_settings import DaemonSettings, Voice  # noqa: E402
 from tts_player.media_keys import MediaKeys  # noqa: E402
 from tts_player.model import Message  # noqa: E402
 from tts_player.player import PlayerState  # noqa: E402
 from tts_player.player_settings import PlayerSettings, Prefs  # noqa: E402
 from tts_player.settings_error import SettingsError  # noqa: E402
+from tts_player.synthesizer import pick_voice  # noqa: E402
 from tts_player.text_speaker import (MARKED_STATUSES, SOUNDING_STATUSES,  # noqa: E402
                                      TextSpeaker, TextState)
+from tts_player.tts_client import TtsClient, TtsError, Voice  # noqa: E402
 from tts_player.view import (MessageRow, SessionRow, dragged_rows, drop_gap, gap_row,  # noqa: E402
                              play_pause_enabled, play_pause_label, position_label,
                              stop_enabled, text_play_enabled,
@@ -47,6 +49,8 @@ REMOVE_SESSION_CANCEL = "Отмена"
 REMOVE_SESSION_ACCEPT = "Удалить"
 TEXT_SCREEN_TITLE = "Озвучка текста"  # заголовок экрана "text"
 SAVED_TEXT = "Настройки сохранены"
+VOICE_MISSING_TEXT = "Голоса «{chosen}» нет в TTS сервисе — звучит «{voice}»"
+VOICES_FAILED_TEXT = "Голоса TTS сервиса не получены: {error}"
 STATUS_SUCCESS = "success"
 STATUS_ERROR = "error"
 STATUS_BAR = "bar"  # полоса во всю ширину окна у нижнего края
@@ -144,12 +148,13 @@ class PlayerWindow(Gtk.Window):
     текст»; дерево сессий — папки (открыта одна или ни одной: открытая — активная), дорожки
     открытой — под её заголовком с отступом, справа в строке папки — ссылка «[ удалить ]»
     (после подтверждения); папку перетаскивают за заголовок вверх или вниз
-    (Player.move_session); ползунок позиции; ряд со
+    (Player.move_session); ползунок позиции; строка сбоя синтеза (PlayerState.error); ряд со
     временем слева, ⏹, play/pause и ⏩ автовоспроизведения справа (⏩ — крайняя справа):
     нажатая ⏩ открывает новые сессии и сессию, где вводят текст; отжатая — нет.
-    "settings": хвост очереди (PlayerSettings), голос и скорость claude-tts
-    (DaemonSettings); «Сохранить» пишет их и остаётся на экране, итог — в блоке внизу; стрелка
-    назад возвращает без записи. Пауза других плееров и её тишина (pause_others_available)
+    "settings": хвост очереди, голос TTS сервиса и скорость (PlayerSettings); голоса — из
+    TtsClient.voices в фоне, голоса настроек нет — выбран первый доступный и строка об этом
+    (pick_voice, им же звучит синтез); «Сохранить» пишет их и остаётся на экране, итог — в
+    блоке внизу; стрелка назад возвращает без записи. Пауза других плееров и её тишина (pause_others_available)
     показаны, только если механизм есть: MPRIS по D-Bus. "text": свой текст (TextSpeaker) — поле ввода, ползунок, ошибка,
     время и play/pause; переход на экран — как в другую сессию: главный плеер на паузе и сам
     не начинает, пока экран открыт; стрелка назад ставит звучащий свой текст на паузу и
@@ -171,11 +176,11 @@ class PlayerWindow(Gtk.Window):
     SAVED_HIDE_MS = 2000  # «Настройки сохранены» гаснет само; ошибка остаётся до закрытия экрана
     TRACK_INDENT = 28  # отступ дорожки от левого края: под значком папки
     SPEED_STEP = 0.1
-    SPEED_DIGITS = 2  # 1.25 из config не округляется спином при потере фокуса
+    SPEED_DIGITS = 2  # 1.25 из настроек не округляется спином при потере фокуса
     GAP_STEP_MS = 100
 
-    def __init__(self, player, settings: DaemonSettings, prefs: PlayerSettings,
-                 text_speaker: TextSpeaker, *, pause_others_available: bool = True,
+    def __init__(self, player, prefs: PlayerSettings, text_speaker: TextSpeaker,
+                 tts: TtsClient, *, pause_others_available: bool = True,
                  media_keys: MediaKeys | None = None) -> None:
         super().__init__(title="TTS Player")
         self._media_keys = media_keys
@@ -184,10 +189,10 @@ class PlayerWindow(Gtk.Window):
         self.remove_dialog: Gtk.MessageDialog | None = None  # открытое подтверждение удаления
         self._pause_others_available = pause_others_available
         self._player = player
-        self._settings = settings
         self._prefs = prefs
+        self._tts = tts
+        self._voices_request = 0  # номер последнего запроса голосов: старые ответы не показываются
         self._text_speaker = text_speaker
-        self._voice_loaded = False  # голос и скорость прочитаны при открытии настроек
         self._refresh_id = 0
         self._status_hide_id = 0
         self._shown_rows: list[SessionRow | MessageRow] | None = None
@@ -240,6 +245,8 @@ class PlayerWindow(Gtk.Window):
         self.tree.connect("button-release-event", self._on_tree_release)
         scrolled = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         scrolled.add(self.tree)
+        self.main_error = self._status_label()
+        self.main_error.get_style_context().add_class(STATUS_ERROR)
 
         # ряд служебных значков наверху: «Озвучка текста» прижат к правому краю
         tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
@@ -250,6 +257,7 @@ class PlayerWindow(Gtk.Window):
         main.pack_start(tools, False, False, 0)
         main.pack_start(scrolled, True, True, 0)
         main.pack_start(self.scale, False, False, 0)
+        main.pack_start(self.main_error, False, False, 0)
         main.pack_start(buttons, False, False, 0)
 
         self.stack = Gtk.Stack()
@@ -261,6 +269,7 @@ class PlayerWindow(Gtk.Window):
         self.stack.set_visible_child_name("main")
 
         self.connect("delete-event", self._on_delete)
+        self.connect("destroy", self._forget_voices_request)
         self.connect("show", self._on_show)
         self.connect("hide", self._on_hide)
         self.connect("key-press-event", self._on_key_press)
@@ -293,10 +302,10 @@ class PlayerWindow(Gtk.Window):
         self.back_button = self._icon_button("go-previous-symbolic", "Назад", self._show_main)
         self.voice_combo = Gtk.ComboBoxText()
         for renderer in self.voice_combo.get_cells():
-            # длинное «имя — описание» обрезается, а не растягивает окно
+            # длинное имя голоса обрезается, а не растягивает окно
             renderer.set_property("ellipsize", Pango.EllipsizeMode.END)
         self.speed_spin = Gtk.SpinButton.new_with_range(
-            DaemonSettings.SPEED_MIN, DaemonSettings.SPEED_MAX, self.SPEED_STEP)
+            PlayerSettings.SPEED_MIN, PlayerSettings.SPEED_MAX, self.SPEED_STEP)
         self.speed_spin.set_digits(self.SPEED_DIGITS)
         self.tail_spin = Gtk.SpinButton.new_with_range(
             PlayerSettings.TAIL_MIN, PlayerSettings.TAIL_MAX, 1)
@@ -503,9 +512,8 @@ class PlayerWindow(Gtk.Window):
         return color
 
     def _open_settings(self) -> None:
-        """Каждый вход читает настройки заново: несохранённое с прошлого раза не остаётся.
-        Хвост, флажок паузы и пауза до и после речи — из файла плеера и доступны всегда; голос и скорость — только если
-        настройки claude-tts прочитались."""
+        """Каждый вход читает настройки заново: несохранённое с прошлого раза не остаётся. Голоса
+        TTS сервиса запрашиваются в фоне; до ответа в списке — голос настроек."""
         self._hide_status()
         loaded_prefs = self._prefs.load()
         self.tail_spin.set_value(loaded_prefs.tail)
@@ -513,53 +521,77 @@ class PlayerWindow(Gtk.Window):
         self.gap_spin.set_value(loaded_prefs.gap_ms)
         self.listen_host_entry.set_text(loaded_prefs.listen_host)
         self.listen_port_spin.set_value(loaded_prefs.listen_port)
-        self.voice_combo.remove_all()
-        try:
-            loaded = self._settings.load()
-        except SettingsError as e:
-            self._set_voice_enabled(False)
-            self._show_status(str(e), STATUS_ERROR)
-        else:
-            for voice in loaded.voices:
-                self.voice_combo.append(voice.name, self._voice_text(voice))
-            self.voice_combo.set_active_id(loaded.active)
-            self.speed_spin.set_value(loaded.speed)
-            self._set_voice_enabled(True)
+        self.speed_spin.set_value(loaded_prefs.speed)
+        self._fill_voices([loaded_prefs.voice], loaded_prefs.voice)
+        self._request_voices(loaded_prefs)
         self.stack.set_visible_child_name("settings")
 
-    @staticmethod
-    def _voice_text(voice: Voice) -> str:
-        if voice.description:
-            return f"{voice.name} — {voice.description}"
-        return voice.name
+    def _fill_voices(self, ids: list[str], active: str) -> None:
+        self.voice_combo.remove_all()
+        for voice_id in ids:
+            self.voice_combo.append(voice_id, voice_id)
+        self.voice_combo.set_active_id(active)
 
-    def _set_voice_enabled(self, enabled: bool) -> None:
-        self._voice_loaded = enabled
-        for widget in (self.voice_combo, self.speed_spin):
-            widget.set_sensitive(enabled)
+    def _request_voices(self, prefs: Prefs) -> None:
+        """TtsClient.voices в фоновом потоке, ответ — в _show_voices в главном цикле."""
+        self._voices_request += 1
+        request = self._voices_request
+
+        def fetch() -> None:
+            try:
+                result: list[Voice] | TtsError = self._tts.voices()
+            except TtsError as error:
+                result = error
+            GLib.idle_add(self._show_voices, request, prefs, result)
+
+        threading.Thread(target=fetch, name="voices", daemon=True).start()
+
+    def _forget_voices_request(self, _window) -> None:
+        """Окно уничтожено: ответ на ждущий запрос голосов не показывается."""
+        self._voices_request += 1
+
+    def _show_voices(self, request: int, prefs: Prefs, result: list[Voice] | TtsError) -> bool:
+        """Голоса сервиса — в список; голоса настроек нет — выбран тот, которым звучит синтез
+        (pick_voice), и строка об этом. Сбой — строка ошибки, в списке остаётся голос настроек.
+        Ответ на прежний вход в настройки не показывается."""
+        if request != self._voices_request:
+            return GLib.SOURCE_REMOVE
+        try:
+            if isinstance(result, TtsError):
+                raise result
+            chosen = pick_voice(result, prefs.speech_voice)
+        except TtsError as error:
+            self._show_status(VOICES_FAILED_TEXT.format(error=error), STATUS_ERROR)
+            return GLib.SOURCE_REMOVE
+        self._fill_voices([voice.id for voice in result], chosen.voice)
+        if chosen.voice != prefs.voice:
+            self._show_status(VOICE_MISSING_TEXT.format(chosen=prefs.voice, voice=chosen.voice),
+                              STATUS_ERROR)
+        return GLib.SOURCE_REMOVE
 
     def _save_settings(self) -> None:
-        """Сначала хвост, флажок паузы, пауза до и после речи, адрес и порт приёма по сети в
-        файл плеера и в плеер (занятый порт — ошибка в блоке итога, настройки уже записаны), затем
-        голос и скорость, если они прочитались. Экран остаётся, итог — в блоке внизу."""
+        """Хвост, флажок паузы, пауза до и после речи, адрес и порт приёма по сети, голос и
+        скорость — в файл плеера и в плеер (занятый порт — ошибка в блоке итога, настройки уже
+        записаны). Говорящий, язык и адрес TTS сервиса остаются из файла. Экран остаётся, итог
+        — в блоке внизу."""
         try:
             self.tail_spin.update()  # набранный текст без потери фокуса
             self.gap_spin.update()
             self.listen_port_spin.update()
-            prefs = Prefs(tail=self.tail_spin.get_value_as_int(),
-                          autoplay=self.autoplay_button.get_active(),
-                          pause_others=self.pause_others_check.get_active(),
-                          gap_ms=self.gap_spin.get_value_as_int(),
-                          listen_host=self.listen_host_entry.get_text().strip(),
-                          listen_port=self.listen_port_spin.get_value_as_int())
+            self.speed_spin.update()
+            prefs = replace(self._prefs.load(),
+                            tail=self.tail_spin.get_value_as_int(),
+                            autoplay=self.autoplay_button.get_active(),
+                            pause_others=self.pause_others_check.get_active(),
+                            gap_ms=self.gap_spin.get_value_as_int(),
+                            listen_host=self.listen_host_entry.get_text().strip(),
+                            listen_port=self.listen_port_spin.get_value_as_int(),
+                            voice=self.voice_combo.get_active_id(),
+                            # стрелка даёт 1.9000000000000001: округляем до знаков спина
+                            speed=round(self.speed_spin.get_value(), self.SPEED_DIGITS))
             self._prefs.save(prefs)
             self._player.apply_prefs(prefs)
             self._player.listen(prefs.listen_host, prefs.listen_port)
-            if self._voice_loaded:
-                self.speed_spin.update()
-                # стрелка даёт 1.9000000000000001: округляем до знаков спина
-                speed = round(self.speed_spin.get_value(), self.SPEED_DIGITS)
-                self._settings.save(self.voice_combo.get_active_id(), speed)
         except SettingsError as e:
             self._show_status(str(e), STATUS_ERROR)
             return
@@ -648,6 +680,9 @@ class PlayerWindow(Gtk.Window):
         self.scale.set_sensitive(state.current is not None)
         self.slider.show(state.position_s, state.length_s)
         self._show_autoplay(state.autoplay)
+        # сбой синтеза сообщения (TTS сервис): строка, пока следующее предложение не готово
+        self.main_error.set_text(state.error)
+        self.main_error.set_visible(bool(state.error))
         self._shown_messages = state.messages
         self._show_rows(tree_rows(state))
 

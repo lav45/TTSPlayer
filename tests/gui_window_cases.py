@@ -9,6 +9,8 @@
 import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
 import locale
 import os
+import threading
+import time
 import unittest
 from unittest import mock
 from dataclasses import replace
@@ -23,13 +25,13 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
-from tts_player.daemon_settings import Voice, VoiceSettings  # noqa: E402
 from tts_player.settings_error import SettingsError  # noqa: E402
 from tts_player.text_speaker import TextState  # noqa: E402
 from tts_player.model import Message  # noqa: E402
 from tts_player.player import PlayerState  # noqa: E402
 from tts_player.player_settings import Prefs  # noqa: E402
 from tts_player.sessions import Session  # noqa: E402
+from tts_player.tts_client import TtsError, Voice  # noqa: E402
 from tts_player.view import play_pause_label, position_label  # noqa: E402
 from tts_player import window as window_module  # noqa: E402
 from tts_player.window import (EMPTY_RANGE_S, SESSION_LINK, TEXT_PADDING,  # noqa: E402
@@ -113,27 +115,36 @@ class FakePlayer:
         self.calls.append(("remove_session", session_id))
 
 
-class FakeSettings:
-    """Контракт DaemonSettings для окна: load() и save(); вызовы записываются.
+class FakeTts:
+    """Контракт TtsClient для окна: voices() из потока окна ждёт answer() теста — до него
+    список голосов не приходит; error — TtsError, которую бросит ответ. calls — запросы."""
 
-    load_error / save_error — SettingsError, которую бросит соответствующий вызов."""
+    def __init__(self, voices: list[Voice]) -> None:
+        self.voice_list = voices
+        self.error: TtsError | None = None
+        self.calls: list[str] = []
+        self._released = threading.Event()
+        self._answered = threading.Event()
 
-    def __init__(self, loaded: VoiceSettings) -> None:
-        self.loaded = loaded
-        self.load_error: SettingsError | None = None
-        self.save_error: SettingsError | None = None
-        self.calls: list[tuple] = []
+    def voices(self) -> list[Voice]:
+        self.calls.append("voices")
+        self._released.wait(5)
+        self._answered.set()
+        if self.error is not None:
+            raise self.error
+        return self.voice_list
 
-    def load(self) -> VoiceSettings:
-        self.calls.append(("load",))
-        if self.load_error is not None:
-            raise self.load_error
-        return self.loaded
+    def answer(self) -> None:
+        """Ответ на запрос голосов дошёл до окна (поток ответил, главный цикл его показал)."""
+        self._released.set()
+        self._answered.wait(5)
+        deadline = time.monotonic() + 0.2
+        while time.monotonic() < deadline:
+            flush()
+            time.sleep(0.01)
 
-    def save(self, persona: str, speed: float) -> None:
-        self.calls.append(("save", persona, speed))
-        if self.save_error is not None:
-            raise self.save_error
+    def release(self) -> None:
+        self._released.set()
 
 
 class FakePrefs:
@@ -191,9 +202,14 @@ class FakeTextSpeaker:
         self.calls.append(("seek", position_s))
 
 
-def voice_settings() -> VoiceSettings:
-    return VoiceSettings(voices=[Voice("aria", "Тёплый женский"), Voice("bob", "")],
-                         active="bob", speed=1.5)
+def tts_voices() -> list[Voice]:
+    return [Voice("aria", 10, ["ru", "en"]), Voice("supertonic-3", 10, ["ru", "en"])]
+
+
+def fake_tts(case: unittest.TestCase) -> FakeTts:
+    tts = FakeTts(tts_voices())
+    case.addCleanup(tts.release)
+    return tts
 
 
 def css_classes(widget: Gtk.Widget) -> set[str]:
@@ -216,12 +232,21 @@ class PlayerWindowTest(unittest.TestCase):
         self.a, self.b, self.c = message("a"), message("b"), message("c")
         # дерево: [0] открытая папка SESSIONS[0], [1-3] её дорожки a b c, [4] закрытая SESSIONS[1]
         self.player = FakePlayer(self.open_first(self.b))
-        self.settings = FakeSettings(voice_settings())
+        self.tts = fake_tts(self)
         self.prefs = FakePrefs(Prefs(tail=7))
         self.text = FakeTextSpeaker()
-        self.window = PlayerWindow(self.player, self.settings, self.prefs,
-                                   self.text)
+        self.window = PlayerWindow(self.player, self.prefs, self.text, self.tts)
         self.addCleanup(self.window.destroy)
+
+    def test_synthesis_error_line_shown_while_state_has_it(self) -> None:
+        w = self.window
+        self.assertFalse(w.main_error.get_visible())
+        self.player.change(replace(self.player.snapshot, error="нет связи с сервисом"))
+        self.assertEqual((True, "нет связи с сервисом"),
+                         (w.main_error.get_visible(), w.main_error.get_text()))
+        self.assertEqual({"error"}, css_classes(w.main_error))
+        self.player.change(replace(self.player.snapshot, error=""))
+        self.assertFalse(w.main_error.get_visible())
 
     def open_first(self, current: Message | None, status: str = "playing",
                    messages: list[Message] | None = None, position_s: float = 3.0) -> PlayerState:
@@ -654,7 +679,7 @@ class PlayerWindowTest(unittest.TestCase):
         while scrolled.get_parent() is not main:  # ListBox в ScrolledWindow через Viewport
             scrolled = scrolled.get_parent()
         transport = w.play_pause_button.get_parent()
-        self.assertEqual([tools, scrolled, w.scale, transport], main.get_children())
+        self.assertEqual([tools, scrolled, w.scale, w.main_error, transport], main.get_children())
         self.assertTrue(main.child_get_property(scrolled, "expand"))
 
     def test_play_pause_label_and_sensitivity_per_state(self) -> None:
@@ -694,12 +719,16 @@ class PlayerWindowTest(unittest.TestCase):
 class SettingsScreenTest(unittest.TestCase):
     def setUp(self) -> None:
         self.player = FakePlayer(state("stopped", None, []))
-        self.settings = FakeSettings(voice_settings())
+        self.tts = fake_tts(self)
         self.prefs = FakePrefs(Prefs(tail=7))
         self.text = FakeTextSpeaker()
-        self.window = PlayerWindow(self.player, self.settings, self.prefs,
-                                   self.text)
+        self.window = PlayerWindow(self.player, self.prefs, self.text, self.tts)
         self.addCleanup(self.window.destroy)
+
+    def open_settings(self) -> None:
+        """Экран настроек открыт, голоса TTS сервиса пришли."""
+        self.window.settings_button.clicked()
+        self.tts.answer()
 
     def test_default_size_is_users_stretched_size(self) -> None:
         self.assertEqual((661, 506), self.window.get_default_size())
@@ -720,16 +749,19 @@ class SettingsScreenTest(unittest.TestCase):
 
     def test_main_screen_at_start(self) -> None:
         self.assertEqual("main", self.window.stack.get_visible_child_name())
-        self.assertEqual([], self.settings.calls)
+        self.assertEqual([], self.tts.calls)
 
     def test_settings_button_opens_settings_with_loaded_values(self) -> None:
         w = self.window
+        self.prefs.loaded = Prefs(tail=7, voice="supertonic-3", speed=1.5)
         w.settings_button.clicked()
         self.assertEqual("settings", w.stack.get_visible_child_name())
-        self.assertEqual([("load",)], self.settings.calls)
+        self.assertEqual(["supertonic-3"], [row[0] for row in w.voice_combo.get_model()])
+        self.tts.answer()
+        self.assertEqual(["voices"], self.tts.calls)
         model = w.voice_combo.get_model()
-        self.assertEqual(["aria — Тёплый женский", "bob"], [row[0] for row in model])
-        self.assertEqual("bob", w.voice_combo.get_active_id())
+        self.assertEqual(["aria", "supertonic-3"], [row[0] for row in model])
+        self.assertEqual("supertonic-3", w.voice_combo.get_active_id())
         self.assertEqual(1.5, w.speed_spin.get_value())
         for widget in (w.voice_combo, w.speed_spin, w.tail_spin, w.save_button):
             self.assertTrue(widget.get_sensitive())
@@ -757,34 +789,37 @@ class SettingsScreenTest(unittest.TestCase):
         self.assertEqual(0.1, round(spin.get_increments()[0], 6))
         self.assertEqual(2, spin.get_digits())
 
+    def saved_voice(self) -> tuple[str, float]:
+        prefs = self.prefs.calls[-1][1]
+        return prefs.voice, prefs.speed
+
     def test_save_keeps_two_decimal_speed_untouched(self) -> None:
         w = self.window
-        self.settings.loaded = VoiceSettings(voices=[Voice("bob", "")], active="bob", speed=1.25)
+        self.prefs.loaded = Prefs(tail=7, speed=1.25)
         w.settings_button.clicked()
         w.speed_spin.update()  # то же, что потеря фокуса: значение заново из текста
         w.save_button.clicked()
-        self.assertEqual(("save", "bob", 1.25), self.settings.calls[-1])
+        self.assertEqual(("supertonic-3", 1.25), self.saved_voice())
 
     def test_save_rounds_spin_arrow_float_noise(self) -> None:
         w = self.window
-        self.settings.loaded = VoiceSettings(voices=[Voice("bob", "")], active="bob", speed=1.8)
+        self.prefs.loaded = Prefs(tail=7, speed=1.8)
         w.settings_button.clicked()
         w.speed_spin.spin(Gtk.SpinType.STEP_FORWARD, 0.1)
         w.save_button.clicked()
-        self.assertEqual(("save", "bob", 1.9), self.settings.calls[-1])
+        self.assertEqual(("supertonic-3", 1.9), self.saved_voice())
 
     def test_save_takes_typed_text_without_focus_loss(self) -> None:
         w = self.window
         w.settings_button.clicked()
         w.speed_spin.set_text(locale.format_string("%.1f", 2.7))  # разделитель — по локали
         w.save_button.clicked()
-        self.assertEqual(("save", "bob", 2.7), self.settings.calls[-1])
+        self.assertEqual(("supertonic-3", 2.7), self.saved_voice())
 
     def test_long_voice_description_does_not_widen_window(self) -> None:
         w = self.window
-        self.settings.loaded = VoiceSettings(
-            voices=[Voice("bob", "очень длинное описание " * 10)], active="bob", speed=1.5)
-        w.settings_button.clicked()
+        self.tts.voice_list = [Voice("очень-длинное-имя-голоса-" * 10, 1, ["ru"])]
+        self.open_settings()
         w.show_all()
         flush()
         minimum, _natural = w.get_preferred_width()
@@ -795,8 +830,10 @@ class SettingsScreenTest(unittest.TestCase):
         w.settings_button.clicked()
         w.back_button.clicked()
         w.settings_button.clicked()
+        self.assertEqual(1, len(w.voice_combo.get_model()))  # до ответа — голос настроек
+        self.tts.answer()
         self.assertEqual(2, len(w.voice_combo.get_model()))
-        self.assertEqual([("load",), ("load",)], self.settings.calls)
+        self.assertEqual(["voices", "voices"], self.tts.calls)
 
     def test_tail_spin_range(self) -> None:
         spin = self.window.tail_spin
@@ -889,62 +926,60 @@ class SettingsScreenTest(unittest.TestCase):
         w.autoplay_button.clicked()
         self.assertEqual(("save", Prefs(tail=7, autoplay=False, gap_ms=1500)), self.prefs.calls[-1])
 
-    def test_load_error_disables_voice_controls_and_shows_reason(self) -> None:
+    def test_voices_error_shows_reason_and_keeps_voice_of_settings(self) -> None:
         w = self.window
-        self.settings.load_error = SettingsError("config.json не прочитан")
-        w.settings_button.clicked()
+        self.tts.error = TtsError("нет связи с сервисом")
+        self.open_settings()
         self.assertEqual("settings", w.stack.get_visible_child_name())
-        for widget in (w.voice_combo, w.speed_spin):
-            self.assertFalse(widget.get_sensitive())
-        for widget in (w.tail_spin, w.pause_others_check, w.gap_spin, w.save_button):
-            self.assertTrue(widget.get_sensitive())
+        self.assertEqual(("supertonic-3", ["supertonic-3"]),
+                         (w.voice_combo.get_active_id(),
+                          [row[0] for row in w.voice_combo.get_model()]))
         self.assertTrue(w.settings_status.get_visible())
-        self.assertEqual("config.json не прочитан", w.settings_status.get_text())
+        self.assertEqual("Голоса TTS сервиса не получены: нет связи с сервисом",
+                         w.settings_status.get_text())
         self.assertEqual({"error"}, css_classes(w.settings_status))
-        w.back_button.clicked()
-        self.assertEqual("main", w.stack.get_visible_child_name())
-
-    def test_load_error_save_writes_only_player_prefs(self) -> None:
-        w = self.window
-        self.settings.load_error = SettingsError("config.json не прочитан")
-        w.settings_button.clicked()
-        w.tail_spin.set_value(9)
-        w.pause_others_check.set_active(False)
         w.save_button.clicked()
-        expected = Prefs(tail=9, pause_others=False)
-        self.assertEqual(("save", expected), self.prefs.calls[-1])
-        self.assertEqual([("apply_prefs", expected),
-                          ("listen", expected.listen_host, expected.listen_port)],
-                         self.player.calls)
-        self.assertEqual([("load",)], self.settings.calls)
-        self.assertEqual({"success"}, css_classes(w.settings_status))
+        self.assertEqual(("supertonic-3", 1.7), self.saved_voice())
 
-    def test_successful_load_after_error_clears_reason(self) -> None:
+    def test_missing_voice_of_settings_shows_first_available_and_says_so(self) -> None:
+        """Голоса настроек нет в сервисе: выбран первый доступный — им и звучит синтез
+        (pick_voice), — строка об этом; «Сохранить» записывает его."""
         w = self.window
-        self.settings.load_error = SettingsError("сбой")
-        w.settings_button.clicked()
+        self.prefs.loaded = Prefs(tail=7, voice="удалённый")
+        self.open_settings()
+        self.assertEqual("aria", w.voice_combo.get_active_id())
+        self.assertEqual("Голоса «удалённый» нет в TTS сервисе — звучит «aria»",
+                         w.settings_status.get_text())
+        w.save_button.clicked()
+        self.assertEqual("aria", self.saved_voice()[0])
+
+    def test_reopen_before_answer_shows_no_old_reason(self) -> None:
+        w = self.window
+        self.tts.error = TtsError("сбой")
+        self.open_settings()
         w.back_button.clicked()
-        self.settings.load_error = None
+        self.tts.error = None
         w.settings_button.clicked()
         self.assertFalse(w.settings_status.get_visible())
         self.assertEqual("", w.settings_status.get_text())
         self.assertEqual(set(), css_classes(w.settings_status))
-        self.assertTrue(w.speed_spin.get_sensitive())
 
     def test_save_writes_prefs_then_voice_and_stays_with_success(self) -> None:
         w = self.window
         self.player.change(state("stopped", None, []))
-        w.settings_button.clicked()
+        self.prefs.loaded = Prefs(tail=7, speaker=5, lang="en", tts_url="http://h:1")
+        self.open_settings()
         w.voice_combo.set_active_id("aria")
         w.speed_spin.set_value(2.3)
         w.tail_spin.set_value(4)
         w.save_button.clicked()
-        expected = Prefs(tail=4)
+        # говорящий, язык и адрес сервиса — из файла
+        expected = Prefs(tail=4, voice="aria", speed=2.3, speaker=5, lang="en",
+                         tts_url="http://h:1")
         self.assertEqual(("save", expected), self.prefs.calls[-1])
         self.assertEqual([("apply_prefs", expected),
                           ("listen", expected.listen_host, expected.listen_port)],
                          self.player.calls)
-        self.assertEqual(("save", "aria", 2.3), self.settings.calls[-1])
         self.assertEqual("settings", w.stack.get_visible_child_name())
         self.assertTrue(w.settings_status.get_visible())
         self.assertEqual("Настройки сохранены", w.settings_status.get_text())
@@ -1046,15 +1081,6 @@ class SettingsScreenTest(unittest.TestCase):
         w.save_button.clicked()
         self.assertEqual(Prefs(tail=7), self.prefs.calls[-1][1])
 
-    def test_save_error_keeps_screen_and_shows_reason(self) -> None:
-        w = self.window
-        w.settings_button.clicked()
-        self.settings.save_error = SettingsError("не удалось записать")
-        w.save_button.clicked()
-        self.assertEqual("settings", w.stack.get_visible_child_name())
-        self.assertEqual("не удалось записать", w.settings_status.get_text())
-        self.assertEqual({"error"}, css_classes(w.settings_status))
-
     def test_prefs_save_error_shows_reason(self) -> None:
         w = self.window
         w.settings_button.clicked()
@@ -1063,20 +1089,6 @@ class SettingsScreenTest(unittest.TestCase):
         self.assertEqual("settings.json не записан", w.settings_status.get_text())
         self.assertEqual({"error"}, css_classes(w.settings_status))
         self.assertEqual([], self.player.calls)
-        self.assertEqual([], [call for call in self.settings.calls if call[0] == "save"])
-
-    def test_voice_save_error_after_prefs_saved_keeps_order(self) -> None:
-        w = self.window
-        w.settings_button.clicked()
-        self.settings.save_error = SettingsError("не удалось записать")
-        w.save_button.clicked()
-        # хвост уже записан и применён к плееру до сбоя записи голоса
-        prefs_saves = [call for call in self.prefs.calls if call[0] == "save"]
-        self.assertEqual(1, len(prefs_saves))
-        self.assertEqual([("apply_prefs", prefs_saves[0][1]),
-                          ("listen", "127.0.0.1", 8737)], self.player.calls)
-        self.assertEqual(1, len([call for call in self.settings.calls if call[0] == "save"]))
-        self.assertEqual("не удалось записать", w.settings_status.get_text())
 
     def test_reopen_hides_result(self) -> None:
         w = self.window
@@ -1098,10 +1110,11 @@ class SettingsScreenTest(unittest.TestCase):
     def test_back_returns_without_save(self) -> None:
         w = self.window
         w.settings_button.clicked()
+        self.tts.answer()
         w.voice_combo.set_active_id("aria")
         w.back_button.clicked()
         self.assertEqual("main", w.stack.get_visible_child_name())
-        self.assertEqual([("load",)], self.settings.calls)
+        self.assertEqual([], [call for call in self.prefs.calls if call[0] == "save"])
 
 
 class TextScreenTest(unittest.TestCase):
@@ -1110,9 +1123,8 @@ class TextScreenTest(unittest.TestCase):
     def setUp(self) -> None:
         self.player = FakePlayer(state("paused", None, []))
         self.text = FakeTextSpeaker()
-        self.window = PlayerWindow(self.player, FakeSettings(voice_settings()),
-                                   FakePrefs(Prefs(tail=7)),
-                                   self.text)
+        self.window = PlayerWindow(self.player, FakePrefs(Prefs(tail=7)), self.text,
+                                   fake_tts(self))
         self.addCleanup(self.window.destroy)
 
     def calls(self, name: str) -> list[tuple]:
@@ -1368,8 +1380,8 @@ class HotkeysTest(unittest.TestCase):
         self.player = FakePlayer(state("idle", None, []))
         self.text = FakeTextSpeaker()
         self.keys = FakeMediaKeys()
-        self.window = PlayerWindow(self.player, FakeSettings(voice_settings()),
-                                   FakePrefs(Prefs(tail=7)), self.text, media_keys=self.keys)
+        self.window = PlayerWindow(self.player, FakePrefs(Prefs(tail=7)), self.text,
+                                   fake_tts(self), media_keys=self.keys)
         self.addCleanup(self.window.destroy)
 
     def press(self, event: Gdk.EventKey | None = None) -> bool:
@@ -1465,8 +1477,8 @@ class MissingMechanismsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.player = FakePlayer(state("idle", None, [], 0.0))
         self.prefs = FakePrefs(Prefs(tail=7, pause_others=False, gap_ms=1500))
-        self.window = PlayerWindow(self.player, FakeSettings(voice_settings()), self.prefs,
-                                   FakeTextSpeaker(), pause_others_available=False)
+        self.window = PlayerWindow(self.player, self.prefs, FakeTextSpeaker(), fake_tts(self),
+                                   pause_others_available=False)
         self.addCleanup(self.window.destroy)
 
     def test_fields_are_hidden_and_values_survive_save(self) -> None:

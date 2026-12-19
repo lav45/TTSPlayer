@@ -1,11 +1,9 @@
-"""Свой текст (контракт (10)): синтез процессом synth_worker по предложениям, проигрывание
-готовых подряд, удержание главного плеера на время звучания."""
-import json
+"""Свой текст (контракт (10)): синтез через TTS сервис (Synthesizer.speak) по предложениям в
+фоновом потоке, проигрывание готовых подряд, удержание главного плеера на время звучания."""
 import logging
-import os
 import shutil
-import signal
 import threading
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Literal
@@ -13,14 +11,15 @@ from typing import Callable, Literal
 import gi
 
 gi.require_version("GLib", "2.0")
-gi.require_version("Gio", "2.0")
-from gi.repository import Gio, GLib  # noqa: E402
+from gi.repository import GLib  # noqa: E402
 
 from tts_player.dictation_gate import DictationGate  # noqa: E402
 from tts_player.output_idle import OutputIdle  # noqa: E402
 from tts_player.playback import Playback  # noqa: E402
 from tts_player.player import Player  # noqa: E402
-from tts_player.synth_worker import EXIT_IMPORT_FAILED  # noqa: E402
+from tts_player.speech_text import split_sentences  # noqa: E402
+from tts_player.synthesizer import Synthesizer  # noqa: E402
+from tts_player.tts_client import TtsError  # noqa: E402
 
 log = logging.getLogger("tts_player.text_speaker")
 
@@ -55,98 +54,86 @@ class _Ready:
     span: Span
 
 
-class _Synthesis:
-    """Один запуск процесса синтеза: текст — в stdin, строки stdout — в on_line, выход — в
-    on_exit(процесс), нечитаемый stdout — в on_broken(текст). Чтение неблокирующее, в главном
-    цикле GLib; процесс подбирает Gio.Subprocess. После stop колбэков нет."""
-    STOP_TIMEOUT_S = 2.0  # после SIGTERM — столько ждать выхода, затем SIGKILL
+def text_sentences(text: str) -> list[tuple[str, Span]]:
+    """Предложения своего текста и их места в нём: каждая непустая строка делится
+    split_sentences отдельно (строка без точки в конце — отдельное предложение). Место ищется
+    после конца предыдущего; не нашлось — пустой отрезок там, где кончилось прошлое."""
+    sentences = []
+    search_from = 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        for sentence in split_sentences(line):
+            start = text.find(sentence, search_from)
+            if start < 0:
+                sentences.append((sentence, (search_from, search_from)))
+                continue
+            search_from = start + len(sentence)
+            sentences.append((sentence, (start, search_from)))
+    return sentences
 
-    def __init__(self, argv: list[str], text: str, on_line: Callable[[str], None],
-                 on_exit: Callable[[Gio.Subprocess], None],
-                 on_broken: Callable[[str], None]) -> None:
-        """GLib.Error — процесс не запустился."""
-        self._on_line = on_line
-        self._on_exit = on_exit
-        self._on_broken = on_broken
-        flags = Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE
-        self._process = Gio.Subprocess.new(argv, flags)
-        self._cancellable = Gio.Cancellable()
-        data = GLib.Bytes.new(text.encode("utf-8"))
-        source = Gio.MemoryInputStream.new_from_bytes(data)
-        splice_flags = (Gio.OutputStreamSpliceFlags.CLOSE_SOURCE
-                        | Gio.OutputStreamSpliceFlags.CLOSE_TARGET)
-        stdin = self._process.get_stdin_pipe()
-        stdin.splice_async(source, splice_flags, GLib.PRIORITY_DEFAULT, self._cancellable,
-                           self._written)
-        self._stdout = Gio.DataInputStream.new(self._process.get_stdout_pipe())
-        self._read_next()
+
+class _Synthesis:
+    """Один синтез своего текста в фоновом потоке: предложения по порядку — speak, WAV —
+    <out_dir>/<номер>.wav (сначала .part.wav, затем переименование); готовое — on_ready, всё
+    готово — on_done, сбой — on_error(текст) и конец, в главном цикле GLib. После stop колбэков
+    нет; идущий запрос поток не ждёт (daemon), его ответ выбрасывается."""
+
+    def __init__(self, sentences: list[tuple[str, Span]], out_dir: Path,
+                 speak: Callable[[str], bytes], on_ready: Callable[["_Ready"], None],
+                 on_done: Callable[[], None], on_error: Callable[[str], None]) -> None:
+        self._sentences = sentences
+        self._out_dir = out_dir
+        self._speak = speak
+        self._on_ready = on_ready
+        self._on_done = on_done
+        self._on_error = on_error
+        self._stopped = threading.Event()
+        threading.Thread(target=self._work, name="text-synthesis", daemon=True).start()
 
     def stop(self) -> None:
-        """Колбэки сняты; живой процесс (вся его группа) получает SIGTERM, выход ждётся здесь
-        не дольше STOP_TIMEOUT_S, затем SIGKILL. Срок отмеряет поток threading.Timer: wait() крутит свой
-        контекст GLib, таймер главного цикла в нём не сработает."""
-        self._cancellable.cancel()
-        if self._process.get_identifier() is None:
-            return
-        self._signal(signal.SIGTERM)
-        deadline = Gio.Cancellable()
-        timer = threading.Timer(self.STOP_TIMEOUT_S, deadline.cancel)
-        timer.start()
-        try:
-            self._process.wait(deadline)
-            return
-        except GLib.Error:
-            log.warning("процесс синтеза не вышел за %.1f с после SIGTERM, SIGKILL",
-                        self.STOP_TIMEOUT_S)
-        finally:
-            timer.cancel()
-        self._signal(signal.SIGKILL)
-        self._process.wait(None)
+        self._stopped.set()
 
-    def _signal(self, number: signal.Signals) -> None:
-        """Сигнал группе процесса: synth_worker — лидер своей группы, и sherpa/piper/ffmpeg
-        под ним умирают вместе с ним. Группы ещё нет (воркер не дошёл до setpgid) — сигнал
-        самому процессу."""
-        pid = int(self._process.get_identifier())
-        try:
-            os.killpg(pid, number)
-        except ProcessLookupError:
-            self._process.send_signal(number)
+    def _work(self) -> None:
+        for index, (text, span) in enumerate(self._sentences):
+            if self._stopped.is_set():
+                return
+            path = self._out_dir / f"{index}.wav"
+            try:
+                duration = self._write(self._speak(text), path)
+            except (TtsError, OSError, EOFError, wave.Error) as error:
+                self._post(self._on_error, f"предложение {index}: {error}")
+                return
+            self._post(self._on_ready, _Ready(path, duration, span))
+        self._post(self._on_done)
 
-    def _written(self, stream: Gio.OutputStream, result: Gio.AsyncResult) -> None:
+    @staticmethod
+    def _write(data: bytes, path: Path) -> float:
+        """WAV — в path через .part.wav; длительность, с. Недописанный файл не выглядит готовым."""
+        partial = path.with_name(f"{path.stem}.part.wav")
         try:
-            stream.splice_finish(result)
-        except GLib.Error as error:
-            log.debug("текст в stdin процесса синтеза не записан: %s", error.message)
+            partial.write_bytes(data)
+            with wave.open(str(partial), "rb") as wav:
+                duration = wav.getnframes() / wav.getframerate()
+            partial.replace(path)
+        except BaseException:
+            partial.unlink(missing_ok=True)
+            raise
+        return duration
 
-    def _read_next(self) -> None:
-        self._stdout.read_line_async(GLib.PRIORITY_DEFAULT, self._cancellable, self._read)
+    def _post(self, callback: Callable, *args) -> None:
+        def call() -> bool:
+            if not self._stopped.is_set():
+                callback(*args)
+            return GLib.SOURCE_REMOVE
 
-    def _read(self, stream: Gio.DataInputStream, result: Gio.AsyncResult) -> None:
-        try:
-            line, _ = stream.read_line_finish_utf8(result)
-        except GLib.Error as error:
-            if not self._cancellable.is_cancelled():
-                self._on_broken(f"вывод процесса синтеза не прочитан: {error.message}")
-            return
-        if line is None:
-            self._process.wait_async(self._cancellable, self._exited)
-            return
-        self._on_line(line)
-        if not self._cancellable.is_cancelled():
-            self._read_next()
-
-    def _exited(self, process: Gio.Subprocess, result: Gio.AsyncResult) -> None:
-        try:
-            process.wait_finish(result)
-        except GLib.Error:
-            return  # stop: выход ждёт сам stop
-        self._on_exit(process)
+        GLib.idle_add(call)
 
 
 class TextSpeaker:
-    """Свой текст: процесс синтеза пишет предложения в <runtime>/tts-player/text/<n>/,
-    готовые играют подряд своим Playback, пока остальные синтезируются.
+    """Свой текст: синтез (_Synthesis, голосом главного плеера — player.voice) пишет предложения
+    в <runtime>/tts-player/text/<n>/, готовые играют подряд своим Playback, пока остальные
+    синтезируются.
 
     Удержание главного плеера решает одно место — _changed: статус synthesizing или
     playing — player.hold(), иначе player.release(). Паузу других плееров ведёт главный
@@ -154,9 +141,9 @@ class TextSpeaker:
     своему тексту отдельного владельца паузы не нужно; ушедший в hold из playing главный
     плеер паузу не повторяет, а тишины перед звуком (gap_ms) у своего текста нет.
 
-    Сбой синтеза ({"error"}, выход ≠ 0 без done, процесс не запустился) — текст в error;
+    Сбой синтеза (TTS сервис не ответил или ошибся, WAV не записан) — текст в error;
     звучащее готовое доигрывает, и статус error ставится, когда звучать нечему. Готовое
-    после сбоя играет снова без нового процесса; без готового play запускает синтез заново.
+    после сбоя играет снова без нового синтеза; без готового play запускает синтез заново.
 
     Ворота диктовки (dictation, DictationGate, общие с главным Player): закрыты — _start
     звука не пускает, а запоминает предложение и позицию (_due); статус playing (или
@@ -167,15 +154,15 @@ class TextSpeaker:
     shutdown смена ворот ничего не делает.
     """
 
-    def __init__(self, runtime_dir: Path, python: Path, worker: Path, player: Player,
+    def __init__(self, runtime_dir: Path, synthesizer: Synthesizer, player: Player,
                  audio_sink: str | None = None, output: OutputIdle | None = None,
                  dictation: DictationGate | None = None) -> None:
-        """dictation — ворота диктовки, None — без них; владелец — процесс, здесь только
+        """synthesizer — синтез через TTS сервис (speak; владелец — главный Player);
+        dictation — ворота диктовки, None — без них; владелец — процесс, здесь только
         подписка."""
         self.on_change: Callable[[TextState], None] = lambda state: None
         self._text_root = Path(runtime_dir) / "tts-player" / "text"
-        self._python = python
-        self._worker = worker
+        self._synthesizer = synthesizer
         self._player = player
         self._playback = Playback(audio_sink, output)
         self._playback.on_finished = self._on_finished
@@ -219,7 +206,7 @@ class TextSpeaker:
     def toggle_play_pause(self) -> None:
         """synthesizing/playing → paused (синтез идёт дальше); paused → с места; stopped и
         error — готовое с курсора (в конце — с начала), нет готового и синтеза — новый
-        процесс; empty — ничего."""
+        синтез; empty — ничего."""
         if self._status in SOUNDING_STATUSES:
             self._position = self._now()
             self._halt()
@@ -270,88 +257,41 @@ class TextSpeaker:
                 entry.unlink(missing_ok=True)
 
     def _synthesize(self) -> None:
-        """Новый процесс синтеза в новый каталог <n>; прежнее готовое сброшено."""
+        """Новый синтез в новый каталог <n> голосом главного плеера; прежнее готовое сброшено."""
         self._discard()
         self._serial += 1
         while (self._text_root / str(self._serial)).exists():
             self._serial += 1
         out_dir = self._text_root / str(self._serial)
-        # -P: каталог воркера не в sys.path, иначе tts_player/queue.py затенит stdlib queue
-        argv = [str(self._python), "-P", str(self._worker), str(out_dir)]
         try:
             out_dir.mkdir(parents=True)
         except OSError as error:
             self._fail(f"каталог синтеза не создан: {error}")
             return
         self._dir = out_dir
-        try:
-            self._run = _Synthesis(argv, self._text, self._on_line, self._on_exit,
-                                   self._on_broken)
-        except GLib.Error as error:
-            self._fail(f"процесс синтеза не запустился: {error.message}")
-            return
+        voice = self._player.voice
+        self._run = _Synthesis(text_sentences(self._text), out_dir,
+                               lambda sentence: self._synthesizer.speak(sentence, voice),
+                               self._on_ready, self._on_done, self._on_error)
         log.info("synthesis %s", out_dir)
         self._status = "synthesizing"
-
-    def _on_line(self, line: str) -> None:
-        message = self._parse(line)
-        if message is None:
-            self._stop_run()
-            self._fail(f"непонятная строка процесса синтеза: {line!r}")
-        elif "index" in message:
-            span = (message["start"], message["end"])
-            self._on_ready(_Ready(Path(message["path"]), float(message["duration"]), span))
-        elif "done" in message:
-            self._complete = True
-        elif "error" in message:
-            self._fail(str(message["error"]))
-        self._changed()
-
-    def _on_broken(self, text: str) -> None:
-        """stdout процесса не читается: как непонятная строка — процесс остановлен, error."""
-        self._stop_run()
-        self._fail(text)
-        self._changed()
-
-    def _parse(self, line: str) -> dict | None:
-        """Строка протокола (10): count, следующее по порядку index, done или error; иначе None."""
-        try:
-            message = json.loads(line)
-        except ValueError:
-            return None
-        if not isinstance(message, dict):
-            return None
-        if "index" in message:
-            in_order = message["index"] == len(self._sentences)
-            path_ok = isinstance(message.get("path"), str)
-            duration = message.get("duration")
-            duration_ok = isinstance(duration, (int, float)) and not isinstance(duration, bool)
-            span_ok = all(type(message.get(key)) is int for key in ("start", "end"))
-            return message if in_order and path_ok and duration_ok and span_ok else None
-        if message.get("done") is True or "error" in message or "count" in message:
-            return message
-        return None
 
     def _on_ready(self, sentence: _Ready) -> None:
         self._sentences.append(sentence)
         if self._status in SOUNDING_STATUSES and self._index is None:
             self._play_from(self._position)
+        self._changed()
 
-    def _on_exit(self, process: Gio.Subprocess) -> None:
+    def _on_done(self) -> None:
         self._run = None
-        exited = process.get_if_exited()
-        code = process.get_exit_status() if exited else None
-        if code == EXIT_IMPORT_FAILED and not self._complete:
-            self._fail(f"процесс синтеза завершился с кодом {code} без строки error")
-            self._error = f"синтез недоступен: {self._error}"
-            self._changed()
-            return
-        if self._complete or self._synth_failed:
-            return
-        if exited:
-            self._fail(f"процесс синтеза завершился с кодом {code} без строки done")
-        else:
-            self._fail(f"процесс синтеза остановлен сигналом {process.get_term_sig()}")
+        self._complete = True
+        if self._status in SOUNDING_STATUSES and self._index is None and self._due is None:
+            self._run_out()
+        self._changed()
+
+    def _on_error(self, text: str) -> None:
+        self._run = None
+        self._fail(text)
         self._changed()
 
     def _fail(self, text: str) -> None:

@@ -7,7 +7,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tts_player.claude_tts_config import SUPERTONIC, main, player_config, without_player
+from tts_player.claude_tts_config import (SUPERTONIC, main, persona_voice, player_config,
+                                          without_player)
 
 PLAYER = "/home/u/.local/bin/tts-player"
 
@@ -91,6 +92,40 @@ class MainTest(unittest.TestCase):
 
     def test_relative_player_is_refused(self) -> None:
         self.assertEqual(2, self.run_main("tts-player")[0])
+
+
+class PersonaVoiceTest(unittest.TestCase):
+    """Голос активной персоны для настроек плеера при первом запуске (PlayerSettings.import_voice)."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "config.json"
+
+    def voice_of(self, persona: dict) -> dict:
+        self.path.write_text(json.dumps({"active_persona": "p", "personas": {"p": persona}}),
+                             encoding="utf-8")
+        return persona_voice(self.path)
+
+    def test_sherpa_voice_speaker_and_speed_of_active_persona(self) -> None:
+        self.assertEqual({"voice": SUPERTONIC, "speaker": 3, "speed": 1.7},
+                         self.voice_of({"voice_sherpa": SUPERTONIC, "speaker_sherpa": 3,
+                                        "speed": 1.7, "speed_method": "length_scale"}))
+
+    def test_persona_without_sherpa_voice_gives_only_speed(self) -> None:
+        self.assertEqual({"speed": 2.0}, self.voice_of({"voice": "en_US-hfc_male-medium",
+                                                        "speed": 2.0}))
+
+    def test_values_the_player_cannot_take_are_left_out(self) -> None:
+        self.assertEqual({}, self.voice_of({"voice_sherpa": "", "speaker_sherpa": -1,
+                                            "speed": "fast"}))
+
+    def test_missing_or_broken_config_gives_nothing(self) -> None:
+        self.assertEqual({}, persona_voice(self.path))
+        self.path.write_text("{не json", encoding="utf-8")
+        self.assertEqual({}, persona_voice(self.path))
+        self.path.write_text(json.dumps({"active_persona": "x", "personas": {}}), encoding="utf-8")
+        self.assertEqual({}, persona_voice(self.path))
 
 
 if __name__ == "__main__":

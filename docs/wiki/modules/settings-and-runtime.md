@@ -9,7 +9,7 @@ sources:
   - resource: ../../../tts_player/instance.py
   - resource: ../../../tts_player/background.py
   - resource: ../../../tts_player/atomic_json.py
-verified: 2026-12-19T00:00:01Z
+verified: 2026-12-19T14:53:11Z
 ---
 
 # Настройки и служебные модули
@@ -23,11 +23,15 @@ verified: 2026-12-19T00:00:01Z
 - `autoplay` = true — кнопка ⏩;
 - `pause_others` = true — пауза других плееров;
 - `gap_ms` = 3000, целое 0–10000 — тишина до и после речи;
-- `listen_host` = 127.0.0.1 и `listen_port` = 8737, 1–65535 — адрес [HTTP API](player-api.md).
+- `listen_host` = 127.0.0.1 и `listen_port` = 8737, 1–65535 — адрес [HTTP API](player-api.md);
+- `tts_url` = `http://127.0.0.1:8738` — адрес [TTS сервиса](tts-service.md), `http://хост:порт`, читается при старте;
+- `voice` = `supertonic-3`, `speaker` = 3 (целое ≥ 0), `lang` = `ru`, `speed` = 1.7 (0.5–4.0) — голос озвучки,
+  `speech_voice` собирает их в `SpeechVoice`; значения по умолчанию — персона, которую ставил `install.sh`
+  ([claude-code-tts](../integrations/claude-code-tts.md)).
 
 `load` не бросает: на порче возвращает значения по умолчанию и пишет предупреждение; лишние ключи игнорируются. `save`
-пишет файл. Настройки голоса и скорости claude-tts лежат отдельно — [DaemonSettings](synthesis-and-storage.md). Оба
-экрана настроек — в [окне](window-and-view.md).
+пишет файл. `import_voice(persona)` — первый запуск: голоса в файле нет — годные голос, говорящий и скорость активной
+персоны claude-tts (`persona_voice`) записываются в файл. Экран настроек — в [окне](window-and-view.md).
 
 ## SettingsError
 
@@ -57,5 +61,4 @@ verified: 2026-12-19T00:00:01Z
 ## atomic_json
 
 `write_json(path, data, create=True)` (`atomic_json.py`) пишет временный файл рядом и делает `os.replace`; сбой до
-замены убирает временный. `create=False` и пропавший файл — `FileGone`. `OSError` наружу как есть. Пользуются
-`DaemonSettings` и `PlayerSettings`.
+замены убирает временный. `OSError` наружу как есть. Пользуются `PlayerSettings`, `Sessions` и `SavedMessages`.

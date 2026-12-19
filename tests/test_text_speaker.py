@@ -1,13 +1,13 @@
-"""Тесты TextSpeaker (контракт (10)): поддельный процесс синтеза — скрипт во временном каталоге,
-звук — Playback с fakesink, главный плеер — запись hold/release или настоящий Player с
-заглушкой MprisPause (D-Bus не зовётся)."""
+"""Тесты TextSpeaker (контракт (10)): синтез — заглушка Synthesizer.speak по плану в фоновом
+потоке TextSpeaker, звук — Playback с fakesink, главный плеер — запись hold/release или
+настоящий Player с заглушкой MprisPause (D-Bus не зовётся)."""
 import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
-import json
-import os
-import sys
+import io
+import threading
 import tempfile
 import time
 import unittest
+import wave
 from pathlib import Path
 
 import gi
@@ -15,76 +15,63 @@ import gi
 gi.require_version("GLib", "2.0")
 from gi.repository import GLib  # noqa: E402
 
-from tts_player.daemon_queue import DaemonQueue  # noqa: E402
-from tts_player.daemon_settings import DaemonSettings  # noqa: E402
 from tts_player.dictation_gate import DictationGate  # noqa: E402
+from tts_player.model import SpeechVoice  # noqa: E402
 from tts_player.player import Player  # noqa: E402
 from tts_player.player_settings import Prefs  # noqa: E402
+from tts_player.sentence_store import SentenceStore  # noqa: E402
 from tts_player.sessions import Sessions  # noqa: E402
+from tts_player.synthesizer import Synthesizer  # noqa: E402
 from tts_player.text_speaker import TextSpeaker, TextState  # noqa: E402
+from tts_player.tts_client import TtsClient, TtsError  # noqa: E402
 
 LOOP_LIMIT_S = 10.0
-
-WORKER = '''
-import json
-import signal
-import sys
-import time
-import wave
-from pathlib import Path
-
-PLAN = json.loads({plan!r})
-LOG = {log!r}
+VOICE = SpeechVoice("v", 1, "ru", 1.5)
 
 
-def note(line):
-    with open(LOG, "a", encoding="utf-8") as log:
-        log.write(line + "\\n")
+def wav_bytes(seconds: float) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x00\x00" * int(8000 * seconds))
+    return buffer.getvalue()
 
 
-def on_term(signum, frame):
-    note("term")
-    sys.exit(143)
+class FakeSynthesizer:
+    """Подменяет Synthesizer: speak(text, voice) идёт по плану — шаги ["wav", индекс, секунды,
+    …] (ответ — WAV этой длины), ["sleep", секунды] (ждать перед следующим ответом; долгое
+    ожидание кончает released), ["error", текст] (TtsError); шаги count и done плану
+    процесса прежних версий не нужны и пропускаются. calls — тексты speak по порядку, voices —
+    голоса."""
 
+    def __init__(self, plan: list) -> None:
+        self._steps = [step for step in plan if step[0] not in ("count", "done")]
+        self.calls: list[str] = []
+        self.voices: list[SpeechVoice] = []
+        self.released = threading.Event()
 
-def emit(message):
-    print(json.dumps(message, ensure_ascii=False), flush=True)
-
-
-signal.signal(signal.SIGTERM, on_term)
-out = Path(sys.argv[1])
-note("start " + sys.stdin.buffer.read().decode("utf-8") + " " + out.name)
-for step in PLAN:
-    kind = step[0]
-    if kind == "sleep":
-        time.sleep(step[1])
-    elif kind == "count":
-        emit({{"count": step[1]}})
-    elif kind == "wav":
-        index, seconds = step[1], step[2]
-        path = out / f"{{index}}.wav"
-        with wave.open(str(path), "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(8000)
-            w.writeframes(b"\\x00\\x00" * int(8000 * seconds))
-        start, end = step[3:5] if len(step) > 3 else (0, 0)
-        emit({{"index": index, "path": str(path), "duration": seconds,
-               "start": start, "end": end}})
-    elif kind == "done":
-        emit({{"done": True}})
-    elif kind == "error":
-        emit({{"error": step[1]}})
-    elif kind == "exit":
-        sys.exit(step[1])
-'''
+    def speak(self, text: str, voice: SpeechVoice) -> bytes:
+        self.calls.append(text)
+        self.voices.append(voice)
+        while self._steps:
+            step = self._steps.pop(0)
+            if step[0] == "sleep":
+                self.released.wait(step[1])
+            elif step[0] == "wav":
+                return wav_bytes(step[2])
+            elif step[0] == "error":
+                raise TtsError(step[1])
+        raise TtsError("план синтеза кончился")
 
 
 class FakePlayer:
-    """Подменяет Player: запоминает hold/release."""
+    """Подменяет Player: запоминает hold/release; голос озвучки — VOICE."""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
+        self.voice = VOICE
 
     def hold(self) -> None:
         self.calls.append("hold")
@@ -130,19 +117,17 @@ class TextSpeakerCase(unittest.TestCase):
         self.runtime = self.root / "runtime"
         self.runtime.mkdir()
         self.text_dir = self.runtime / "tts-player" / "text"
-        self.log = self.root / "worker.log"
-        self.worker = self.root / "fake_worker.py"
         self.player = FakePlayer()
         self.states: list[TextState] = []
         self.plays: list[tuple[str, float, float]] = []  # файл, start_s, длина в момент запуска
         self.stops = 0  # вызовы Playback.stop
 
-    def make(self, plan: list, player=None, python: Path | None = None,
+    def make(self, plan: list, player=None,
              dictation: DictationGate | None = None) -> TextSpeaker:
-        self.worker.write_text(WORKER.format(plan=json.dumps(plan), log=str(self.log)))
-        speaker = TextSpeaker(self.runtime, python or Path(sys.executable), self.worker,
-                              player or self.player, audio_sink="fakesink",
-                              dictation=dictation)
+        self.synth = FakeSynthesizer(plan)
+        self.addCleanup(self.synth.released.set)
+        speaker = TextSpeaker(self.runtime, self.synth, player or self.player,
+                              audio_sink="fakesink", dictation=dictation)
         self.addCleanup(speaker.shutdown)
         speaker.on_change = self.states.append
         playback = speaker._playback
@@ -162,6 +147,10 @@ class TextSpeakerCase(unittest.TestCase):
         self.speaker = speaker
         return speaker
 
+    def unused_synthesizer(self) -> Synthesizer:
+        """Синтез сообщений настоящего главного Player: здесь сообщений нет, сервис не зовётся."""
+        return Synthesizer(TtsClient("http://127.0.0.1:9"), SentenceStore(self.runtime))
+
     def run_until(self, predicate, limit: float = LOOP_LIMIT_S) -> None:
         context = GLib.MainContext.default()
         deadline = time.monotonic() + limit
@@ -174,11 +163,9 @@ class TextSpeakerCase(unittest.TestCase):
     def status(self) -> str:
         return self.speaker.state().status
 
-    def log_lines(self) -> list[str]:
-        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
-
-    def starts(self) -> list[str]:
-        return [line for line in self.log_lines() if line.startswith("start ")]
+    def calls(self) -> list[str]:
+        """Тексты, ушедшие в синтез, по порядку."""
+        return list(self.synth.calls)
 
 
 class TextSpeakerPlayTest(TextSpeakerCase):
@@ -192,7 +179,7 @@ class TextSpeakerPlayTest(TextSpeakerCase):
         speaker.toggle_play_pause()
         self.assertEqual("empty", self.status())
         self.assertEqual([], self.player.calls)
-        self.assertEqual([], self.starts())
+        self.assertEqual([], self.calls())
 
     def test_play_holds_and_plays_first_before_last_arrives(self) -> None:
         speaker = self.make([["count", 3], ["wav", 0, 0.3], ["sleep", 0.6], ["wav", 1, 0.3],
@@ -213,7 +200,8 @@ class TextSpeakerPlayTest(TextSpeakerCase):
                          (state.status, state.position_s, speaker._complete, state.error))
         self.assertAlmostEqual(0.9, state.length_s)
         self.assertEqual(["hold", "release"], self.player.calls)
-        self.assertEqual(["start Раз. Два. Три. 1"], self.starts())
+        self.assertEqual(["Раз.", "Два.", "Три."], self.calls())
+        self.assertEqual([VOICE] * 3, self.synth.voices)  # голос главного плеера (настройки)
 
     def test_replay_after_end_without_new_process(self) -> None:
         speaker = self.make([["count", 1], ["wav", 0, 0.2], ["done"]])
@@ -224,7 +212,7 @@ class TextSpeakerPlayTest(TextSpeakerCase):
         speaker.toggle_play_pause()
         self.assertEqual("playing", self.status())
         self.run_until(lambda: self.status() == "stopped")
-        self.assertEqual(1, len(self.starts()))
+        self.assertEqual(["Раз."], self.calls())
         self.assertEqual(["0.wav", "0.wav"], [name for name, _, _ in self.plays])
         self.assertEqual(["hold", "release", "hold", "release"], self.player.calls)
 
@@ -312,21 +300,27 @@ class TextSpeakerPlayTest(TextSpeakerCase):
 
 
 class TextSpeakerCancelTest(TextSpeakerCase):
-    def test_set_text_during_synthesis_terminates_and_removes_dir(self) -> None:
-        speaker = self.make([["count", 2], ["sleep", 30]])
+    def test_set_text_during_synthesis_drops_it_and_removes_dir(self) -> None:
+        speaker = self.make([["sleep", 30]])
         speaker.set_text("Раз. Два.")
         speaker.toggle_play_pause()
-        self.run_until(lambda: len(self.starts()) == 1)
+        self.run_until(lambda: len(self.calls()) == 1)
         self.assertTrue((self.text_dir / "1").is_dir())
         speaker.set_text("Другой.")
-        self.assertIn("term", self.log_lines())
         self.assertFalse((self.text_dir / "1").exists())
         self.assertEqual(TextState("stopped", 0.0, 0.0, ""), speaker.state())
         self.assertEqual(["hold", "release"], self.player.calls)
+        self.synth._steps = [["wav", 0, 0.2]]
         speaker.toggle_play_pause()
-        self.run_until(lambda: len(self.starts()) == 2)
-        self.assertEqual("start Другой. 2", self.starts()[1])
-        self.assertTrue((self.text_dir / "2").is_dir())
+        self.run_until(lambda: self.status() == "stopped")
+        self.assertEqual(["Раз.", "Другой."], self.calls())
+        self.assertEqual(["0.wav"], [name for name, _, _ in self.plays])
+        self.synth.released.set()  # отменённый синтез досказал — его ответ никуда не идёт
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            GLib.MainContext.default().iteration(False)
+        self.assertEqual(("stopped", ["Раз.", "Другой."]), (self.status(), self.calls()))
+        self.assertFalse((self.text_dir / "1").exists())
 
     def test_set_text_after_end_removes_dir(self) -> None:
         speaker = self.make([["count", 1], ["wav", 0, 0.2], ["done"]])
@@ -339,76 +333,29 @@ class TextSpeakerCancelTest(TextSpeakerCase):
         speaker.set_text("")
         self.assertEqual("empty", self.status())
 
-    def test_set_text_kills_worker_ignoring_sigterm(self) -> None:
-        speaker = self.make([])
-        self.worker.write_text(
-            'import signal, sys, time\n'
-            'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
-            'sys.stdin.read()\n'
-            f'open({str(self.log)!r}, "a").write("start упрямый 1\\n")\n'
-            'time.sleep(60)\n')
+    def test_set_text_does_not_wait_for_request_in_flight(self) -> None:
+        speaker = self.make([["sleep", 60]])
         speaker.set_text("Раз.")
         speaker.toggle_play_pause()
-        self.run_until(lambda: len(self.starts()) == 1)
+        self.run_until(lambda: len(self.calls()) == 1)
         started = time.monotonic()
         speaker.set_text("Два.")
-        self.assertLess(time.monotonic() - started, 3.0)
-        self.assertFalse((self.text_dir / "1").exists())
+        self.assertLess(time.monotonic() - started, 1.0)
         self.assertEqual("stopped", self.status())
 
-    def test_set_text_kills_grandchildren_of_worker_group(self) -> None:
-        speaker = self.make([])
-        child_pid_file = self.root / "child.pid"
-        self.worker.write_text(
-            'import os, subprocess, sys, time\n'
-            'os.setpgid(0, 0)\n'  # как настоящий synth_worker: лидер своей группы
-            'sys.stdin.read()\n'
-            'child = subprocess.Popen(["sleep", "60"])\n'
-            f'open({str(child_pid_file)!r}, "w").write(str(child.pid))\n'
-            'time.sleep(60)\n')
-        speaker.set_text("Раз.")
+    def test_lines_are_split_into_sentences_and_blank_lines_skipped(self) -> None:
+        speaker = self.make([["wav", 0, 0.1], ["wav", 1, 0.1], ["wav", 2, 0.1]])
+        speaker.set_text("Раз. Два\n\nТри")
         speaker.toggle_play_pause()
-        self.run_until(child_pid_file.exists)
-        child_pid = int(child_pid_file.read_text())
-        speaker.set_text("Два.")
-        self.assertTrue(self.wait_gone(child_pid), "внук процесса синтеза пережил set_text")
+        self.run_until(lambda: self.status() == "stopped")
+        self.assertEqual(["Раз.", "Два", "Три"], self.calls())
 
-    def test_worker_argv_has_isolated_flag(self) -> None:
-        speaker = self.make([])
-        argv_file = self.root / "argv.json"
-        self.worker.write_text(
-            'import json, sys\n'
-            f'open({str(argv_file)!r}, "w").write(json.dumps([sys.flags.safe_path, sys.path[0]]))\n'
-            'import time; time.sleep(60)\n')
-        speaker.set_text("Раз.")
-        speaker.toggle_play_pause()
-        self.run_until(argv_file.exists)
-        time.sleep(0.1)
-        safe_path, first = json.loads(argv_file.read_text())
-        self.assertTrue(safe_path)  # -P: каталог скрипта не в sys.path, queue.py не затеняет stdlib
-        self.assertNotEqual(str(self.root), first)
-
-    @staticmethod
-    def wait_gone(pid: int, limit: float = 3.0) -> bool:
-        """Процесс исчез (зомби до подбора init считается исчезнувшим)."""
-        deadline = time.monotonic() + limit
-        while time.monotonic() < deadline:
-            try:
-                state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-            except OSError:
-                return True
-            if state == "Z":
-                return True
-            time.sleep(0.02)
-        return False
-
-    def test_shutdown_kills_process_removes_dir_and_releases(self) -> None:
-        speaker = self.make([["count", 2], ["sleep", 30]])
+    def test_shutdown_drops_synthesis_removes_dir_and_releases(self) -> None:
+        speaker = self.make([["sleep", 30]])
         speaker.set_text("Раз. Два.")
         speaker.toggle_play_pause()
-        self.run_until(lambda: len(self.starts()) == 1)
+        self.run_until(lambda: len(self.calls()) == 1)
         speaker.shutdown()
-        self.assertIn("term", self.log_lines())
         self.assertFalse((self.text_dir / "1").exists())
         self.assertEqual(["hold", "release"], self.player.calls)
 
@@ -435,20 +382,20 @@ class TextSpeakerCancelTest(TextSpeakerCase):
 
 
 class TextSpeakerErrorTest(TextSpeakerCase):
-    def test_error_line_after_ready_sentence_plays_it(self) -> None:
-        speaker = self.make([["count", 2], ["wav", 0, 0.3], ["error", "сбой синтеза"], ["exit", 1]])
+    def test_error_after_ready_sentence_plays_it(self) -> None:
+        speaker = self.make([["wav", 0, 0.3], ["error", "сервис ответил 500"]])
         speaker.set_text("Раз. Два.")
         speaker.toggle_play_pause()
         self.run_until(lambda: self.status() == "error")
         state = speaker.state()
-        self.assertEqual("сбой синтеза", state.error)
+        self.assertEqual("предложение 1: сервис ответил 500", state.error)
         self.assertFalse(speaker._complete)
         self.assertAlmostEqual(0.3, state.length_s)
         self.assertEqual(["0.wav"], [name for name, _, _ in self.plays])
         self.assertEqual(["hold", "release"], self.player.calls)
 
-    def test_ready_sentence_replays_after_error_without_new_process(self) -> None:
-        speaker = self.make([["count", 2], ["wav", 0, 0.2], ["error", "сбой синтеза"], ["exit", 1]])
+    def test_ready_sentence_replays_after_error_without_new_synthesis(self) -> None:
+        speaker = self.make([["wav", 0, 0.2], ["error", "сбой синтеза"]])
         speaker.set_text("Раз. Два.")
         speaker.toggle_play_pause()
         self.run_until(lambda: self.status() == "error")
@@ -456,27 +403,10 @@ class TextSpeakerErrorTest(TextSpeakerCase):
         self.assertEqual("playing", self.status())
         self.run_until(lambda: self.status() == "error")
         self.assertEqual(["0.wav", "0.wav"], [name for name, _, _ in self.plays])
-        self.assertEqual(1, len(self.starts()))
+        self.assertEqual(["Раз.", "Два."], self.calls())
 
-    def test_exit_2_with_error_line(self) -> None:
-        speaker = self.make([["error", "import claude_code_tts: нет пакета"], ["exit", 2]])
-        speaker.set_text("Раз.")
-        speaker.toggle_play_pause()
-        self.run_until(lambda: speaker.state().error.startswith("синтез недоступен"))
-        self.assertEqual("error", self.status())
-        self.assertEqual("синтез недоступен: import claude_code_tts: нет пакета", speaker.state().error)
-        self.assertEqual([], self.plays)
-        self.assertEqual(["hold", "release"], self.player.calls)
-
-    def test_exit_2_without_error_line_is_unavailable(self) -> None:
-        speaker = self.make([["exit", 2]])
-        speaker.set_text("Раз.")
-        speaker.toggle_play_pause()
-        self.run_until(lambda: speaker.state().error.startswith("синтез недоступен: "))
-        self.assertEqual("error", self.status())
-
-    def test_play_after_error_without_sound_starts_new_process(self) -> None:
-        speaker = self.make([["error", "нет голоса"], ["exit", 1]])
+    def test_play_after_error_without_sound_synthesizes_again(self) -> None:
+        speaker = self.make([["error", "нет связи с сервисом"]])
         speaker.set_text("Раз.")
         speaker.toggle_play_pause()
         self.run_until(lambda: self.status() == "error")
@@ -485,51 +415,15 @@ class TextSpeakerErrorTest(TextSpeakerCase):
         self.assertEqual(TextState("synthesizing", 0.0, 0.0, ""), speaker.state())
         self.assertFalse((self.text_dir / "1").exists())
         self.run_until(lambda: self.status() == "error")
-        self.assertEqual(2, len(self.starts()))
+        self.assertEqual(["Раз.", "Раз."], self.calls())
 
-    def test_exit_code_without_error_line(self) -> None:
-        speaker = self.make([["count", 1], ["exit", 3]])
-        speaker.set_text("Раз.")
-        speaker.toggle_play_pause()
-        self.run_until(lambda: self.status() == "error")
-        self.assertIn("3", speaker.state().error)
-        self.assertEqual(["hold", "release"], self.player.calls)
-
-    def test_exit_0_without_done(self) -> None:
-        speaker = self.make([["count", 1]])
-        speaker.set_text("Раз.")
-        speaker.toggle_play_pause()
-        self.run_until(lambda: self.status() == "error")
-        self.assertNotEqual("", speaker.state().error)
-
-    def test_process_not_started(self) -> None:
-        speaker = self.make([], python=self.root / "нет-интерпретатора")
-        speaker.set_text("Раз.")
-        speaker.toggle_play_pause()
-        state = speaker.state()
-        self.assertEqual("error", state.status)
-        self.assertNotEqual("", state.error)
-        self.assertEqual([], self.player.calls)  # звучать нечему — главный плеер не тронут
-
-    def test_undecodable_output_is_error(self) -> None:
+    def test_not_a_wav_is_error(self) -> None:
         speaker = self.make([])
-        self.worker.write_text('import sys, time\nsys.stdin.read()\n'
-                               'sys.stdout.buffer.write(b"\\xff\\xfe\\n")\n'
-                               'sys.stdout.flush()\ntime.sleep(30)\n')
+        self.synth.speak = lambda text, voice: b"RIFF\x00\x00\x00\x00WAVE"
         speaker.set_text("Раз.")
         speaker.toggle_play_pause()
         self.run_until(lambda: self.status() == "error")
-        self.assertNotEqual("", speaker.state().error)
-        self.assertIsNone(speaker._run)
-
-    def test_garbage_line_is_error(self) -> None:
-        speaker = self.make([["count", 1], ["sleep", 30]])
-        self.worker.write_text('import sys, time\nsys.stdin.read()\nprint("шум", flush=True)\n'
-                               'time.sleep(30)\n')
-        speaker.set_text("Раз.")
-        speaker.toggle_play_pause()
-        self.run_until(lambda: self.status() == "error")
-        self.assertIn("шум", speaker.state().error)
+        self.assertIn("предложение 0", speaker.state().error)
 
 
 class TextSpeakerDictationTest(TextSpeakerCase):
@@ -598,7 +492,7 @@ class TextSpeakerDictationTest(TextSpeakerCase):
         self.gate.set_dictating(False)
         self.assertEqual([("0.wav", 0.0)], [play[:2] for play in self.plays])
         self.run_until(lambda: self.status() == "error")
-        self.assertEqual("сбой", speaker.state().error)
+        self.assertEqual("предложение 1: сбой", speaker.state().error)
 
     def test_play_while_closed_waits_for_opening(self) -> None:
         speaker = self.play_second_sentence()
@@ -639,8 +533,7 @@ class TextSpeakerPauseTest(TextSpeakerCase):
         self.pause = FakePause()
         self.main = Player(self.runtime, "fakesink", pause=self.pause,
                            sessions=Sessions(self.runtime / "sessions.json"),
-                           daemon_queue=DaemonQueue(self.runtime / "daemon-queue"),
-                           daemon_settings=DaemonSettings(self.runtime / "claude-tts"))
+                           synthesizer=self.unused_synthesizer())
         self.main_down = False  # выход главного проверяет сам тест
         self.addCleanup(lambda: self.main_down or self.main.shutdown())
 
@@ -684,8 +577,7 @@ class TextSpeakerSharedDictationTest(TextSpeakerCase):
         self.gate = DictationGate()
         self.main = Player(self.runtime, "fakesink", pause=self.pause,
                            sessions=Sessions(self.runtime / "sessions.json"),
-                           daemon_queue=DaemonQueue(self.runtime / "daemon-queue"),
-                           daemon_settings=DaemonSettings(self.runtime / "claude-tts"),
+                           synthesizer=self.unused_synthesizer(),
                            dictation=self.gate)
         self.addCleanup(self.main.shutdown)
 

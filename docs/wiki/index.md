@@ -11,7 +11,7 @@ okf_version: "0.2.1"
 # Integration
 
 * [Плагин OpenCode](integrations/opencode-plugin.md) - Плагин OpenCode: сессии, вкладки TUI и речь ответов уходят на сервер по К2
-* [Связь с claude-code-tts](integrations/claude-code-tts.md) - Как плеер подключается к claude-code-tts: config.json, команда sink, интерпретатор воркеров
+* [Связь с claude-code-tts](integrations/claude-code-tts.md) - Что плеер берёт у claude-code-tts: config.json для установщика, голос персоны при первом запуске, команда sink
 * [Хук claude-code-hook](integrations/claude-code-hook.md) - bin/claude-code-hook: JSON хука Claude Code уходит на сервер по К1 фоновым curl с повторами, журнал hook.log
 * [Хуки Claude Code](integrations/claude-code-hooks.md) - Шесть событий Claude Code, которые обрабатывает tts-player-hook, и запись хуков в settings.json
 
@@ -28,7 +28,7 @@ okf_version: "0.2.1"
 * [Окно, представление и запуск](modules/window-and-view.md) - PlayerWindow и трей на GTK, view без Gtk, __main__ с разбором аргументов и главным циклом.
 * [Сервер: приём хуков Claude Code К1](modules/server/claude-code-hooks.md) - POST /claude-code/{event}, входящая таблица и разборщик, разбор событий хука и transcript без повторов.
 * [Сервер: хранилище и журнал событий](modules/server.md) - tts_server: хранилище Store, маршруты К2, поток событий К3, маршруты К6, окружение и запуск serve.
-* [Синтез, счёт предложений и хранение](modules/synthesis-and-storage.md) - TextSpeaker, процессы synth_worker и sentence_count_worker, хранилище предложений, messages.json, очередь и настройки демона.
+* [Синтез, деление на предложения и хранение](modules/synthesis-and-storage.md) - Synthesizer и TextSpeaker синтезируют через TTS сервис К5, SentenceSplitter делит текст сообщения, хранилище предложений и messages.json.
 * [Ядро плеера: курсор, очереди, сессии](modules/player-core.md) - Player ведёт курсор по очередям сессий; MessageQueue, Sessions и модель данных.
 
 # Testing

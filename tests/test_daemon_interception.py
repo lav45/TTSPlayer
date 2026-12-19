@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from tests.fake_player_api import FakePlayerApi
-from tts_player.claude_tts_python import claude_tts_python
+from tests.claude_tts_python import claude_tts_python
 
 BIN = Path(__file__).resolve().parent.parent / "bin" / "tts-player"
 

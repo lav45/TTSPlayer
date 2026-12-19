@@ -10,7 +10,7 @@ from pathlib import Path
 
 from tts_player import atomic_json
 from tts_player.sentence_store import parse_sentence
-from tts_player.model import Message
+from tts_player.model import Message, SpeechVoice
 from tts_player.queue import QueueSnapshot
 
 log = logging.getLogger("tts_player.saved_messages")
@@ -75,8 +75,7 @@ class SavedMessages:
             "session_id": message.session_id,
             "project": message.project,
             "text": message.text,
-            "persona": message.persona,
-            "speed": message.speed,
+            "voice": None if message.voice is None else vars(message.voice),
             "task_ids": sorted(message.task_ids),
             "received_at": message.received_at,
             "sent": message.sent,
@@ -84,9 +83,7 @@ class SavedMessages:
             "deferred": message.deferred,
             "started": started,
             "sentences": [s.path.name for s in message.sentences],
-            "sentence_count": message.sentence_count,
             "played_indices": sorted(message.played_indices),
-            "starts": message.starts,
             "pieces": message.pieces,
         }
 
@@ -97,22 +94,33 @@ class SavedMessages:
             session_id=self._text(item["session_id"]),
             project=self._optional_text(item["project"]),
             text=self._optional_text(item["text"]),
-            persona=self._optional_text(item["persona"]),
-            speed=self._optional_number(item["speed"]),
+            # файл до TTS сервиса — persona и speed демона вместо voice: голос неизвестен,
+            # начало проигрывания переозвучит сообщение голосом настроек
+            voice=self._voice(item.get("voice")),
             task_ids={self._text(task_id) for task_id in item["task_ids"]},
             sentences=self._sentences(item["sentences"]),
             received_at=self._optional_number(item["received_at"]),
             sent=bool(item["sent"]),
             heard=bool(item["heard"]),
             deferred=bool(item.get("deferred", False)),  # файл до сессий в плеере — без ключа
-            # файл до счётчика предложений — без ключа: число запросит Player.start
-            sentence_count=self._optional_count(item.get("sentence_count")),
             played_indices={self._count(index) for index in item.get("played_indices", [])},
-            # файл до текста по предложениям — без ключей: позиции запросит Player.start;
-            # первое предложение, отданное заранее (head_task), — отданное предложение 0
-            starts=self._optional_starts(item.get("starts")),
+            # деление текста (speech) не хранится: его запросит Player.start; файл до текста по
+            # предложениям — без pieces; первое предложение, отданное заранее (head_task), —
+            # отданное предложение 0
             pieces=self._pieces(item),
         )
+
+    @classmethod
+    def _voice(cls, value) -> SpeechVoice | None:
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise TypeError(f"ожидался словарь голоса: {value!r}")
+        speed = cls._optional_number(value["speed"])
+        if speed is None:
+            raise TypeError(f"голос без скорости: {value!r}")
+        return SpeechVoice(cls._text(value["voice"]), cls._count(value["speaker"]),
+                           cls._text(value["lang"]), speed)
 
     def _pieces(self, item: dict) -> dict[str, int]:
         if "pieces" in item:
@@ -122,14 +130,6 @@ class SavedMessages:
             return {self._text(task_id): self._count(index) for task_id, index in pieces.items()}
         head = self._optional_text(item.get("head_task"))
         return {} if head is None else {head: 0}
-
-    @classmethod
-    def _optional_starts(cls, value) -> list[int] | None:
-        if value is None:
-            return None
-        if not isinstance(value, list):
-            raise TypeError(f"ожидался список: {value!r}")
-        return [cls._count(start) for start in value]
 
     def _sentences(self, names: list) -> list:
         sentences = []
@@ -152,13 +152,9 @@ class SavedMessages:
     def _optional_text(cls, value) -> str | None:
         return None if value is None else cls._text(value)
 
-    @classmethod
-    def _optional_count(cls, value) -> int | None:
-        return None if value is None else cls._count(value)
-
     @staticmethod
     def _count(value) -> int:
-        """Число предложений или индекс: целое ≥ 0."""
+        """Индекс или говорящий: целое ≥ 0."""
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise TypeError(f"ожидалось целое ≥ 0: {value!r}")
         return value

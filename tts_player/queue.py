@@ -1,4 +1,4 @@
-"""Очередь сообщений: порядок прихода, связь с задачами демона, навигация, длина, хвост начатых
+"""Очередь сообщений: порядок прихода, связь с задачами синтеза, навигация, длина, хвост начатых
 и обрезка до tail."""
 import bisect
 import itertools
@@ -18,7 +18,7 @@ class QueueSnapshot:
     """Очередь между запусками плеера (MessageQueue.release → messages.json → restore).
 
     started — начатые (хвост) из messages, от старых к новым; task_order — порядок
-    постановки задач демону для id задач этих сообщений; delivered — наибольший порядок
+    постановки задач синтеза для id задач этих сообщений; delivered — наибольший порядок
     задачи, от которой пришло предложение: по ним restore восстанавливает завершённость."""
     messages: list[Message]
     started: list[Message]
@@ -27,9 +27,9 @@ class QueueSnapshot:
 
 
 class TaskOrder:
-    """Порядок постановки задач демону для всех сессий и наибольший доставленный.
+    """Порядок постановки задач синтеза для всех сессий и наибольший доставленный.
 
-    Демон синтезирует задачи всех сессий строго по одной в порядке постановки, поэтому
+    Synthesizer синтезирует задачи всех сессий строго по одной в порядке постановки, поэтому
     порядок один на все очереди сессий (MessageQueue): предложение поздней задачи одной
     сессии завершает более раннее сообщение другой. Помнит задачи за всё время, в том
     числе забытых сообщений."""
@@ -40,7 +40,7 @@ class TaskOrder:
         self._delivered = 0  # наибольший порядок задачи, от которой пришло предложение
 
     def link(self, task_id: str) -> None:
-        """Задача поставлена демону: ей следующий номер."""
+        """Задача поставлена в синтез: ей следующий номер."""
         self._order[task_id] = next(self._sequence)
 
     def order(self, task_id: str) -> int:
@@ -72,7 +72,7 @@ class MessageQueue:
     """Сообщения в порядке прихода задач хука; хвост из tail начатых сообщений.
 
     Очередь не знает, что играет: текущее сообщение и позицию держит Player. Очередь
-    связывает предложения с сообщениями по id задач демона (link), отвечает на вопросы о
+    связывает предложения с сообщениями по id задач синтеза (link), отвечает на вопросы о
     порядке (following), длине и завершённости сообщения, отображает
     позицию в файл (locate) и владеет файлами своих сообщений: удаляет их при вытеснении из
     хвоста, обрезке (trim), в forget_audio() и clear(); на выходе плеера отдаёт их вместе с
@@ -106,41 +106,41 @@ class MessageQueue:
         self._messages.append(message)
 
     def link(self, message: Message, task_id: str) -> None:
-        """Задача демона task_id поставлена для message: её предложения — его."""
+        """Задача синтеза task_id поставлена для message: её предложения — его."""
         message.task_ids.add(task_id)
         self._order.link(task_id)
 
     def link_piece(self, message: Message, task_id: str, index: int) -> None:
-        """Задача демона task_id отдаёт демону одно предложение index текста message."""
+        """Задача синтеза task_id отдаёт одно предложение index текста message (speech)."""
         message.pieces[task_id] = index
         self.link(message, task_id)
 
     @staticmethod
     def by_sentence(message: Message) -> bool:
-        """Текст сообщения идёт демону по одному предложению: деление известно (starts), а задач
+        """Текст сообщения идёт в синтез по одному предложению: деление известно (speech), а задач
         всего текста разом у него нет."""
-        return message.starts is not None and message.task_ids <= message.pieces.keys()
+        return message.speech is not None and message.task_ids <= message.pieces.keys()
 
     def next_piece(self, message: Message) -> int | None:
-        """Первое предложение текста, которое демону ещё не отдавалось (и не пропущено); None —
+        """Первое предложение текста, которое в синтез ещё не отдавалось (и не сорвалось); None —
         отдано всё."""
         done, flying = self._pieces(message)
-        return next((i for i in range(len(message.starts)) if i not in done | flying), None)
+        return next((i for i in range(len(message.speech)) if i not in done | flying), None)
 
     def in_flight(self, message: Message) -> bool:
-        """Демон ещё озвучивает что-то, отданное для сообщения: предложение текста по одному —
-        его файла нет и демон не ушёл дальше; текст разом — сообщение не завершено."""
+        """Синтез ещё озвучивает что-то, отданное для сообщения: предложение текста по одному —
+        его файла нет, сбоя нет и синтез не ушёл дальше; текст разом — сообщение не завершено."""
         if self.by_sentence(message):
             return bool(self._pieces(message)[1])
         return message.sent and not self.is_complete(message)
 
     def _pieces(self, message: Message) -> tuple[set[int], set[int]]:
         """(готовые, в работе) предложения текста по одному. Готово — файл пришёл, доигран и
-        удалён при выходе (played_indices), запись задачи не удалась (skipped) или демон взял
-        задачу позже, а файла нет (сбой синтеза — не повторяется). В работе — остальные
+        удалён при выходе (played_indices), синтез не удался (failed) или синтез взял задачу
+        позже, а файла нет (предложение потеряно — не повторяется). В работе — остальные
         отданные."""
         arrived = {s.task_id for s in message.sentences}
-        done = message.played_indices | message.skipped
+        done = message.played_indices | message.failed
         flying = set()
         for task_id, index in message.pieces.items():
             if task_id in arrived or self._order.delivered_after(task_id):
@@ -150,12 +150,12 @@ class MessageQueue:
         return done, flying - done
 
     def task_of(self, message: Message) -> str | None:
-        """Последняя задача демона сообщения; None, если ни одна не поставлена."""
+        """Последняя задача синтеза сообщения; None, если ни одна не поставлена."""
         return max(message.task_ids, key=self._order.order, default=None)
 
     def task_of_pass(self, session_id: str, token: str) -> str | None:
         """id задачи прохода синтеза token сессии session_id по уже полученным предложениям или
-        None: метка прохода случайна у каждого прохода демона, поэтому однозначна."""
+        None: метка прохода случайна у каждого прохода синтеза, поэтому однозначна."""
         return next((s.task_id for m in self._messages for s in m.sentences
                      if s.token == token and s.session_id == session_id
                      and s.task_id != UNKNOWN_TASK), None)
@@ -170,7 +170,7 @@ class MessageQueue:
         прослушано — файл удалён, кроме предложения текста, отданного по одному (pieces):
         прослушанное до перезапуска озвучивается заново (_defer_heard).
 
-        Дубль индекса той же задачи (пауза демона: новый проход начат с оборванного
+        Дубль индекса той же задачи (новый проход синтеза начат с оборванного
         предложения) — остаётся предложение позднего прохода (больший recv_ns), файл другого
         удалён; но уже звучавшее (sounded — играющее предложение сообщения, и всё до него)
         не заменяется: удаляется пришедшее."""
@@ -215,8 +215,8 @@ class MessageQueue:
     def forget_audio(self, message: Message) -> None:
         """Кэш сообщения устарел: файлы предложений удалены, сообщение — как только пришедшее
         (без предложений, отметки «прослушано» и доигранных индексов; число предложений
-        остаётся — текст тот же). Задачи предложений по одному сообщению больше не принадлежат:
-        их поздние предложения — чужие, и отдавать текст можно заново с первого."""
+        остаётся — текст тот же), сбоев синтеза нет. Задачи предложений по одному сообщению больше
+        не принадлежат: их поздние предложения — чужие, и отдавать текст можно заново с первого."""
         for sentence in message.sentences:
             self._unlink(sentence)
         message.sentences = []
@@ -224,7 +224,7 @@ class MessageQueue:
         message.played_indices = set()
         message.task_ids -= message.pieces.keys()
         message.pieces = {}
-        message.skipped = set()
+        message.failed = set()
 
     def following(self, message: Message) -> Message | None:
         index = self._messages.index(message) + 1
@@ -279,14 +279,14 @@ class MessageQueue:
     def is_complete(self, message: Message) -> bool:
         """Сообщение больше не растёт. Текст по предложениям — готово каждое предложение текста
         (_pieces): пока какое-то не отдано, сообщение растёт. Текст разом — у его последней
-        задачи пришли предложения со всеми индексами 0…n−1, где n — message.sentence_count
-        (любого прохода; n == 0 — ждать нечего). Запасные признаки — число неизвестно или
-        демон сбился: его задача не ушла в демон (ждать нечего); или пришло предложение задачи,
-        поставленной позже его последней, — демон синтезирует задачи строго по одной в порядке
+        задачи пришли (или сорвались, failed) предложения со всеми индексами 0…n−1, где
+        n = len(message.speech) (любого прохода; n == 0 — ждать нечего). Запасные признаки —
+        деление неизвестно: задачи нет (ждать нечего); или пришло предложение задачи,
+        поставленной позже его последней, — синтез идёт строго по одной задаче в порядке
         постановки.
         """
         if self.by_sentence(message):
-            return self._pieces(message)[0].issuperset(range(len(message.starts)))
+            return self._pieces(message)[0].issuperset(range(len(message.speech)))
         if not message.sent:
             return True
         task_id = self.task_of(message)
@@ -297,12 +297,13 @@ class MessageQueue:
     @staticmethod
     def _all_indices(message: Message, task_id: str | None) -> bool:
         """У задачи task_id сообщения есть предложения со всеми своими индексами, вместе с
-        удалёнными доигранными при выходе (played_indices); число неизвестно — False."""
-        if message.sentence_count is None:
+        удалёнными доигранными при выходе (played_indices) и сорвавшимися (failed); деление
+        неизвестно — False."""
+        if message.speech is None:
             return False
-        expected = message.sentence_count
         received = {s.index for s in message.sentences if s.task_id == task_id}
-        return (received | message.played_indices).issuperset(range(expected))
+        done = received | message.played_indices | message.failed
+        return done.issuperset(range(len(message.speech)))
 
     def clear(self) -> None:
         """Удаляет файлы всех сообщений, включая хвост, и забывает их вместе с задачами:
@@ -365,7 +366,7 @@ class MessageQueue:
             self._drop(self._started[0])
 
     def _defer_heard(self, message: Message) -> None:
-        """Звук прослушанного удалён при выходе (release): в этом запуске его текст демону не
+        """Звук прослушанного удалён при выходе (release): в этом запуске его текст в синтез не
         отдавался — отложено, как ответ закрытой папки, и остаётся прослушанным. Следующему за
         текущим отложенному плеер заранее отдаёт первое предложение, автопереход его озвучивает,
         а не пропускает как сообщение без звука."""

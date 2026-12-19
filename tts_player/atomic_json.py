@@ -1,6 +1,6 @@
 """Атомарная запись JSON-файла: временный файл рядом + os.replace.
 
-Общий помощник DaemonSettings и PlayerSettings. Ошибки ввода-вывода (OSError) не
+Помощник PlayerSettings, Sessions и SavedMessages. Ошибки ввода-вывода (OSError) не
 оборачивает — текст для экрана делает вызывающий."""
 import json
 import logging
@@ -11,15 +11,10 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 
-class FileGone(Exception):
-    """Файла нет, а create=False: его удалили между чтением и записью."""
-
-
-def write_json(path: Path, data: dict, create: bool = True) -> None:
+def write_json(path: Path, data: dict) -> None:
     """Временный файл в каталоге path + os.replace; любой сбой до замены убирает временный.
 
-    Права существующего файла сохраняются, у нового 0644. create=False: файла уже
-    нет — FileGone, не воскрешаем. Каталог не создаёт."""
+    Права существующего файла сохраняются, у нового 0644. Каталог не создаёт."""
     tmp_path = None
     try:
         fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
@@ -32,8 +27,6 @@ def write_json(path: Path, data: dict, create: bool = True) -> None:
         try:
             mode = path.stat().st_mode & 0o777
         except FileNotFoundError:
-            if not create:
-                raise FileGone(path) from None
             mode = 0o644
         os.chmod(tmp_path, mode)
         os.replace(tmp_path, path)

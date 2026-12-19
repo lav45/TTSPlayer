@@ -5,12 +5,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tts_player.model import Message, Sentence
+from tts_player.model import Message, Sentence, SpeechVoice
 from tts_player.queue import QueueSnapshot
 from tts_player.saved_messages import SavedMessages
 
 S0 = "1000000000000000001_aa_tts_queue_S_aa_s0.wav"
 S1 = "1000000000000000002_aa_tts_queue_S_aa_s1.wav"
+VOICE = SpeechVoice("supertonic-3", 3, "ru", 1.5)
 
 
 class SavedMessagesTest(unittest.TestCase):
@@ -29,25 +30,23 @@ class SavedMessagesTest(unittest.TestCase):
         return Sentence(int(name[:19]), "aa", "S", "aa", index, path)
 
     def snapshot(self) -> QueueSnapshot:
-        unheard = Message("S", project="/w/p", text="Привет", persona="p", speed=1.5,
+        unheard = Message("S", project="/w/p", text="Привет", voice=VOICE,
                           task_ids={"aa", "bb"},
                           sentences=[self.sentence(S0, 0), self.sentence(S1, 1)],
-                          received_at=5.0, sentence_count=2, starts=[0, 4])
-        heard = Message("N", text="пока", persona="q", speed=1.0, task_ids={"cc"},
-                        received_at=6.0, heard=True, sentence_count=3,
-                        played_indices={0, 2})
+                          received_at=5.0)
+        heard = Message("N", text="пока", voice=SpeechVoice("other", 0, "en", 1.0),
+                        task_ids={"cc"}, received_at=6.0, heard=True, played_indices={0, 2})
         not_sent = Message("S", text="x", sent=False)
-        deferred = Message("B", text="Раз. Два.", persona="p", speed=1.0, received_at=8.0,
-                           task_ids={"dd"}, deferred=True, sentence_count=2, starts=[0, 5],
-                           pieces={"dd": 0})
+        deferred = Message("B", text="Раз. Два.", voice=VOICE, received_at=8.0,
+                           task_ids={"dd"}, deferred=True, pieces={"dd": 0})
         return QueueSnapshot([unheard, heard, not_sent, deferred], [unheard],
                              {"aa": 1, "bb": 3, "cc": 2, "dd": 4}, 3)
 
     def fields(self, message: Message) -> tuple:
-        return (message.session_id, message.project, message.text, message.persona,
-                message.speed, message.task_ids, message.sentences, message.received_at,
-                message.sent, message.heard, message.deferred, message.sentence_count,
-                message.played_indices, message.starts, message.pieces)
+        return (message.session_id, message.project, message.text, message.voice,
+                message.task_ids, message.sentences, message.received_at,
+                message.sent, message.heard, message.deferred,
+                message.played_indices, message.pieces)
 
     def test_round_trip_and_file_deleted_after_load(self):
         snapshot = self.snapshot()
@@ -70,34 +69,35 @@ class SavedMessagesTest(unittest.TestCase):
         self.path.write_text(json.dumps(data), encoding="utf-8")
         self.assertEqual([False] * 4, [m.deferred for m in self.saved.load().messages])
 
-    def test_missing_sentence_count_reads_as_unknown(self):
-        """Файл до счётчика предложений: число неизвестно (его запросит Player.start),
-        доигранных индексов нет."""
+    def test_missing_played_indices_read_as_none_played(self):
         self.saved.save(self.snapshot())
         data = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual([2, 3, None, 2], [m["sentence_count"] for m in data["messages"]])
         self.assertEqual([0, 2], data["messages"][1]["played_indices"])
         for item in data["messages"]:
-            del item["sentence_count"]
             del item["played_indices"]
         self.path.write_text(json.dumps(data), encoding="utf-8")
-        loaded = self.saved.load().messages
-        self.assertEqual([(None, set())] * 4,
-                         [(m.sentence_count, m.played_indices) for m in loaded])
+        self.assertEqual([set()] * 4, [m.played_indices for m in self.saved.load().messages])
 
-    def test_missing_piece_keys_read_as_unknown(self):
-        """Файл до текста по предложениям: деление неизвестно (его запросит Player.start),
-        отданных по одному нет."""
+    def test_daemon_era_file_reads_voice_as_unknown_and_drops_split(self):
+        """Файл до TTS сервиса: persona и speed демона, число и позиции предложений — голос
+        неизвестен (начало проигрывания переозвучит), деление запросит Player.start."""
         self.saved.save(self.snapshot())
         data = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual([([0, 4], {}), (None, {}), (None, {}), ([0, 5], {"dd": 0})],
-                         [(m["starts"], m["pieces"]) for m in data["messages"]])
         for item in data["messages"]:
-            del item["starts"]
+            del item["voice"]
+            item.update({"persona": "p", "speed": 1.0, "sentence_count": 2, "starts": [0, 4]})
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+        loaded = self.saved.load().messages
+        self.assertEqual([(None, None)] * 4, [(m.voice, m.speech) for m in loaded])
+
+    def test_missing_pieces_read_as_none_sent_by_piece(self):
+        self.saved.save(self.snapshot())
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual([{}, {}, {}, {"dd": 0}], [m["pieces"] for m in data["messages"]])
+        for item in data["messages"]:
             del item["pieces"]
         self.path.write_text(json.dumps(data), encoding="utf-8")
-        self.assertEqual([(None, {})] * 4,
-                         [(m.starts, m.pieces) for m in self.saved.load().messages])
+        self.assertEqual([{}] * 4, [m.pieces for m in self.saved.load().messages])
 
     def test_head_task_of_previous_version_is_piece_zero(self):
         """Файл с первым предложением, отданным заранее (head_task): это отданное предложение 0."""
@@ -148,11 +148,14 @@ class SavedMessagesTest(unittest.TestCase):
         self.assertEqual(QueueSnapshot([], [], {}, 0), loaded)
 
     def test_corrupt_file_warns_starts_empty_and_is_deleted(self):
-        bad_count = json.dumps({"version": 1, "task_order": {}, "delivered": 0, "messages": [
-            {"session_id": "S", "project": None, "text": None, "persona": None, "speed": None,
-             "task_ids": [], "received_at": None, "sent": True, "heard": False,
-             "started": False, "sentences": [], "sentence_count": -1}]})
-        for text in ("{не json", "[]", '{"messages": [{"text": 1}]}', bad_count):
+        item = {"session_id": "S", "project": None, "text": None, "voice": None,
+                "task_ids": [], "received_at": None, "sent": True, "heard": False,
+                "started": False, "sentences": []}
+        bad_index = json.dumps({"version": 1, "task_order": {}, "delivered": 0, "messages": [
+            {**item, "played_indices": [-1]}]})
+        bad_voice = json.dumps({"version": 1, "task_order": {}, "delivered": 0, "messages": [
+            {**item, "voice": {"voice": "v", "speaker": -1, "lang": "ru", "speed": 1.0}}]})
+        for text in ("{не json", "[]", '{"messages": [{"text": 1}]}', bad_index, bad_voice):
             self.path.write_text(text, encoding="utf-8")
             with self.assertLogs("tts_player.saved_messages", "WARNING"):
                 loaded = self.saved.load()

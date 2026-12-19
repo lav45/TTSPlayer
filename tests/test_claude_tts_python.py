@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tts_player.claude_tts_python import claude_tts_python
+from tests.claude_tts_python import claude_tts_python
 
 
 class ClaudeTtsPythonTest(unittest.TestCase):

@@ -1,18 +1,19 @@
 ---
 type: Integration
 title: "Связь с claude-code-tts"
-description: "Как плеер подключается к claude-code-tts: config.json, команда sink, интерпретатор воркеров"
+description: "Что плеер берёт у claude-code-tts: config.json для установщика, голос персоны при первом запуске, команда sink"
 sources:
   - resource: ../../../tts_player/claude_tts_config.py
-  - resource: ../../../tts_player/claude_tts_python.py
+  - resource: ../../../tests/claude_tts_python.py
   - resource: ../../../tts_player/sink_command.py
-verified: 2026-12-18T23:58:29Z
+verified: 2026-12-19T14:53:11Z
 ---
 
 # Связь с claude-code-tts
 
-Плеер работает поверх claude-code-tts (форк в `~/Programs/claude-code-tts`): тот синтезирует речь и держит демон, плеер
-принимает задачи и звук. Хуки, которые зовут `claude-tts`, — в [хуках Claude Code](claude-code-hooks.md).
+claude-code-tts (форк в `~/Programs/claude-code-tts`) отдаёт плееру задачи хуков (`claude-tts speak`), а демон — звук
+через `tts-player sink`; синтезирует плеер сам, через [TTS сервис](../modules/tts-service.md), и задач демону не ставит.
+Хуки, которые зовут `claude-tts`, — в [хуках Claude Code](claude-code-hooks.md).
 
 ## Настройки в ~/.claude-tts/config.json
 
@@ -35,8 +36,16 @@ claude-tts). `--remove` (uninstall.sh) убирает `player_command`, толь
 `tts_daemon_announce.wav`) пропускаются. Выход 1 — нет аргумента, WAV не читается, плеер не ответил или отказал; сбой
 пишется в stderr и в syslog (тег `tts-player-sink`).
 
-## Интерпретатор воркеров
+## Голос персоны при первом запуске
 
-`tts_player/claude_tts_python.py` находит интерпретатор окружения claude-tts по скрипту `claude-tts` в PATH: либо
-shebang `#!<python>`, либо строка `'''exec' '<python>'` после `#!/bin/sh`. Другой shebang (например
-`/usr/bin/env python3`) или нет скрипта — `None`. В этом интерпретаторе воркеры плеера импортируют `claude_code_tts`.
+`persona_voice(path)` (`tts_player/claude_tts_config.py`) читает активную персону `config.json` для [настроек
+плеера](../modules/settings-and-runtime.md) (`PlayerSettings.import_voice`, зовёт `__main__`, путь —
+`--tts-config-dir`): `voice` ← `voice_sherpa` (непустая строка), `speaker` ← `speaker_sherpa` (целое ≥ 0; `-1` — «по
+умолчанию» claude-tts), `speed` ← `speed` (число). Чего нет или что не того вида — не входит; файла нет или он битый —
+пусто. Синтез плеер ведёт через [TTS сервис](../modules/tts-service.md), демон claude-tts ему не нужен.
+
+## Интерпретатор claude-tts в тестах
+
+`tests/claude_tts_python.py` находит интерпретатор окружения claude-tts по скрипту `claude-tts` в PATH: либо shebang
+`#!<python>`, либо строка `'''exec' '<python>'` после `#!/bin/sh`. Другой shebang или нет скрипта — `None`. В нём
+`test_daemon_interception` зовёт код демона, проверяя стык демона и `tts-player sink`.

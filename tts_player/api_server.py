@@ -16,8 +16,8 @@
 - POST /speak — озвучить текст. Тело — JSON-объект задачи хука ({"text": ...} обязательно; id,
   timestamp, session_id, project, persona, speed, speed_method и прочие поля — как у `claude-tts speak`)
   или просто текст (не application/json). Без session_id — сессия NETWORK_SESSION. С полем cwd (и для
-  NETWORK_SESSION всегда) сначала add этой сессии. Без persona голос — текущий голос плеера (voice()).
-  Задача — Player.take_task. Ответ 202 {"id": ...}.
+  NETWORK_SESSION всегда) сначала add этой сессии. Задача — Player.take_task (голос — из настроек
+  плеера, persona и speed задачи плеер не берёт). Ответ 202 {"id": ...}.
 - POST /sentence?task=<id задачи демона или unknown>&name=<имя WAV демона> — тело: WAV предложения (до
   MAX_SENTENCE_BYTES). Файл ложится в store/ (SentenceStore.put, в потоке сервера), предложение —
   Player.take_sentence. Ответ 202 {"ok": true}.
@@ -135,15 +135,12 @@ class _Server6(_Server):
 
 class ApiServer:
     """Сервер API: listen(host, port) запускает его (или перезапускает на новом адресе), stop()
-    останавливает. voice() — поля голоса для задачи без persona; None — оставить задачу как есть
-    (демон возьмёт голос из config.json). on_main — исполнитель вызовов плеера (run_on_main)."""
+    останавливает. on_main — исполнитель вызовов плеера (run_on_main)."""
 
     def __init__(self, player: ApiPlayer, store: SentenceStore,
-                 voice: Callable[[], dict | None] = lambda: None,
                  on_main: Callable[[Callable[[], object]], object] = run_on_main) -> None:
         self._player = player
         self._store = store
-        self._voice = voice
         self._on_main = on_main
         self._server: _Server | None = None
         self._thread: threading.Thread | None = None
@@ -209,10 +206,6 @@ class ApiServer:
         timestamp = fields.get("timestamp")
         if not isinstance(timestamp, (int, float)) or isinstance(timestamp, bool):
             fields["timestamp"] = time.time()
-        if "persona" not in fields:
-            voice = self._voice()
-            if voice:
-                fields = {**voice, **fields}
         task = parse_task(fields)
 
         def take() -> None:
