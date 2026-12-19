@@ -8,7 +8,8 @@ sources:
   - resource: ../../../tests/fake_player_api.py
   - resource: ../../../tests/mpris_fake.py
   - resource: ../../../tests/test_sse_joint.py
-verified: 2026-12-19T11:12:04Z
+  - resource: ../../../tests/test_hook_joint.py
+verified: 2026-12-19T12:26:26Z
 ---
 
 # Запуск тестов и общие заглушки
@@ -66,6 +67,32 @@ python3 -m unittest discover -s tests
  status=$?
  (cd server && docker compose down --rmi all)
  rm -rf "$XDG_DATA_HOME"
+ exit $status)
+```
+
+### Стык хука
+
+`tests/test_hook_joint.py` — скрипт [`bin/claude-code-hook`](../integrations/claude-code-hook.md) на хосте → сервер в
+compose → `EventStream` на хосте. Скрипт запускается копией во временном каталоге с собственным `.env`
+(`TTS_SERVER_URL`), журнал `hook.log` — туда же (`XDG_STATE_HOME`): живой `bin/.env` не нужен. Transcript лежит в
+`CLAUDE_PROJECTS_DIR` (временный каталог, compose монтирует его в контейнер по тому же пути `:ro`) и собирается из
+образцов `server/tests/fixtures/*.jsonl`. Один ход одной сессии: `start` → `session.opened` (`claude-code`, тот же
+`cwd`); `prompt` с введённым текстом (признак — запись запроса в transcript через монтирование) → `session.selected`;
+`post-tool-use` после дописанного текста → `intermediate`; `pre-tool-use` AskUserQuestion → `question`; `stop` →
+`reply`; `end` → `session.closed`. Хук шлёт в фоне, поэтому тест ждёт событий потока (`Collector`, до 15 с), а не спит,
+и зовёт следующий хук после события предыдущего. Без `TTS_SERVER_URL` тест пропускается; без `CLAUDE_PROJECTS_DIR`
+падает. Сессию тест удаляет.
+
+Запуск — как у стыка выше, но с `CLAUDE_PROJECTS_DIR` и модулем `tests.test_hook_joint`:
+
+```bash
+(export COMPOSE_PROJECT_NAME=tts-server-joint TTS_SERVER_IMAGE=tts-server:joint TTS_SERVER_PORT=18737 \
+   XDG_DATA_HOME="$(mktemp -d)" CLAUDE_PROJECTS_DIR="$(mktemp -d)"
+ (cd server && docker compose up -d --build) \
+   && TTS_SERVER_URL=http://127.0.0.1:18737 python3 -m unittest tests.test_hook_joint
+ status=$?
+ (cd server && docker compose down --rmi all)
+ rm -rf "$XDG_DATA_HOME" "$CLAUDE_PROJECTS_DIR"
  exit $status)
 ```
 
