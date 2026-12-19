@@ -242,6 +242,47 @@ class ActiveSessionsTest(StoreTestCase):
         self.assertEqual([], self.store.active_sessions())
 
 
+class ActiveSessionsStorageTest(StoreTestCase):
+    def test_open_time_is_kept_in_the_session_row(self):
+        self.store.open_session("s1", "/p", "opencode")
+        self.store.open_session("s2", "/q", "opencode")
+        self.store.close_session("s1")
+        self.store.open_session("s1", "/p", "opencode")
+        opened = [(event.n, event.at) for event in self.events() if event.type == "session.opened"]
+
+        rows = self.rows("SELECT session_id, opened_n, opened_at FROM sessions ORDER BY session_id")
+
+        self.assertEqual([("s1", *opened[2]), ("s2", *opened[1])], rows)
+
+    def test_active_sessions_and_state_do_not_read_the_journal(self):
+        self.store.open_session("s1", "/p", "opencode")
+        with self.store.transaction() as db:
+            db.execute("DELETE FROM events")
+
+        events, _ = self.store.state()
+
+        self.assertEqual(["s1"], [session["session_id"] for session in self.store.active_sessions()])
+        self.assertEqual(["s1"], [event.data["session_id"] for event in events])
+
+    def test_file_without_open_time_gets_it_from_the_latest_opened_event(self):
+        self.store.open_session("s1", "/p", "opencode")
+        self.store.close_session("s1")
+        self.store.open_session("s1", "/p", "opencode")
+        self.store.open_session("s2", "/q", "opencode")
+        expected = self.store.state()
+        self.store.close()
+        with sqlite3.connect(self.path) as db:
+            db.executescript(
+                "ALTER TABLE sessions DROP COLUMN opened_n; ALTER TABLE sessions DROP COLUMN opened_at;"
+            )
+        db.close()
+
+        self.store = Store(self.path)
+        self.addCleanup(self.store.close)
+
+        self.assertEqual(expected, self.store.state())
+
+
 class MessageTest(StoreTestCase):
     def test_number_of_another_session_gives_none(self):
         number = self.store.add_message("s1", "reply", "раз")
@@ -339,6 +380,17 @@ class PurgeTest(StoreTestCase):
         self.assertIsNone(self.store.page("gone", None, 10))
         self.assertEqual(["active"], [session["session_id"] for session in self.store.active_sessions()])
         self.assertEqual([("active",)], self.rows("SELECT session_id FROM sessions"))
+
+    def test_expired_messages_are_found_by_index_not_by_scan(self):
+        self.message_at("s1", self.NOW)
+
+        with self.store.transaction() as db:
+            plan = db.execute(
+                "EXPLAIN QUERY PLAN DELETE FROM messages WHERE julianday(at) < julianday(?) - ?",
+                (self.NOW.isoformat(), 30.0),
+            ).fetchall()
+
+        self.assertIn("USING INDEX messages_by_time", " ".join(row[3] for row in plan))
 
     def test_closed_session_with_young_message_stays(self):
         young = self.message_at("s1", self.NOW)

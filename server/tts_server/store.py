@@ -24,7 +24,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
     cwd        TEXT,
     harness    TEXT NOT NULL,
-    closed     INTEGER NOT NULL DEFAULT 0
+    closed     INTEGER NOT NULL DEFAULT 0,
+    -- номер и время последнего session.opened: список активных сессий и состояние не читают журнал
+    opened_n   INTEGER NOT NULL DEFAULT 0,
+    opened_at  TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS messages (
     id         INTEGER PRIMARY KEY,
@@ -34,6 +37,8 @@ CREATE TABLE IF NOT EXISTS messages (
     at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_by_session ON messages (session_id, id);
+-- срок хранения сравнивается по julianday(at) (purge): по такому выражению индекс и нужен
+CREATE INDEX IF NOT EXISTS messages_by_time ON messages (julianday(at));
 CREATE TABLE IF NOT EXISTS events (
     n    INTEGER PRIMARY KEY,
     type TEXT NOT NULL,
@@ -194,16 +199,14 @@ class Store:
             return [event.data for event in self._active_opened()]
 
     def _active_opened(self) -> list[Event]:
+        """Последний session.opened каждой активной сессии, по номеру: из таблицы сессий, не из журнала."""
         rows = self._db.execute(
-            """
-            SELECT n, type, data, at FROM events
-            WHERE n IN (SELECT MAX(n) FROM events WHERE type = 'session.opened'
-                        GROUP BY json_extract(data, '$.session_id'))
-              AND json_extract(data, '$.session_id') IN (SELECT session_id FROM sessions WHERE NOT closed)
-            ORDER BY n
-            """
+            "SELECT opened_n, session_id, cwd, harness, opened_at FROM sessions WHERE NOT closed ORDER BY opened_n"
         ).fetchall()
-        return _events(rows)
+        return [
+            Event(number, "session.opened", _opened_data(session_id, cwd, harness, at), at)
+            for number, session_id, cwd, harness, at in rows
+        ]
 
     def last_number(self) -> int:
         """Последний номер журнала: номер последнего записанного события, журнал пуст — 0."""
@@ -233,16 +236,18 @@ class Store:
         """Новая или закрытая сессия становится активной с этими cwd и harness, session.opened; активная — False."""
         if self._is_active(session_id):
             return False
+        number = self._next_number()
+        at = _now()
         self._db.execute(
             """
-            INSERT INTO sessions (session_id, cwd, harness, closed) VALUES (?, ?, ?, 0)
-            ON CONFLICT (session_id) DO UPDATE SET cwd = excluded.cwd, harness = excluded.harness, closed = 0
+            INSERT INTO sessions (session_id, cwd, harness, closed, opened_n, opened_at) VALUES (?, ?, ?, 0, ?, ?)
+            ON CONFLICT (session_id) DO UPDATE SET
+                cwd = excluded.cwd, harness = excluded.harness, closed = 0,
+                opened_n = excluded.opened_n, opened_at = excluded.opened_at
             """,
-            (session_id, cwd, harness),
+            (session_id, cwd, harness, number, at),
         )
-        at = _now()
-        data = {"session_id": session_id, "cwd": cwd, "harness": harness, "at": at}
-        self._record(self._next_number(), "session.opened", data, at)
+        self._record(number, "session.opened", _opened_data(session_id, cwd, harness, at), at)
         return True
 
     def _is_active(self, session_id: str) -> bool:
@@ -270,11 +275,27 @@ class Store:
 
     def _migrate(self) -> None:
         """Файл, записанный до отметки закрытия: колонка добавляется, его сессии — активные (закрытые тогда
-        удалялись)."""
+        удалялись). Файл без номера и времени открытия: они берутся из последнего session.opened сессии."""
         with self.transaction():
             columns = {row[1] for row in self._db.execute("PRAGMA table_info(sessions)")}
             if "closed" not in columns:
                 self._db.execute("ALTER TABLE sessions ADD COLUMN closed INTEGER NOT NULL DEFAULT 0")
+            if "opened_n" not in columns:
+                self._db.execute("ALTER TABLE sessions ADD COLUMN opened_n INTEGER NOT NULL DEFAULT 0")
+                self._db.execute("ALTER TABLE sessions ADD COLUMN opened_at TEXT NOT NULL DEFAULT ''")
+                self._db.execute(
+                    """
+                    UPDATE sessions SET (opened_n, opened_at) = (
+                        SELECT n, at FROM events
+                        WHERE type = 'session.opened' AND json_extract(data, '$.session_id') = sessions.session_id
+                        ORDER BY n DESC LIMIT 1
+                    )
+                    WHERE EXISTS (
+                        SELECT 1 FROM events
+                        WHERE type = 'session.opened' AND json_extract(data, '$.session_id') = sessions.session_id
+                    )
+                    """
+                )
 
     def _read_or_create_epoch(self) -> str:
         with self.transaction():
@@ -310,6 +331,10 @@ class Store:
                 self._changed.notify_all()
             finally:
                 self._depth = 0
+
+
+def _opened_data(session_id: str, cwd: str | None, harness: str, at: str) -> dict:
+    return {"session_id": session_id, "cwd": cwd, "harness": harness, "at": at}
 
 
 def _events(rows: list[tuple]) -> list[Event]:

@@ -39,7 +39,7 @@ okf_version: "0.2.1"
 * [Сервер: приём хуков Claude Code К1](modules/server/claude-code-hooks.md) - POST /claude-code/{event}, входящая
   таблица и разборщик, разбор событий хука и transcript без повторов.
 * [Сервер: хранилище и журнал событий](modules/server.md) - tts_server: хранилище Store, маршруты К2, поток событий К3,
-  окружение и запуск serve.
+  маршруты К6, окружение и запуск serve.
 * [Синтез, счёт предложений и хранение](modules/synthesis-and-storage.md) - TextSpeaker, процессы synth_worker и
   sentence_count_worker, хранилище предложений, messages.json, очередь и настройки демона.
 * [Ядро плеера: курсор, очереди, сессии](modules/player-core.md) - Player ведёт курсор по очередям сессий; MessageQueue,

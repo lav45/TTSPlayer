@@ -10,11 +10,15 @@ from pathlib import Path
 
 from tts_server.api import MAX_BODY, make_server
 from tts_server.claude_code import ClaudeCode
+from tts_server.config import DEFAULT_PAGE_LIMIT
 from tts_server.inbox import Inbox
 from tts_server.store import Store
 
 
 class ApiTestCase(unittest.TestCase):
+    # Размер страницы К6 без limit в запросе
+    PAGE_LIMIT = DEFAULT_PAGE_LIMIT
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -24,7 +28,7 @@ class ApiTestCase(unittest.TestCase):
         self.inbox = Inbox(self.store, ClaudeCode(self.store).handle)
         self.addCleanup(self.inbox.stop)
         self.inbox.start()
-        self.server = make_server(self.store, self.inbox, "127.0.0.1", 0)
+        self.server = make_server(self.store, self.inbox, "127.0.0.1", 0, self.PAGE_LIMIT)
         thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(thread.join)
@@ -245,10 +249,10 @@ class DispatchTest(ApiTestCase):
 
     def test_unknown_method_is_405_with_allow(self):
         cases = {
-            ("GET", "/sessions"): "POST",
+            ("PUT", "/sessions"): "GET, POST",
             ("PUT", "/sessions/s1"): "DELETE",
             ("GET", "/sessions/s1/select"): "POST",
-            ("DELETE", "/sessions/s1/messages"): "POST",
+            ("DELETE", "/sessions/s1/messages"): "GET, POST",
         }
         for (method, path), allowed in cases.items():
             with self.subTest(method=method, path=path):

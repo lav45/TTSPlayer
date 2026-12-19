@@ -1,6 +1,7 @@
 import contextlib
 import http.client
 import io
+import json
 import os
 import signal
 import socket
@@ -119,6 +120,16 @@ class RetentionPurgeTest(unittest.TestCase):
         self.assertIn("база занята", errors.getvalue())
 
 
+    def test_failed_purge_before_the_interval_is_reported_and_does_not_raise(self):
+        errors = io.StringIO()
+        with unittest.mock.patch.object(self.store, "purge", side_effect=RuntimeError("база занята")):
+            with contextlib.redirect_stderr(errors):
+                RetentionPurge(self.store, timedelta(days=30), interval=3600).purge()
+
+        self.assertIn("purge: ", errors.getvalue())
+        self.assertIn("база занята", errors.getvalue())
+
+
 class ServeTest(unittest.TestCase):
     # Каталог, из которого пакет импортируется: `-I` не кладёт его в путь поиска, а процесс serve запускается без `-I`
     PACKAGE_ROOT = Path(tts_server.__file__).resolve().parent.parent
@@ -130,9 +141,16 @@ class ServeTest(unittest.TestCase):
         self.data = Path(directory.name)
 
     def start(self, **environment):
+        return self.launch(["-m", "tts_server", "serve"], environment)
+
+    def start_script(self, code, **environment):
+        """Процесс, который исполняет code (python -c) в каталоге пакета: в нём serve с подставленными частями."""
+        return self.launch(["-c", code], environment)
+
+    def launch(self, arguments, environment):
         env = {**os.environ, "TTS_SERVER_DATA": str(self.data), **environment}
         process = subprocess.Popen(
-            [sys.executable, "-m", "tts_server", "serve"],
+            [sys.executable, *arguments],
             cwd=self.PACKAGE_ROOT,
             env=env,
             stdout=subprocess.PIPE,
@@ -205,6 +223,57 @@ class ServeTest(unittest.TestCase):
         store = Store(self.data / "server.db")
         self.addCleanup(store.close)
         self.assertIsNone(store.message("s1", number))
+
+    def test_purges_by_retention_every_interval_while_serving(self):
+        process = self.start_script(
+            "import os, sys; from tts_server.__main__ import serve_with; sys.exit(serve_with(os.environ, 0.1))",
+            TTS_SERVER_HOST="127.0.0.1", TTS_SERVER_PORT=str(self.free_port()),
+        )
+        process.stdout.readline()
+
+        store, number = store_with_old_message(self.data / "server.db")
+        self.addCleanup(store.close)
+
+        deadline = time.monotonic() + self.TIMEOUT
+        while store.message("s1", number) is not None:
+            self.assertLess(time.monotonic(), deadline, "старое сообщение не удалено серверной чисткой")
+            time.sleep(0.05)
+
+    def test_failed_purge_at_start_is_reported_and_server_keeps_running(self):
+        process = self.start_script(
+            "import os, sys; from unittest import mock; from tts_server.__main__ import serve_with; "
+            "mock.patch('tts_server.store.Store.purge', side_effect=RuntimeError('база занята')).start(); "
+            "sys.exit(serve_with(os.environ, 3600))",
+            TTS_SERVER_HOST="127.0.0.1", TTS_SERVER_PORT=str(self.free_port()),
+        )
+        first_line = process.stdout.readline().strip()
+
+        process.send_signal(signal.SIGTERM)
+        _, stderr = process.communicate(timeout=self.TIMEOUT)
+
+        self.assertTrue(first_line.startswith("http://127.0.0.1:"), first_line)
+        self.assertEqual(0, process.returncode)
+        self.assertIn("purge: ", stderr)
+        self.assertIn("база занята", stderr)
+
+    def test_page_limit_from_environment_is_the_default_page_size(self):
+        port = self.free_port()
+        process = self.start(TTS_SERVER_HOST="127.0.0.1", TTS_SERVER_PORT=str(port), TTS_SERVER_PAGE_LIMIT="3")
+        process.stdout.readline()
+        for index in range(5):
+            self.request(port, "POST", "/sessions/s1/messages", {"text": f"раз {index}", "kind": "reply"})
+
+        status, page = self.request(port, "GET", "/sessions/s1/messages")
+
+        self.assertEqual(200, status)
+        self.assertEqual(3, len(page["data"]))
+
+    def request(self, port, method, path, body=None):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=self.TIMEOUT)
+        self.addCleanup(connection.close)
+        connection.request(method, path, body=None if body is None else json.dumps(body).encode())
+        response = connection.getresponse()
+        return response.status, json.loads(response.read() or "null")
 
     def test_busy_port_exits_1_and_names_the_address(self):
         with socket.socket() as busy:

@@ -23,8 +23,8 @@ PURGE_INTERVAL = 3600
 
 
 class RetentionPurge:
-    """Чистка хранилища по сроку (Store.purge) раз в interval секунд в своём потоке; сбой — строка в stderr, следующая
-    чистка — в срок."""
+    """Чистка хранилища по сроку (Store.purge): purge() — сейчас, start() — ещё и раз в interval секунд в своём потоке.
+    Сбой чистки — строка в stderr и ничего больше: сервер работает, следующая чистка — в срок."""
 
     def __init__(self, store: Store, retention: timedelta, interval: float) -> None:
         self._store = store
@@ -43,19 +43,25 @@ class RetentionPurge:
             self._thread.join()
 
     def purge(self) -> None:
-        self._store.purge(datetime.now(timezone.utc), self._retention)
+        try:
+            self._store.purge(datetime.now(timezone.utc), self._retention)
+        except Exception as error:
+            print(f"purge: чистка по сроку не удалась: {error!r}", file=sys.stderr, flush=True)
 
     def _run(self) -> None:
         while not self._stopping.wait(self._interval):
-            try:
-                self.purge()
-            except Exception as error:
-                print(f"purge: чистка по сроку не удалась: {error!r}", file=sys.stderr, flush=True)
+            self.purge()
 
 
 def serve(_args: argparse.Namespace) -> int:
-    """Сервер К1, К2 и К3 в этом процессе; SIGTERM, как и SIGINT, — штатная остановка с кодом 0, в том числе во время
-    старта. Хранилище чистится по сроку при старте, до первой строки вывода, и раз в PURGE_INTERVAL.
+    """Сервер К1, К2 и К3 в этом процессе над окружением процесса; чистка по сроку — раз в PURGE_INTERVAL."""
+    return serve_with(os.environ, PURGE_INTERVAL)
+
+
+def serve_with(environ: dict[str, str], purge_interval: float) -> int:
+    """Сервер над окружением environ; SIGTERM, как и SIGINT, — штатная остановка с кодом 0, в том числе во время
+    старта. Хранилище чистится по сроку при старте, до первой строки вывода, и раз в purge_interval секунд; сбой
+    чистки, и при старте, и в срок, — строка в stderr, сервер работает.
 
     Остановка закрывает сервер (`with server`): открытые потоки событий кончаются до закрытия хранилища; затем
     останавливаются чистка по сроку и разборщик хуков, неразобранные записи остаются во входящей таблице.
@@ -63,25 +69,25 @@ def serve(_args: argparse.Namespace) -> int:
     # SIGTERM прерывает старт, печать и serve_forever исключением в главном потоке, как SIGINT
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        return run_server()
+        return run_server(environ, purge_interval)
     except KeyboardInterrupt:
         return 0
 
 
-def run_server() -> int:
+def run_server(environ: dict[str, str], purge_interval: float) -> int:
     try:
-        config = load_config(os.environ)
+        config = load_config(environ)
     except ConfigError as error:
         print(error, file=sys.stderr)
         return 2
     config.data.mkdir(parents=True, exist_ok=True)
     store = Store(config.database)
     inbox = Inbox(store, ClaudeCode(store).handle)
-    purge = RetentionPurge(store, config.retention, PURGE_INTERVAL)
+    purge = RetentionPurge(store, config.retention, purge_interval)
     try:
         purge.purge()
         try:
-            server = make_server(store, inbox, config.host, config.port)
+            server = make_server(store, inbox, config.host, config.port, config.page_limit)
         except OSError as error:
             print(f"{config.host}:{config.port}: адрес не занять: {error}", file=sys.stderr)
             return 1

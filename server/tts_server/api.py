@@ -1,5 +1,6 @@
-"""Маршруты К1 (хуки Claude Code — во входящую таблицу), К2 (приём сессий и сообщений) и К3 (поток событий
-`GET /events`). Операции — только через Store, хуки — через Inbox."""
+"""Маршруты К1 (хуки Claude Code — во входящую таблицу), К2 (приём сессий и сообщений), К3 (поток событий
+`GET /events`) и К6 (активные сессии, сообщения сессии постранично и по номеру). Операции — только через Store, хуки —
+через Inbox."""
 
 import json
 import re
@@ -9,9 +10,10 @@ from contextlib import contextmanager, suppress
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import NamedTuple, get_args
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from tts_server.claude_code import EVENTS
+from tts_server.config import MAX_PAGE_LIMIT
 from tts_server.inbox import Inbox, Stopped
 from tts_server.store import Event, Kind, Store
 
@@ -24,6 +26,8 @@ EVENT_STREAM = "text/event-stream; charset=utf-8"
 RETRY_MS = 3000
 # Без событий поток событий пишет пинг раз в столько секунд
 PING_INTERVAL = 15
+# Наибольшее целое INTEGER в sqlite (64 бита со знаком): номер больше не бывает ни у сообщения, ни у события
+MAX_INTEGER = 2**63 - 1
 
 
 class ApiError(Exception):
@@ -122,6 +126,44 @@ class Handler(BaseHTTPRequestHandler):
         number = self.server.store.add_message(session_id, kind, text)
         self.reply_json(HTTPStatus.CREATED, {"id": number})
 
+    def list_sessions(self) -> None:
+        self.reply_json(HTTPStatus.OK, self.server.store.active_sessions())
+
+    def list_messages(self, session_id: str) -> None:
+        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        limit = self.query_limit(query)
+        iterator = self.query_iterator(query)
+        page = self.server.store.page(session_id, iterator, limit)
+        if page is None:
+            raise ApiError(HTTPStatus.NOT_FOUND, f"нет сессии {session_id}")
+        self.reply_json(HTTPStatus.OK, page)
+
+    def show_message(self, session_id: str, message_id: str) -> None:
+        number = ascii_number(message_id)
+        message = None if number is None else self.server.store.message(session_id, number)
+        if message is None:
+            raise ApiError(HTTPStatus.NOT_FOUND, f"нет сообщения {message_id} в сессии {session_id}")
+        self.reply_json(HTTPStatus.OK, message)
+
+    def query_limit(self, query: dict[str, list[str]]) -> int:
+        values = query.get("limit")
+        if values is None:
+            return self.server.page_limit
+        number = ascii_number(values[0]) if len(values) == 1 else None
+        if number is None or not 1 <= number <= MAX_PAGE_LIMIT:
+            raise ApiError(HTTPStatus.BAD_REQUEST, f"limit: целое от 1 до {MAX_PAGE_LIMIT}")
+        return number
+
+    def query_iterator(self, query: dict[str, list[str]]) -> str | None:
+        """iterator как есть: «<id>» или «-<id>», id — целое из цифр ASCII."""
+        values = query.get("iterator")
+        if values is None:
+            return None
+        iterator = values[0]
+        if len(values) != 1 or ascii_number(iterator.removeprefix("-")) is None:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "iterator: номер сообщения или минус и номер")
+        return iterator
+
     def accept_hook(self, event: str) -> None:
         if event not in EVENTS:
             raise ApiError(HTTPStatus.BAD_REQUEST, f"событие: {', '.join(EVENTS)}, а не {event!r}")
@@ -197,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(HTTPStatus.BAD_REQUEST, "тело: нужен JSON-объект")
         return fields
 
-    def reply_json(self, status: HTTPStatus, content: dict, headers: dict[str, str] | None = None) -> None:
+    def reply_json(self, status: HTTPStatus, content: dict | list, headers: dict[str, str] | None = None) -> None:
         self.reply(status, json.dumps(content, ensure_ascii=False).encode(), headers or {})
 
     def reply_empty(self, status: HTTPStatus) -> None:
@@ -221,12 +263,15 @@ class Handler(BaseHTTPRequestHandler):
         """Журнал запросов не ведётся; ошибки (`log_error`) идут в stderr."""
 
 
-# Таблица маршрутов К1, К2 и К3: (путь, метод, обработчик); путь с несколькими методами — несколько строк
+# Таблица маршрутов К1, К2, К3 и К6: (путь, метод, обработчик); путь с несколькими методами — несколько строк
 ROUTES = (
+    (re.compile(r"/sessions"), "GET", Handler.list_sessions),
     (re.compile(r"/sessions"), "POST", Handler.open_session),
     (re.compile(r"/sessions/([^/]+)"), "DELETE", Handler.close_session),
     (re.compile(r"/sessions/([^/]+)/select"), "POST", Handler.select_session),
+    (re.compile(r"/sessions/([^/]+)/messages"), "GET", Handler.list_messages),
     (re.compile(r"/sessions/([^/]+)/messages"), "POST", Handler.add_message),
+    (re.compile(r"/sessions/([^/]+)/messages/([^/]+)"), "GET", Handler.show_message),
     (re.compile(r"/events"), "GET", Handler.stream_events),
     (re.compile(r"/claude-code/([^/]+)"), "POST", Handler.accept_hook),
 )
@@ -243,12 +288,14 @@ def string_field(fields: dict, name: str, *, empty: bool = True) -> str:
 
 
 class EventServer(ThreadingHTTPServer):
-    """HTTP-сервер К1, К2 и К3; `server_close` кончает открытые потоки событий и ждёт, пока они выйдут."""
+    """HTTP-сервер К1, К2, К3 и К6; `server_close` кончает открытые потоки событий и ждёт, пока они выйдут."""
 
-    def __init__(self, address: tuple[str, int], store: Store, inbox: Inbox) -> None:
+    def __init__(self, address: tuple[str, int], store: Store, inbox: Inbox, page_limit: int) -> None:
         # до super().__init__: не заняв адрес, он зовёт server_close
         self.store = store
         self.inbox = inbox
+        # размер страницы сообщений К6 без limit в запросе
+        self.page_limit = page_limit
         self.ping_interval = PING_INTERVAL
         self.stopping = False
         # сокеты открытых потоков событий
@@ -286,14 +333,24 @@ class EventServer(ThreadingHTTPServer):
         super().server_close()
 
 
+def ascii_number(text: str) -> int | None:
+    """Целое ≥ 0 из одних цифр ASCII, не больше MAX_INTEGER; иначе None (int() принял бы пробелы, знак, «1_0» и
+    арабские цифры, а на очень длинной строке цифр бросил бы ValueError)."""
+    if not (text.isascii() and text.isdigit()) or len(text) > len(str(MAX_INTEGER)):
+        return None
+    number = int(text)
+    return number if number <= MAX_INTEGER else None
+
+
 def cursor_number(cursor: str, epoch: str) -> int | None:
     """Номер из `Last-Event-ID` вида `<эпоха>:<n>`; чужая эпоха или n не целое ≥ 0 — None."""
     cursor_epoch, _, number = cursor.partition(":")
-    if cursor_epoch != epoch or not (number.isascii() and number.isdigit()):
+    if cursor_epoch != epoch:
         return None
-    return int(number)
+    return ascii_number(number)
 
 
-def make_server(store: Store, inbox: Inbox, host: str, port: int) -> EventServer:
-    """HTTP-сервер К1, К2 и К3 над `store`, хуки — во входящую таблицу `inbox`; port 0 — любой свободный."""
-    return EventServer((host, port), store, inbox)
+def make_server(store: Store, inbox: Inbox, host: str, port: int, page_limit: int) -> EventServer:
+    """HTTP-сервер К1, К2, К3 и К6 над `store`, хуки — во входящую таблицу `inbox`; port 0 — любой свободный;
+    page_limit — размер страницы К6 без `limit` в запросе."""
+    return EventServer((host, port), store, inbox, page_limit)
