@@ -21,6 +21,7 @@ okf_version: "0.2.1"
 * [TTS сервис: голоса и синтез К5](modules/tts-service.md) - tts_service: папка голосов Supertonic и её каталог на GitHub, синтез предложения в WAV со скоростью и громкостью, маршруты К5, окружение и запуск serve.
 * [Воспроизведение, пауза других плееров, медиакнопки](modules/playback.md) - Playback на GStreamer, простой вывода, MPRIS-пауза и захват медиакнопок.
 * [Диктовка и ворота звука](modules/dictation.md) - DictationWatch следит за записью через pactl, DictationGate закрывает звук на время диктовки.
+* [Источник серверов К7](modules/server-feed.md) - ServerFeed держит поток К3 и клиент К6 каждого сервера из настроек и зовёт FeedPort ядра в цикле GLib; курсоры в файле.
 * [Клиент TTS сервиса К5 и подготовка текста](modules/tts-client.md) - TtsClient: голоса, синтез предложения в WAV, каталог, установка и удаление; speech_sentences чистит текст и режет на предложения.
 * [Клиент К6: сессии и сообщения сервера](modules/server-api.md) - ServerApi читает у сервера активные сессии, страницы сообщений и текст сообщения; ServerError; общий разбор адреса.
 * [Клиент потока событий К3](modules/sse-client.md) - EventStream читает GET /events сервера: события ServerEvent, курсор Last-Event-ID, переподключение.

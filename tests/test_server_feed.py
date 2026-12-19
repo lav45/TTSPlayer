@@ -1,0 +1,277 @@
+import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
+import http.server
+import json
+import tempfile
+import threading
+import time
+import unittest
+import unittest.mock
+from pathlib import Path
+
+from gi.repository import GLib
+
+from tts_player.server_api import MessageInfo, SessionInfo
+from tts_player.server_feed import ServerFeed
+
+HOLD = "hold"  # шаг сценария потока: молчать, пока заглушка не остановлена
+WATCHDOG = 5.0
+
+
+class StubHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        stub = self.server
+        stub.requests.append({"path": self.path, "headers": dict(self.headers)})
+        if self.path == "/events":
+            self.stream(stub.next_script())
+            return
+        status, body = stub.routes.get(self.path, (404, '{"error": "нет"}'.encode()))
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def stream(self, steps: list) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        for step in steps:
+            if step == HOLD:
+                self.server.stopped.wait(WATCHDOG)
+            else:
+                self.wfile.write(step)
+                self.wfile.flush()
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+class StubServer(http.server.ThreadingHTTPServer):
+    """Сервер К3 и К6 в процессе теста: i-е подключение к /events получает i-й сценарий, остальные пути — routes."""
+    daemon_threads = True
+
+    def __init__(self, scripts: list[list]) -> None:
+        super().__init__(("127.0.0.1", 0), StubHandler)
+        self.scripts = list(scripts)
+        self.routes: dict[str, tuple[int, bytes]] = {}
+        self.requests: list[dict] = []
+        self.stopped = threading.Event()
+        self.lock = threading.Lock()
+
+    def next_script(self) -> list:
+        with self.lock:
+            return self.scripts.pop(0) if self.scripts else [HOLD]
+
+    def route(self, path: str, body, status: int = 200) -> None:
+        self.routes[path] = (status, json.dumps(body).encode())
+
+    def handle_error(self, request, client_address) -> None:
+        pass  # клиент оборвал соединение посреди сценария
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server_address[1]}"
+
+    def paths(self) -> list[str]:
+        return [request["path"] for request in self.requests]
+
+
+def block(event_id: str | None, event: str | None = None, data: dict | None = None) -> bytes:
+    lines = ([f"id: {event_id}"] if event_id else []) + ([f"event: {event}"] if event else [])
+    lines += [f"data: {json.dumps(data)}"] if data is not None else []
+    return ("\n".join(lines) + "\n\n").encode()
+
+
+class RecordingPort:
+    """FeedPort: каждый вызов — кортеж (метод, аргументы...) в порядке прихода."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    def __getattr__(self, name: str):
+        return lambda *args: self.calls.append((name, *args))
+
+
+def session_json(session_id: str) -> dict:
+    return {"session_id": session_id, "cwd": f"/work/{session_id}", "harness": "claude-code", "at": "2026-12-19T10:00:00+01:00"}
+
+
+def session(session_id: str) -> SessionInfo:
+    return SessionInfo(session_id, f"/work/{session_id}", "claude-code", "2026-12-19T10:00:00+01:00")
+
+
+class ServerFeedTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.port = RecordingPort()
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        self.cursors = Path(state.name) / "player" / "feed-cursors.json"  # каталога файла ещё нет: источник создаёт его
+
+    def serve(self, scripts: list[list]) -> StubServer:
+        stub = StubServer(scripts)
+        thread = threading.Thread(target=stub.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(stub.server_close)
+        self.addCleanup(stub.shutdown)
+        self.addCleanup(stub.stopped.set)
+        return stub
+
+    def start_feed(self, servers: list[str]) -> ServerFeed:
+        feed = ServerFeed(servers, self.port, self.cursors)
+        self.addCleanup(feed.stop)
+        return feed
+
+    def wait_for(self, condition, what: str) -> None:
+        """Крутит главный цикл GLib, пока условие не выполнится: вызовы источника приходят в нём."""
+        context = GLib.MainContext.default()
+        deadline = time.monotonic() + WATCHDOG
+        while not condition():
+            if time.monotonic() > deadline:
+                self.fail(f"не дождались: {what}; вызовы: {self.port.calls}")
+            context.iteration(False)
+            time.sleep(0.005)
+
+    def wait_for_calls(self, count: int) -> None:
+        self.wait_for(lambda: len(self.port.calls) >= count, f"{count} вызовов")
+
+
+class EventsTest(ServerFeedTestCase):
+    def test_first_connection_lists_sessions_then_follows_stream_after_state(self) -> None:
+        stub = self.serve([[block("e:5"), block("e:6", "message.created",
+                                                 {"id": 7, "session_id": "a", "kind": "reply", "at": "t"})]])
+        stub.route("/sessions", [session_json("a"), session_json("b")])
+        self.start_feed([stub.url])
+        self.wait_for_calls(3)
+        self.assertEqual([("session_opened", stub.url, session("a")), ("session_opened", stub.url, session("b")),
+                          ("message_created", stub.url, "a", MessageInfo(7, "reply", "t"))], self.port.calls)
+        self.assertEqual(["/sessions", "/events"], stub.paths())
+        self.assertNotIn("Last-Event-ID", stub.requests[1]["headers"])
+
+    def test_cursor_survives_restart_and_resumes_without_listing_sessions(self) -> None:
+        stub = self.serve([[block("e:5"), block("e:6", "session.selected", {"session_id": "a"})],
+                           [block("e:7", "session.closed", {"session_id": "a"})]])
+        stub.route("/sessions", [session_json("a")])
+        feed = self.start_feed([stub.url])
+        self.wait_for_calls(2)
+        feed.stop()
+        self.assertEqual({stub.url: "e:6"}, json.loads(self.cursors.read_text()))
+        self.port.calls.clear()
+        self.start_feed([stub.url])
+        self.wait_for_calls(1)
+        self.assertEqual([("session_closed", stub.url, "a")], self.port.calls)
+        self.assertEqual(["/sessions", "/events", "/events"], stub.paths())
+        self.assertEqual("e:6", stub.requests[2]["headers"]["Last-Event-ID"])
+
+    def test_stream_reset_forgets_server_and_lists_sessions_again(self) -> None:
+        stub = self.serve([[block("e:5"), block(None, "stream.reset", {}),
+                            block("f:1", "session.opened", session_json("a")), block("f:2")]])
+        stub.route("/sessions", [session_json("a")])
+        self.start_feed([stub.url])
+        self.wait_for_calls(3)
+        self.wait_for(lambda: stub.paths().count("/sessions") == 2, "второй GET /sessions")
+        self.assertEqual([("session_opened", stub.url, session("a")), ("server_reset", stub.url),
+                          ("session_opened", stub.url, session("a"))], self.port.calls)
+
+
+def page_json(ids: list[int], iterator: str | None, prev_iterator: str | None, done: bool) -> dict:
+    return {"data": [{"id": number, "kind": "reply", "at": "t"} for number in ids],
+            "iterator": iterator, "prevIterator": prev_iterator, "done": done}
+
+
+def infos(ids: list[int]) -> list[MessageInfo]:
+    return [MessageInfo(number, "reply", "t") for number in ids]
+
+
+class OlderTest(ServerFeedTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.stub = self.serve([[block("e:5"), HOLD]])
+        self.stub.route("/sessions", [session_json("a")])
+        self.feed = self.start_feed([self.stub.url])
+        self.wait_for_calls(1)
+        self.port.calls.clear()
+
+    def test_older_pages_go_from_newest_back_until_done(self) -> None:
+        self.stub.route("/sessions/a/messages", page_json([8, 9, 10], "10", "-8", False))
+        self.stub.route("/sessions/a/messages?iterator=-8", page_json([6, 7], "7", None, True))
+        self.feed.older(self.stub.url, "a")
+        self.wait_for_calls(1)
+        self.feed.older(self.stub.url, "a")
+        self.wait_for_calls(2)
+        self.assertEqual([("messages_listed", self.stub.url, "a", infos([8, 9, 10]), False),
+                          ("messages_listed", self.stub.url, "a", infos([6, 7]), True)], self.port.calls)
+        self.feed.older(self.stub.url, "a")
+        self.wait_for_calls(3)
+        self.assertEqual(("messages_listed", self.stub.url, "a", [], True), self.port.calls[2])
+        requested = [path for path in self.stub.paths() if path.startswith("/sessions/a/messages")]
+        self.assertEqual(["/sessions/a/messages", "/sessions/a/messages?iterator=-8"], requested)  # третий — без запроса
+
+
+class FetchTextTest(ServerFeedTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.stub = self.serve([[block("e:5"), HOLD]])
+        self.stub.route("/sessions", [])
+        self.feed = self.start_feed([self.stub.url])
+        self.texts: list = []
+
+    def test_fetch_text_gives_text_or_none_for_missing_message(self) -> None:
+        self.stub.route("/sessions/a/messages/7",
+                        {"id": 7, "session_id": "a", "kind": "reply", "text": "Привет", "at": "t"})
+        self.feed.fetch_text(self.stub.url, "a", 7, self.texts.append)
+        self.feed.fetch_text(self.stub.url, "a", 8, self.texts.append)
+        self.wait_for(lambda: len(self.texts) == 2, "два ответа")
+        self.assertCountEqual(["Привет", None], self.texts)
+
+    def test_fetch_text_without_connection_gives_none(self) -> None:
+        self.stub.shutdown()
+        self.stub.server_close()
+        self.feed.fetch_text(self.stub.url, "a", 7, self.texts.append)
+        self.wait_for(lambda: self.texts, "ответ без связи")
+        self.assertEqual([None], self.texts)
+
+
+class ServersTest(ServerFeedTestCase):
+    def test_unreachable_server_is_retried_and_does_not_block_the_other(self) -> None:
+        down = self.serve([])
+        down.route("/sessions", {"error": "занят"}, 503)
+        up = self.serve([[block("e:1"), block("e:2", "session.selected", {"session_id": "b"}), HOLD]])
+        up.route("/sessions", [])
+        with unittest.mock.patch("tts_player.server_feed.SYNC_RETRY_SECONDS", 0.05):
+            self.start_feed([down.url, up.url])
+            self.wait_for(lambda: self.port.calls == [("session_selected", up.url, "b")], "события второго сервера")
+            self.wait_for(lambda: down.paths().count("/sessions") >= 2, "повтор GET /sessions")
+            down.route("/sessions", [session_json("a")])
+            self.wait_for(lambda: ("session_opened", down.url, session("a")) in self.port.calls, "сессии после повтора")
+
+    def test_set_servers_adds_and_removes_servers_on_the_fly(self) -> None:
+        first = self.serve([[block("e:1"), HOLD]])
+        first.route("/sessions", [session_json("a")])
+        second = self.serve([[block("g:1"), HOLD]])
+        second.route("/sessions", [session_json("b")])
+        feed = self.start_feed([first.url])
+        self.wait_for_calls(1)
+        feed.set_servers([first.url, second.url])
+        self.wait_for_calls(2)
+        feed.set_servers([second.url])
+        self.assertEqual([("session_opened", first.url, session("a")), ("session_opened", second.url, session("b")),
+                          ("server_reset", first.url)], self.port.calls)
+        feed.stop()
+        self.assertEqual({second.url: "g:1"}, json.loads(self.cursors.read_text()))
+
+    def test_stop_ends_all_threads_within_a_second(self) -> None:
+        stub = self.serve([[block("e:1"), HOLD]])
+        stub.route("/sessions", [])
+        feed = self.start_feed([stub.url, "http://127.0.0.1:9"])
+        self.wait_for(lambda: stub.paths() == ["/sessions", "/events"], "подключение")
+        started = time.monotonic()
+        feed.stop()
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertFalse(any(link.thread.is_alive() for link in feed.links.values()))
+
+
+if __name__ == "__main__":
+    unittest.main()
