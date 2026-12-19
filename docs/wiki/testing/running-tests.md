@@ -13,7 +13,7 @@ sources:
   - resource: ../../../tests/test_hook_joint.py
   - resource: ../../../tests/test_paging_joint.py
   - resource: ../../../tests/test_tts_joint.py
-verified: 2026-12-19T17:26:26Z
+verified: 2026-12-19T17:33:56Z
 ---
 
 # Запуск тестов и общие заглушки
@@ -38,9 +38,9 @@ python3 -m unittest discover -s tests
 ## Общие заглушки
 
 - `fake_feed.py` — `FakeFeed`: заглушка [источника серверов](../modules/server-feed.md) для ядра
-  (`Player(feed=FakeFeed)`). Запоминает `older`, `set_servers`, `stop`, файл курсоров; `fetch_text` ждёт `deliver()`
-  теста — ответ текстом из `texts` по (сервер, сессия, номер), нет его — `None`. Используют `test_player`,
-  `test_text_speaker`.
+  (`Player(feed=FakeFeed)`). Запоминает `older`, `forget_older` (`forgotten`), `set_servers`, `stop`, файл курсоров;
+  `fetch_text` ждёт `deliver()` теста — ответ текстом из `texts` по (сервер, сессия, номер), нет его — `None`.
+  Используют `test_player`, `test_text_speaker`.
 - `fake_player_api.py` — `FakePlayerApi`: настоящий `ApiServer` над настоящим списком сессий (`Sessions` во временном
   файле, сессии старого входа — под условным сервером `api`, `ApiSessions`) и `SentenceStore` во временном каталоге.
   Задачи, предложения и вызовы плеера (`add`, `remove`, `clear`, `select`) запоминаются; вызовы идут прямо в потоке

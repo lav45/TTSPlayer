@@ -42,6 +42,8 @@ class FeedSource(Protocol):
 
     def older(self, server: str, session_id: str) -> None: ...
 
+    def forget_older(self, server: str, session_id: str) -> None: ...
+
     def fetch_text(self, server: str, session_id: str, message_id: int,
                    on_text: Callable[[str | None], None]) -> None: ...
 
@@ -235,7 +237,8 @@ class Player:
         self._audio_count, self._audio_days = defaults.audio_cache_count, defaults.audio_cache_days
         # номера прослушанных по серверу → когда прослушано: из кэша убраны, источник их не вернёт
         self._heard: dict[str, dict[int, float]] = {}
-        self._names: dict[SessionKey, str] = {}  # папки сессий, убранных здесь: сообщение откроет снова с ней
+        # папки сессий, убранных здесь, и когда убраны: сообщение откроет сессию снова с её папкой
+        self._names: dict[SessionKey, tuple[str, float]] = {}
         self._fetching: set[Message] = set()  # текст запрошен, ответа нет
         self._send_on_text: set[Message] = set()  # начаты без текста: текст — сразу в синтез
         self._listed: set[SessionKey] = set()  # новая страница уже запрошена в этом запуске
@@ -360,7 +363,7 @@ class Player:
         обычно; у открытой сессии запрашивается самая новая страница. Деление текста на
         предложения в messages.json не хранится — восстановленным оно запрашивается заново (та же
         функция — то же деление)."""
-        snapshot, self._heard = self._saved.load()
+        snapshot, self._heard, self._names = self._saved.load()
         self._restore(snapshot)
         self._trim_history()
         for queue in self._queues.values():
@@ -424,7 +427,7 @@ class Player:
         if not self._sessions.add(key, cwd):
             return
         if cwd is None and key in self._names:  # убранная здесь: имя — прежняя папка
-            self._sessions.name(key, self._names[key])
+            self._sessions.name(key, self._names[key][0])
         self._queues[key] = self._new_queue()
         if self._autoplay and self._sessions.active is None:
             self._activate(key)
@@ -545,7 +548,7 @@ class Player:
         if not self._sessions.remove(session_key):
             return None
         if project:
-            self._names[session_key] = project
+            self._names[session_key] = (project, time.time())
         if was_active:
             self._halt()
             self._reset_cursor()
@@ -586,8 +589,14 @@ class Player:
 
     def _leave_folder(self) -> None:
         """Открытая папка закрывается: подгруженное листанием больше не держится сверх tail —
-        очередь режется до хвоста, как любая закрытая."""
+        очередь режется до хвоста, как любая закрытая; источник забывает её листание, и следующее
+        открытие снова просит самую новую страницу — срезанное вернётся листанием."""
+        session_key = self._sessions.active
+        if session_key is None:
+            return
         self._queue.paged = 0
+        self._source.forget_older(session_key.server, session_key.id)
+        self._listed.discard(session_key)
 
     def close_session(self) -> None:
         """Клик по открытой папке: звук стоп, активной нет, пока пользователь не выберет
@@ -723,7 +732,7 @@ class Player:
         self._synthesizer.stop()
         position = self._now()
         self._halt()
-        self._saved.save(self._release(position), self._heard)
+        self._saved.save(self._release(position), self._heard, self._names)
 
     def _release(self, position: float) -> QueueSnapshot:
         """Снимки очередей всех сессий одним снимком (сообщение помнит свою сессию); текущее
@@ -1339,7 +1348,8 @@ class Player:
         озвучка сверх audio_cache_count или старше audio_cache_days — удалена, сообщение снова
         отложено. Текущее, следующее за ним (его текст и первое предложение берутся заранее —
         убранные, они скачивались бы снова) и озвучиваемое (MessageQueue.in_flight) не трогаются.
-        Номера прослушанных старше text_cache_days дней забываются: столько хранится и текст."""
+        Номера прослушанных и папки убранных здесь сессий старше text_cache_days дней забываются:
+        столько хранится и текст."""
         current = self._current
         upcoming = self._queue.following(current) if current in self._queue.messages else None
         owned = [(queue, m) for queue in self._queues.values() for m in queue.messages
@@ -1356,6 +1366,7 @@ class Player:
         oldest = now - self._text_days * DAY_SECONDS
         for server, numbers in self._heard.items():
             self._heard[server] = {number: at for number, at in numbers.items() if at >= oldest}
+        self._names = {key: (name, at) for key, (name, at) in self._names.items() if at >= oldest}
 
     def _changed(self) -> None:
         """Каждая смена статуса доходит сюда: сначала длина очередей по фокусу, предложения

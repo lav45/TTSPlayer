@@ -255,6 +255,18 @@ class OlderTest(ServerFeedTestCase):
         requested = [path for path in self.stub.paths() if path.startswith("/sessions/a/messages")]
         self.assertEqual(["/sessions/a/messages", "/sessions/a/messages?iterator=-8"], requested)  # третий — без запроса
 
+    def test_forget_older_starts_again_from_newest_page(self) -> None:
+        """Ядро закрыло папку и срезало подгруженное: следующее листание — снова с самой новой страницы."""
+        self.stub.route("/sessions/a/messages", page_json([8, 9, 10], "10", "-8", True))
+        self.feed.older(self.stub.url, "a")
+        self.wait_for_calls(1)
+        self.feed.forget_older(self.stub.url, "a")
+        self.feed.older(self.stub.url, "a")
+        self.wait_for_calls(2)
+        self.assertEqual(("messages_listed", self.stub.url, "a", infos([8, 9, 10]), True), self.port.calls[1])
+        requested = [path for path in self.stub.paths() if path.startswith("/sessions/a/messages")]
+        self.assertEqual(["/sessions/a/messages"] * 2, requested)
+
 
 class FetchTextTest(ServerFeedTestCase):
     def setUp(self) -> None:

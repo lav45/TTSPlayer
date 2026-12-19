@@ -16,6 +16,7 @@ class FakeFeed:
         self.pending: list[tuple[str, str, int, Callable[[str | None], None]]] = []
         self.fetched: list[tuple[str, str, int]] = []
         self.older_calls: list[tuple[str, str]] = []
+        self.forgotten: list[tuple[str, str]] = []  # forget_older
         self.servers: list[list[str]] = []
         self.stopped = False
 
@@ -24,6 +25,9 @@ class FakeFeed:
 
     def older(self, server: str, session_id: str) -> None:
         self.older_calls.append((server, session_id))
+
+    def forget_older(self, server: str, session_id: str) -> None:
+        self.forgotten.append((server, session_id))
 
     def fetch_text(self, server: str, session_id: str, message_id: int,
                    on_text: Callable[[str | None], None]) -> None:

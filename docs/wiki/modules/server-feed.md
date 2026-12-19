@@ -5,7 +5,7 @@ description: "ServerFeed держит поток К3 и клиент К6 каж�
 sources:
   - resource: ../../../tts_player/server_feed.py
   - resource: ../../../tests/test_server_feed.py
-verified: 2026-12-19T17:26:26Z
+verified: 2026-12-19T17:33:50Z
 ---
 
 # Источник серверов К7
@@ -53,7 +53,9 @@ GLib, в порядке прихода. Остановленная или убр
 страницы отдельно нет), следующие — по `prevIterator`; результат — `messages_listed(items, older_done)`, `older_done` —
 `done` страницы. После конца вызов без запроса даёт `messages_listed([], True)`; вызов, пока страница грузится,
 игнорируется; сбой запроса — строка в журнале, повтор возможен следующим вызовом; сессии нет на сервере (404) —
-`messages_listed([], True)`. Закрытие сессии и `stream.reset` сбрасывают листание.
+`messages_listed([], True)`. Закрытие сессии, `stream.reset` и `forget_older(server, session_id)` (ядро закрыло папку и
+срезало подгруженное) сбрасывают листание: следующий `older` — снова с самой новой страницы; страница в полёте
+отбрасывается.
 
 `fetch_text(server, session_id, message_id, on_text)`: `on_text(text)` в главном цикле, ровно один раз; `None` —
 сообщения нет (404), нет связи, сервер не из настроек, а запрос в полёте при `stop` или убранном сервере отвечает `None`

@@ -3580,6 +3580,30 @@ class PlayerFeedTest(PlayerCase):
         self.player.close_session()
         self.assertEqual([15, 16, 17, 18, 19], self.numbers())
 
+    def test_reopened_folder_lists_newest_page_again(self) -> None:
+        """Срезанное при закрытии вернётся листанием: источник забывает листание сессии, открытие снова
+        просит самую новую страницу."""
+        self.open_session("B")
+        self.player.select_session(key("B"))
+        self.assertEqual([(SERVER, "S")], self.feed.forgotten)
+        self.player.select_session(key("S"))
+        self.assertEqual([(SERVER, "S"), (SERVER, "B"), (SERVER, "S")], self.feed.older_calls)
+
+    def test_names_of_sessions_removed_here_survive_restart(self) -> None:
+        self.player.remove_session(key("S"))
+        self.player.shutdown()
+        self.restart()
+        self.player.message_created(SERVER, "S", MessageInfo(7, "reply", AT))
+        self.assertIn(Session(SERVER, "S", "proj"), self.state().sessions)
+
+    def test_names_of_sessions_removed_long_ago_are_dropped(self) -> None:
+        self.player.remove_session(key("S"))
+        name, removed_at = self.player._names[key("S")]
+        self.player._names[key("S")] = (name, removed_at - 31 * 86400)  # текст хранится 30 дней
+        self.player.apply_prefs(Prefs())
+        self.player.message_created(SERVER, "S", MessageInfo(7, "reply", AT))
+        self.assertIn(Session(SERVER, "S", ""), self.state().sessions)
+
     def test_session_reopened_by_message_keeps_its_folder_name(self) -> None:
         self.player.remove_session(key("S"))
         self.player.message_created(SERVER, "S", MessageInfo(7, "reply", AT))
@@ -3613,13 +3637,6 @@ class PlayerFeedTest(PlayerCase):
         self.assertTrue(all(self.message(n).deferred for n in range(3, 17)))
         self.player.older()
         self.assertEqual([(SERVER, "S")] * 2, self.feed.older_calls)
-
-    def test_newest_page_is_requested_once_per_session_per_run(self) -> None:
-        self.open_session("B")
-        self.player.select_session(key("B"))
-        self.player.select_session(key("S"))
-        self.player.select_session(key("B"))
-        self.assertEqual([(SERVER, "S"), (SERVER, "B")], self.feed.older_calls)
 
     def test_message_of_session_closed_here_opens_it_again(self) -> None:
         self.player.remove_session(key("S"))

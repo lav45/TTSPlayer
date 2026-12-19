@@ -252,6 +252,11 @@ class ServerLink:
             pages.loading = True
         self.in_background(self.load_older, session_id, pages)
 
+    def forget_older(self, session_id: str) -> None:
+        """Страница в полёте после этого отбрасывается: её листание уже не то, что в older_pages."""
+        with self.pages_lock:
+            self.older_pages.pop(session_id, None)
+
     def load_older(self, session_id: str, pages: OlderPages) -> None:
         try:
             page = self.api.messages(session_id, pages.iterator)
@@ -362,6 +367,12 @@ class ServerFeed:
         link.cancel()
         self.cursors.forget(link.url)
         self.port.server_reset(link.url, False)  # ядро забывает сервер целиком; эпоха не сравнивалась
+
+    def forget_older(self, server: str, session_id: str) -> None:
+        """Листание сессии забыто: следующий older — снова с самой новой страницы."""
+        link = self.links.get(server)
+        if link is not None:
+            link.forget_older(session_id)
 
     def older(self, server: str, session_id: str) -> None:
         link = self.links.get(server)

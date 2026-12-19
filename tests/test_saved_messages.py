@@ -8,6 +8,7 @@ from pathlib import Path
 from tts_player.model import Message, Sentence, SpeechVoice
 from tts_player.queue import QueueSnapshot
 from tts_player.saved_messages import SavedMessages
+from tts_player.sessions import SessionKey
 
 S0 = "1000000000000000001_aa_tts_queue_S_aa_s0.wav"
 S1 = "1000000000000000002_aa_tts_queue_S_aa_s1.wav"
@@ -15,6 +16,7 @@ VOICE = SpeechVoice("supertonic-3", 3, "ru", 1.5)
 SERVER = "http://127.0.0.1:8737"
 OTHER = "http://10.0.0.2:8737"
 HEARD = {SERVER: {3: 100.5, 9: 200.0}, OTHER: {1: 50.0}}  # номер → когда прослушано
+NAMES = {SessionKey(SERVER, "gone"): ("proj", 300.0)}  # убранные здесь сессии: папка и когда убрана
 
 
 class SavedMessagesTest(unittest.TestCase):
@@ -53,11 +55,11 @@ class SavedMessagesTest(unittest.TestCase):
 
     def test_round_trip_and_file_deleted_after_load(self):
         snapshot = self.snapshot()
-        self.saved.save(snapshot, HEARD)
+        self.saved.save(snapshot, HEARD, NAMES)
         self.assertTrue(self.path.exists())
-        loaded, heard = self.saved.load()
+        loaded, heard, names = self.saved.load()
         self.assertFalse(self.path.exists())
-        self.assertEqual(HEARD, heard)
+        self.assertEqual((HEARD, NAMES), (heard, names))
         self.assertEqual([self.fields(m) for m in snapshot.messages],
                          [self.fields(m) for m in loaded.messages])
         self.assertEqual([loaded.messages[0]], loaded.started)
@@ -65,14 +67,14 @@ class SavedMessagesTest(unittest.TestCase):
                          (loaded.task_order, loaded.delivered))
 
     def test_saved_file_names_are_relative_to_store(self):
-        self.saved.save(self.snapshot(), HEARD)
+        self.saved.save(self.snapshot(), HEARD, NAMES)
         data = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual([S0, S1], data["messages"][0]["sentences"])
 
     def test_missing_files_are_dropped(self):
         """Пропавшее предложение выпадает; без всех — «без звука» и при play
         переозвучивается."""
-        self.saved.save(self.snapshot(), HEARD)
+        self.saved.save(self.snapshot(), HEARD, NAMES)
         (self.store / S1).unlink()
         message = self.saved.load()[0].messages[0]
         self.assertEqual([S0], [s.path.name for s in message.sentences])
@@ -80,7 +82,7 @@ class SavedMessagesTest(unittest.TestCase):
     def test_no_file_gives_empty_snapshot_silently(self):
         with self.assertNoLogs("tts_player.saved_messages", "WARNING"):
             loaded = self.saved.load()
-        self.assertEqual((QueueSnapshot([], [], {}, 0), {}), loaded)
+        self.assertEqual((QueueSnapshot([], [], {}, 0), {}, {}), loaded)
 
     def test_file_before_servers_is_not_carried_over(self):
         """messages.json сообщений демона (version 1, без сервера и номера): сообщения не переносятся,
@@ -89,7 +91,7 @@ class SavedMessagesTest(unittest.TestCase):
             {"session_id": "S", "text": "старое"}]}), encoding="utf-8")
         with self.assertLogs("tts_player.saved_messages", "INFO"):
             loaded = self.saved.load()
-        self.assertEqual((QueueSnapshot([], [], {}, 0), {}), loaded)
+        self.assertEqual((QueueSnapshot([], [], {}, 0), {}, {}), loaded)
         self.assertFalse(self.path.exists())
 
     def test_corrupt_file_warns_starts_empty_and_is_deleted(self):
@@ -97,31 +99,33 @@ class SavedMessagesTest(unittest.TestCase):
                 "text": None, "voice": None, "task_ids": [], "received_at": None, "sent": True,
                 "heard": False, "deferred": False, "started": False, "sentences": [],
                 "played_indices": [], "pieces": {}}
-        good = json.dumps({"version": 2, "heard": {}, "task_order": {}, "delivered": 0, "messages": [item]})
+        good = json.dumps({"version": 2, "heard": {}, "names": [], "task_order": {}, "delivered": 0, "messages": [item]})
         self.path.write_text(good, encoding="utf-8")
         self.assertEqual(1, len(self.saved.load()[0].messages))  # испорчено ниже ровно одно поле
-        bad_index = json.dumps({"version": 2, "heard": {}, "task_order": {}, "delivered": 0, "messages": [
+        bad_index = json.dumps({"version": 2, "heard": {}, "names": [], "task_order": {}, "delivered": 0, "messages": [
             {**item, "played_indices": [-1]}]})
-        bad_voice = json.dumps({"version": 2, "heard": {}, "task_order": {}, "delivered": 0, "messages": [
+        bad_voice = json.dumps({"version": 2, "heard": {}, "names": [], "task_order": {}, "delivered": 0, "messages": [
             {**item, "voice": {"voice": "v", "speaker": -1, "lang": "ru", "speed": 1.0}}]})
-        bad_number = json.dumps({"version": 2, "heard": {}, "task_order": {}, "delivered": 0, "messages": [
+        bad_number = json.dumps({"version": 2, "heard": {}, "names": [], "task_order": {}, "delivered": 0, "messages": [
             {**item, "number": "1"}]})
-        bad_heard = json.dumps({"version": 2, "heard": {SERVER: [[-1, 1.0]]}, "task_order": {}, "delivered": 0,
+        bad_names = json.dumps({"version": 2, "heard": {}, "names": [[SERVER, "s", 5, 1.0]], "task_order": {},
+                                "delivered": 0, "messages": []})
+        bad_heard = json.dumps({"version": 2, "names": [], "heard": {SERVER: [[-1, 1.0]]}, "task_order": {}, "delivered": 0,
                                 "messages": []})
-        bad_heard_time = json.dumps({"version": 2, "heard": {SERVER: [[1, "вчера"]]}, "task_order": {},
+        bad_heard_time = json.dumps({"version": 2, "names": [], "heard": {SERVER: [[1, "вчера"]]}, "task_order": {},
                                      "delivered": 0, "messages": []})
         for text in ("{не json", "[]", '{"version": 2, "messages": [{"text": 1}]}', bad_index, bad_voice,
-                     bad_number, bad_heard, bad_heard_time):
+                     bad_number, bad_heard, bad_heard_time, bad_names):
             self.path.write_text(text, encoding="utf-8")
             with self.assertLogs("tts_player.saved_messages", "WARNING"):
-                loaded, heard = self.saved.load()
+                loaded, heard, names = self.saved.load()
             self.assertEqual([], loaded.messages)
             self.assertFalse(self.path.exists())
 
     def test_save_failure_warns(self):
         saved = SavedMessages(self.store / "missing" / "messages.json", self.store)
         with self.assertLogs("tts_player.saved_messages", "WARNING"):
-            saved.save(self.snapshot(), HEARD)
+            saved.save(self.snapshot(), HEARD, NAMES)
 
 
 if __name__ == "__main__":
