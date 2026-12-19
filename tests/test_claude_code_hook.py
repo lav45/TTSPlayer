@@ -81,9 +81,9 @@ class ClaudeCodeHookTest(unittest.TestCase):
     def point_to(self, port: int) -> None:
         (self.bin / ".env").write_text(f"TTS_SERVER_URL=http://{HOST}:{port}\n")
 
-    def run_hook(self, *args: str, stdin: bytes = BODY, script: Path | None = None):
+    def run_hook(self, *args: str, stdin: bytes = BODY, script: Path | None = None, path: str | None = None):
         env = {
-            "PATH": os.environ["PATH"],
+            "PATH": path or os.environ["PATH"],
             "HOME": str(self.root),
             "XDG_STATE_HOME": str(self.state),
             "TMPDIR": str(self.tmp),
@@ -180,6 +180,80 @@ class ClaudeCodeHookTest(unittest.TestCase):
             f"# адрес\nOTHER=http://127.0.0.1:1\n\nTTS_SERVER_URL=http://{HOST}:{stub.server_port}\n")
         self.run_hook("stop")
         self.assertTrue(stub.arrived.wait(5))
+
+    def test_url_not_last_in_env_file_still_sends_and_exits_zero(self) -> None:
+        stub = self.serve()
+        url = f"TTS_SERVER_URL=http://{HOST}:{stub.server_port}"
+        tails = {"other key": "OTHER=1\n", "comment": "# конец\n", "empty line": "\n", "no final newline": "OTHER=1"}
+        for name, tail in tails.items():
+            with self.subTest(tail=name):
+                (self.bin / ".env").write_text(f"{url}\n{tail}")
+                stub.requests.clear()
+                stub.arrived.clear()
+                done, _ = self.run_hook("stop")
+                self.assertEqual(0, done.returncode)
+                self.assertTrue(stub.arrived.wait(5))
+                self.assertEqual([("/claude-code/stop", BODY)], stub.requests)
+
+    def test_default_address_is_local_port_8737(self) -> None:
+        shim = self.root / "shim"
+        shim.mkdir()
+        record = self.root / "curl-args"
+        (shim / "curl").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{record}"\n')
+        (shim / "curl").chmod(0o755)
+        done, _ = self.run_hook("stop", path=f"{shim}:{os.environ['PATH']}")
+        self.assertEqual(0, done.returncode)
+        deadline = time.monotonic() + 5
+        while not record.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertIn("http://127.0.0.1:8737/claude-code/stop", record.read_text().splitlines())
+
+    def test_exits_zero_when_state_dir_is_unwritable(self) -> None:
+        blocker = self.root / "blocker"
+        blocker.write_text("файл, а не каталог")
+        self.state = blocker  # mkdir -p под файлом не удаётся
+        self.point_to(free_port())
+        for args in [("bogus",), (), ("stop",)]:
+            with self.subTest(args=args):
+                done, _ = self.run_hook(*args)
+                self.assertEqual(0, done.returncode)
+
+    def test_exits_zero_when_body_file_cannot_be_created(self) -> None:
+        self.tmp.chmod(0o500)
+        try:
+            done, _ = self.run_hook("stop")
+            self.assertEqual(0, done.returncode)
+            self.assertIn("временного файла", self.wait_log("stop"))
+        finally:
+            self.tmp.chmod(0o700)
+
+    def test_event_with_newline_cannot_forge_a_log_line(self) -> None:
+        self.run_hook("bogus\n2026-01-01T00:00:00+00:00 stop: подделка")
+        text = self.wait_log("неизвестное событие")
+        self.assertEqual(1, len(text.splitlines()))
+        self.assertNotIn("\n2026-01-01", text)
+
+    def test_event_with_spaces_is_not_a_known_event(self) -> None:
+        stub = self.serve()
+        self.point_to(stub.server_port)
+        self.run_hook("start end")
+        self.wait_log("неизвестное событие")
+        self.assertEqual([], stub.requests)
+
+    def test_rejected_call_reads_all_of_stdin(self) -> None:
+        proc = subprocess.Popen([str(self.script), "bogus"], stdin=subprocess.PIPE,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env={"PATH": os.environ["PATH"], "HOME": str(self.root),
+                                     "XDG_STATE_HOME": str(self.state), "TMPDIR": str(self.tmp)})
+        chunk = b"x" * 65536
+        try:
+            for _ in range(32):  # 2 МБ, много больше буфера трубы
+                proc.stdin.write(chunk)
+            proc.stdin.close()
+        except BrokenPipeError:
+            self.fail("хук вышел, не дочитав stdin")
+        finally:
+            proc.wait(10)
 
     def test_unknown_event_and_no_argument_log_and_send_nothing(self) -> None:
         stub = self.serve()

@@ -3,19 +3,23 @@
 # Отдаёт JSON серверу плеера (POST /claude-code/<событие>) фоновым curl с повторами и сразу выходит с кодом 0:
 # Claude Code не ждёт сервер. Сбой доставки и неверный вызов — строка в ${XDG_STATE_HOME:-~/.local/state}/tts/hook.log.
 # Адрес сервера — TTS_SERVER_URL из .env рядом с настоящим файлом скрипта (симлинк раскрывается), иначе DEFAULT_URL.
-set -euo pipefail
+# Без set -e: код выхода всегда 0, что бы ни сломалось (журнал недоступен, нет места под файл тела).
+set -u
 
 readonly DEFAULT_URL=http://127.0.0.1:8737
-readonly EVENTS=" start end prompt stop pre-tool-use post-tool-use "
 readonly REQUEST_SECONDS=2
 readonly RETRIES=3
+readonly EVENT_LOG_CHARS=40
 
 event=${1-}
 
+# Событие в журнале — в кавычках оболочки и обрезанное: перевод строки в нём не подделает строку журнала.
 log_line() {
-    local dir=${XDG_STATE_HOME:-$HOME/.local/state}/tts
-    mkdir -p "$dir"
-    printf '%s %s: %s\n' "$(date -Is)" "${event:-?}" "$1" >> "$dir/hook.log"
+    local dir=${XDG_STATE_HOME:-$HOME/.local/state}/tts shown=${event:0:EVENT_LOG_CHARS}
+    {
+        mkdir -p "$dir" &&
+            printf '%s %q: %s\n' "$(date -Is)" "${shown:-?}" "$1" >> "$dir/hook.log"
+    } 2> /dev/null || true
 }
 
 # TTS_SERVER_URL из .env; остальные ключи пропускаются, значения не исполняются.
@@ -25,7 +29,9 @@ read_server_url() {
     file=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.env
     [[ -f $file && -r $file ]] || return 0
     while IFS= read -r line || [[ -n $line ]]; do
-        [[ $line == TTS_SERVER_URL=?* ]] && server_url=${line#TTS_SERVER_URL=}
+        if [[ $line == TTS_SERVER_URL=?* ]]; then
+            server_url=${line#TTS_SERVER_URL=}
+        fi
     done < "$file"
 }
 
@@ -38,18 +44,22 @@ deliver() {
     (( status == 0 )) || log_line "curl, код $status: ${reason//$'\n'/ }"
 }
 
-if [[ -z $event ]]; then
-    log_line "нет события в вызове"
+# Вызов отвергнут: stdin вычитывается, чтобы Claude Code не получил обрыв записи.
+reject() {
+    log_line "$1"
+    cat > /dev/null
     exit 0
-fi
-if [[ $EVENTS != *" $event "* ]]; then
-    log_line "неизвестное событие"
-    exit 0
-fi
+}
+
+case $event in
+    start | end | prompt | stop | pre-tool-use | post-tool-use) ;;
+    '') reject "нет события в вызове" ;;
+    *) reject "неизвестное событие" ;;
+esac
 
 read_server_url
-body=$(mktemp)
-cat > "$body"
+body=$(mktemp 2> /dev/null) || reject "нет временного файла для тела запроса"
+cat > "$body" || log_line "stdin не прочитан целиком"
 trap '' HUP
 deliver < /dev/null > /dev/null 2>&1 &
 exit 0
