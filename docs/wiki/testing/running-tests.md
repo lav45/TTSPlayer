@@ -11,7 +11,7 @@ sources:
   - resource: ../../../tests/test_sse_joint.py
   - resource: ../../../tests/test_hook_joint.py
   - resource: ../../../tests/test_paging_joint.py
-verified: 2026-12-19T13:17:11Z
+verified: 2026-12-19T13:22:57Z
 ---
 
 # Запуск тестов и общие заглушки
@@ -51,8 +51,9 @@ python3 -m unittest discover -s tests
 
 Общее тестов стыка — `tests/server_joint.py`: адрес `TTS_SERVER_URL`, сторожевой таймер `WATCHDOG` (15 с: ответ сервера
 и событие потока), причина пропуска без адреса, `wait_for_server()` (ждать первого ответа поднятого контейнера), запросы
-К2 (`send`, `open_session`, `add_message` — номер сообщения) и `delete_session(session_id)` (уборка сессии, сбой уборки
-не заслоняет сбой теста).
+К2 (`send`, `open_session`, `add_message` — номер сообщения, `select_session`, `close_session`),
+`delete_session(session_id)` (уборка сессии, сбой уборки не заслоняет сбой теста) и `read_state` (состояние нового
+потока: курсор после его блока с одним id и события до него).
 
 `tests/test_sse_joint.py` — `EventStream` на хосте против настоящего сервера в compose: сессия и сообщение по К2
 приходят по К3 как `session.opened` и `message.created` — без `text`, текст берёт `ServerApi.message` по номеру из
@@ -64,9 +65,9 @@ python3 -m unittest discover -s tests
 пропускаются (`skipped`), поэтому `discover` его не требует.
 
 `tests/test_paging_joint.py` — К6 через `ServerApi`: после 12 сообщений по К2 и `DELETE` сессии нет в `sessions()`, но
-`messages()` листает её; `POST /sessions` с тем же id возвращает её в `sessions()` и шлёт `session.opened` в поток;
-страницы идут от новых к старым (10 новейших, затем 2 с `done`), `message()` отдаёт отправленный текст; неизвестные
-сессия и сообщение — `None`.
+`messages()` листает её; `POST /sessions` с тем же id возвращает её в `sessions()` и шлёт живой `session.opened` в поток
+(поток открыт до закрытия, курсор — после состояния); страницы идут от новых к старым (10 новейших, затем 2 с `done`),
+`message()` отдаёт отправленный текст; неизвестные сессия и сообщение — `None`.
 
 Запуск — отдельно от установленного сервера: свой проект compose (`tts-server-joint`), свой образ (`tts-server:joint`),
 порт 18737 вместо 8737 и данные во временном каталоге (`XDG_DATA_HOME`); `CLAUDE_PROJECTS_DIR` нужен хуку. После тестов

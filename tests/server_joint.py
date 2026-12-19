@@ -3,10 +3,15 @@
 import contextlib
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
+from unittest import TestCase
+
+from tts_player.sse_client import EventStream, ServerEvent
 
 SERVER_URL = os.environ.get("TTS_SERVER_URL")
 # Сколько тест ждёт ответа сервера и события потока, с
@@ -43,14 +48,52 @@ def open_session(session_id: str) -> None:
     send("POST", "/sessions", {"session_id": session_id, "cwd": "/tmp", "harness": "joint"})
 
 
+def session_path(session_id: str) -> str:
+    return f"/sessions/{urllib.parse.quote(session_id, safe='')}"
+
+
 def add_message(session_id: str, text: str, kind: str = "reply") -> int:
     """POST /sessions/{session_id}/messages; номер сообщения."""
-    path = f"/sessions/{urllib.parse.quote(session_id, safe='')}/messages"
-    return json.loads(send("POST", path, {"text": text, "kind": kind}))["id"]
+    return json.loads(send("POST", f"{session_path(session_id)}/messages", {"text": text, "kind": kind}))["id"]
+
+
+def select_session(session_id: str) -> None:
+    send("POST", f"{session_path(session_id)}/select")
+
+
+def close_session(session_id: str) -> None:
+    """DELETE /sessions/{session_id}: закрытие без стирания сообщений."""
+    send("DELETE", session_path(session_id))
 
 
 def delete_session(session_id: str) -> None:
-    """DELETE /sessions/{session_id}; сбой уборки не должен заслонить сбой самого теста."""
-    request = urllib.request.Request(f"{SERVER_URL}/sessions/{urllib.parse.quote(session_id, safe='')}", method="DELETE")
+    """Уборка сессии после теста: сбой уборки не должен заслонить сбой самого теста."""
     with contextlib.suppress(OSError):
-        urllib.request.urlopen(request, timeout=WATCHDOG).close()
+        close_session(session_id)
+
+
+def read_state(test: TestCase, stream: EventStream, last_of_state: Callable[[ServerEvent], bool]
+               ) -> tuple[str, list[ServerEvent]]:
+    """Состояние нового потока: курсор после блока с одним id, которым сервер кончает состояние, и события до него.
+    last_of_state узнаёт последнее событие, которое тест ждёт в состоянии; событий после состояния нет."""
+    stop = threading.Event()
+    watchdog = threading.Timer(WATCHDOG, stop.set)
+    watchdog.start()
+    test.addCleanup(watchdog.cancel)
+    events: list[ServerEvent] = []
+
+    def read() -> None:
+        for event in stream.follow(stop):
+            events.append(event)
+
+    reader = threading.Thread(target=read)
+    reader.start()
+    test.addCleanup(reader.join, WATCHDOG)
+    test.addCleanup(stop.set)
+    while not stop.is_set() and not any(last_of_state(event) for event in events):
+        time.sleep(0.01)
+    last_id = next(event.id for event in events if last_of_state(event))
+    while not stop.is_set() and stream.last_event_id == last_id:
+        time.sleep(0.01)
+    test.assertNotEqual(last_id, stream.last_event_id, "блок с одним id после состояния не пришёл")
+    return stream.last_event_id, list(events)
