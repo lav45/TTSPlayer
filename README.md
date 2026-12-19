@@ -10,8 +10,7 @@
 
 Сервер и клиент могут стоять на разных машинах: клиент подключается к серверам по адресам из настроек.
 
-Дизайн:
-[docs/superpowers/specs/2026-12-19-server-tts-client/design.md](docs/superpowers/specs/2026-12-19-server-tts-client/design.md).
+Устройство частей — в вики: [docs/wiki/index.md](docs/wiki/index.md).
 
 ## Установка
 

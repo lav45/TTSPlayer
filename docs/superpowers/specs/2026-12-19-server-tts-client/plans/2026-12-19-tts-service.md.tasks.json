@@ -4,13 +4,13 @@
     {
       "id": 0,
       "subject": "Task 1: TTS сервис — синтез, голоса",
-      "status": "pending",
+      "status": "completed",
       "description": "**Goal:** контейнер сервиса отдаёт `GET /voices` и синтезирует предложение в WAV.\n\n**Files:**\n- Create: `tts/tts_service/{__init__,__main__,config,api,engine,voices}.py`, `tts/tests/`, `tts/Dockerfile`,\n  `tts/.dockerignore`, `tts/compose.yaml`, `tts/.env.example`, `tts/systemd/{tts-service.service,tts-service-service}`,\n  `tts/tts_service/NOTICE` (MIT форка), `docs/wiki/modules/tts-service.md`\n- Modify: `.gitignore` (`tts/.env`)\n- Test: `tts/tests/` — tts-unit —\n  `docker build --target test -t tts-service:test tts && docker run --rm --label owner=claude-code --name claude-tts-service-unit tts-service:test`\n\n**Wiki:** docs/wiki/modules/tts-service.md (новая страница)\n\n**Contract:** К5 — синтез и список голосов (каталог — Task 2)\n\n```\n```\n/voices (чтение и запись) ← ${XDG_DATA_HOME:-~/.local/share}/tts/voices supertonic-3/ tts.json, voice.bin, … # папка с\ntts.json и voice.bin — голос Supertonic\n```\n\n```http\nGET  /voices\n→ 200 [{\"id\": \"supertonic-3\", \"speakers\": 10, \"langs\": [\"ru\", \"en\", …]}]\n\nPOST /synthesize  {\"text\": \"…\", \"voice\": \"supertonic-3\", \"speaker\": 3, \"speed\": 2.0, \"lang\": \"ru\"}\n→ 200 audio/wav                   # скорость и громкость (−16 dBFS) уже применены\n→ 400 нет text, неверный speed или speaker\n→ 404 нет такого голоса\n→ 413 text длиннее 10 000 символов\n→ 500 {\"error\": \"…\"}              # движок упал\n\nGET  /voices/catalog              # голоса Supertonic, которые можно скачать\n→ 200 [{\"id\": \"sherpa-onnx-supertonic-3-tts-int8-2026-05-11\", \"bytes\": 128774318, \"installed\": false}]\n→ 502 {\"error\": \"…\"}              # источник недоступен\n\nPOST   /voices/{id}               # скачать из каталога в папку голосов; ответ — когда голос готов\n→ 201                             # голос появился в GET /voices\n→ 200                             # уже скачан\n→ 404 нет в каталоге\n→ 502 {\"error\": \"…\"}              # скачивание или распаковка не удались; папка голосов не изменилась\n\nDELETE /voices/{id}               # удалить папку голоса\n→ 204 | 404 нет такого голоса\n```\n```\n\n**Acceptance Criteria:**\n- [ ] `GET /voices` перечитывает папку на каждый запрос: голос с `tts.json` и `voice.bin` есть, папка без них\n      пропущена (строка в stderr); `speakers` и `langs` — из модели\n- [ ] `POST /synthesize` с подменённым движком: 200 `audio/wav`; нет `text`, `speed` вне 0.5–4.0, `speaker` вне диапазона →\n      400; нет голоса → 404; текст длиннее 10 000 → 413; сбой движка → 500 `{\"error\"}`\n- [ ] модель грузится при первом запросе к голосу и остаётся в памяти (второй запрос не грузит)\n- [ ] скорость ≠ 1 проходит через ffmpeg atempo, громкость выравнивается до −16 dBFS (`level.py` форка), как в демоне\n- [ ] тест с настоящей моделью (запускается, когда задан путь к голосу): русское предложение даёт WAV длиннее 0,5 с и не\n      тишину\n- [ ] `serve`: SIGTERM — выход 0; занятый адрес — 1; неверное окружение — 2\n\n**Verify:** `docker build --target test -t tts-service:test tts && docker run --rm --label owner=claude-code --name claude-tts-service-unit tts-service:test` → `OK`\n\n**Steps:**\n\n- [ ] **Step 1: Failing tests** — по критериям выше; движок подменяется на уровне интерфейса `engine`.\n- [ ] **Step 2: Implement** — по устройству `server/`; синтез — перенос `sherpa_speak.py`/`level.py` форка\n      (`~/Programs/claude-code-tts/src/claude_code_tts/`), уведомление MIT.\n- [ ] **Step 3: Wiki** — новая страница, `docs/tools/wiki.py index`, `check`.\n- [ ] **Step 4: Verify** — команда выше, вывод в отчёт.\n- [ ] **Step 5: Commit** — файлы задачи, по путям.\n\n```json:metadata\n{\"files\":[\"tts/\"],\"verifyCommand\":\"docker build --target test -t tts-service:test tts && docker run --rm --label owner=claude-code --name claude-tts-service-unit tts-service:test\",\"modelTier\":\"complex\",\"acceptanceCriteria\":[\"`GET /voices` перечитывает папку на каждый запрос: голос с `tts.json` и `voice.bin` есть, папка без них пропущена (строка в stderr); `speakers` и `langs` — из модели\",\"`POST /synthesize` с подменённым движком: 200 `audio/wav`; нет `text`, `speed` вне 0.5–4.0, `speaker` вне диапазона → 400; нет голоса → 404; текст длиннее 10 000 → 413; сбой движка → 500 `{\\\"error\\\"}`\",\"модель грузится при первом запросе к голосу и остаётся в памяти (второй запрос не грузит)\",\"скорость ≠ 1 проходит через ffmpeg atempo, громкость выравнивается до −16 dBFS (`level.py` форка), как в демоне\",\"тест с настоящей моделью (запускается, когда задан путь к голосу): русское предложение даёт WAV длиннее 0,5 с и не тишину\",\"`serve`: SIGTERM — выход 0; занятый адрес — 1; неверное окружение — 2\"]}\n```"
     },
     {
       "id": 1,
       "subject": "Task 2: Каталог голосов",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         0
       ],
@@ -19,7 +19,7 @@
     {
       "id": 2,
       "subject": "Task 3: Клиент TTS и подготовка текста",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         1
       ],
@@ -28,7 +28,7 @@
     {
       "id": 3,
       "subject": "Task 4: Ядро плеера через TTS сервис",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         2
       ],
@@ -37,7 +37,7 @@
     {
       "id": 4,
       "subject": "Task 5: Голоса в настройках плеера",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         3
       ],
@@ -46,7 +46,7 @@
     {
       "id": 5,
       "subject": "Task 6: Приёмка К5 через стык",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         4
       ],

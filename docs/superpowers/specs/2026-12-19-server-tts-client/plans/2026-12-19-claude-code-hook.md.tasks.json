@@ -4,13 +4,13 @@
     {
       "id": 0,
       "subject": "Task 1: Приём хуков, входящая, разборщик",
-      "status": "pending",
+      "status": "completed",
       "description": "**Goal:** сервер принимает события хука, хранит их до разбора и переводит `start`, `end`, `prompt`, `stop` в операции\nхранилища.\n\n**Files:**\n- Create: `server/tts_server/claude_code.py` (разбор событий), `server/tts_server/inbox.py` (входящая таблица и\n  разборщик)\n- Modify: `server/tts_server/api.py` (маршрут), `server/tts_server/__main__.py` (запуск и остановка разборщика),\n  `server/tts_server/store.py` (если входящая таблица живёт в той же базе — схема)\n- Test: `server/tests/test_claude_code.py`, `server/tests/test_inbox.py` — server-unit —\n  `docker build --target test -t tts-server:test server && docker run --rm --label owner=claude-code --name claude-tts-server-unit tts-server:test`\n\n**Wiki:** docs/wiki/modules/server.md\n\n**Contract:** К1 — сторона сервера\n\n```http\nPOST /claude-code/{event}      body: JSON хука\n→ 202  принято, разбор в фоне\n→ 400  неизвестное событие или JSON не разобран\n```\n\n| event                            | событие сервера                                                  | откуда текст                                                |\n|----------------------------------|------------------------------------------------------------------|-------------------------------------------------------------|\n| `start`                          | `session.opened` (session_id, cwd, harness `claude-code`)        | —                                                           |\n| `end`                            | `session.closed` (сессия и её сообщения убраны)                  | —                                                           |\n| `prompt`                         | `session.selected` — только если текст ввёл человек (`is_typed`) | —                                                           |\n| `stop`                           | `message.created`, kind `reply`                                  | `last_assistant_message`                                    |\n| `post-tool-use`                  | `message.created`, kind `intermediate`                           | transcript после последнего прочитанного места              |\n| `pre-tool-use` (AskUserQuestion) | `message.created`, kind `question`                               | промежуточный текст из transcript и вопросы из `tool_input` |\n\n(В этой задаче — первые четыре строки; `post-tool-use`, `pre-tool-use` и разбор transcript — Task 2: до неё запись этих\nсобытий принимается и помечается разобранной без событий.)\n\n**Acceptance Criteria:**\n- [ ] `POST /claude-code/start` с `{\"session_id\",\"cwd\"}` → 202, затем в журнале `session.opened` с этим `cwd` и harness\n  `claude-code`\n- [ ] `end` → `session.closed`; `stop` с `last_assistant_message` → `message.created` kind `reply` с этим текстом;\n  пустой или из одних пробелов текст — без события\n- [ ] `prompt` с текстом, который ввёл человек, → `session.selected`; системные вставки (как в `is_typed` и\n  `transcript_prompt_kind` `tts_player/hook_command.py`) — без события; правило и его тесты переносятся без изменений\n- [ ] неизвестное событие и тело не JSON-объект → 400, во входящей таблице ничего не появилось\n- [ ] ответ 202 приходит только после записи в sqlite: сервер, убитый сразу после 202 и поднятый снова, разбирает запись\n- [ ] записи одной сессии разбираются в порядке прихода; запись, на которой разбор упал, помечается и не повторяется\n  бесконечно (строка в stderr), следующие идут дальше\n- [ ] остановка сервера (SIGTERM) не теряет принятые, но не разобранные записи\n\n**Verify:**\n`docker build --target test -t tts-server:test server && docker run --rm --label owner=claude-code --name claude-tts-server-unit tts-server:test`\n→ `OK`\n\n**Steps:**\n\n- [ ] **Step 1: Failing tests** — по критериям выше; сервер в процессе теста, ожидание разбора — по событиям хранилища,\n  не `sleep`.\n- [ ] **Step 2: Implement** — против контракта выше; `is_typed` и его разбор transcript переносятся из\n  `tts_player/hook_command.py` в сервер (файл плеера не меняется — его убирает срез клиента).\n- [ ] **Step 3: Wiki** — `docs/wiki/modules/server.md`: приём хуков, входящая таблица, разборщик; поднять `verified`.\n- [ ] **Step 4: Verify** — команда выше, вывод в отчёт.\n- [ ] **Step 5: Commit** — файлы задачи, по путям.\n\n```json:metadata\n{\"files\":[\"server/tts_server/claude_code.py\",\"server/tts_server/inbox.py\",\"server/tts_server/api.py\",\"server/tts_server/__main__.py\",\"server/tts_server/store.py\",\"server/tests/test_claude_code.py\",\"server/tests/test_inbox.py\",\"docs/wiki/modules/server.md\"],\"verifyCommand\":\"docker build --target test -t tts-server:test server && docker run --rm --label owner=claude-code --name claude-tts-server-unit tts-server:test\",\"modelTier\":\"complex\",\"acceptanceCriteria\":[\"`POST /claude-code/start` с `{\\\"session_id\\\",\\\"cwd\\\"}` → 202, затем в журнале `session.opened` с этим `cwd` и harness `claude-code`\",\"`end` → `session.closed`; `stop` с `last_assistant_message` → `message.created` kind `reply` с этим текстом; пустой или из одних пробелов текст — без события\",\"`prompt` с текстом, который ввёл человек, → `session.selected`; системные вставки (как в `is_typed` и `transcript_prompt_kind` `tts_player/hook_command.py`) — без события; правило и его тесты переносятся без изменений\",\"неизвестное событие и тело не JSON-объект → 400, во входящей таблице ничего не появилось\",\"ответ 202 приходит только после записи в sqlite: сервер, убитый сразу после 202 и поднятый снова, разбирает запись\",\"записи одной сессии разбираются в порядке прихода; запись, на которой разбор упал, помечается и не повторяется бесконечно (строка в stderr), следующие идут дальше\",\"остановка сервера (SIGTERM) не теряет принятые, но не разобранные записи\"]}\n```"
     },
     {
       "id": 1,
       "subject": "Task 2: Разбор transcript без повторов",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         0
       ],
@@ -19,7 +19,7 @@
     {
       "id": 2,
       "subject": "Task 3: Скрипт bin/claude-code-hook",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         1
       ],
@@ -28,7 +28,7 @@
     {
       "id": 3,
       "subject": "Task 4: install.sh server / uninstall",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         2
       ],
@@ -37,7 +37,7 @@
     {
       "id": 4,
       "subject": "Task 5: Приёмка: хук → сервер → К3",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         3
       ],

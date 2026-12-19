@@ -4,13 +4,13 @@
     {
       "id": 0,
       "subject": "Task 1: Источник серверов ServerFeed",
-      "status": "pending",
+      "status": "completed",
       "description": "**Goal:** плеер держит связь с каждым сервером из настроек и переводит К3/К6 в вызовы ядра.\n\n**Files:**\n- Create: `tts_player/server_feed.py`, `docs/wiki/modules/server-feed.md`\n- Test: `tests/test_server_feed.py` — player-unit — `python3 -m unittest tests.test_server_feed`\n\n**Wiki:** docs/wiki/modules/server-feed.md (новая страница)\n\n**Contract:** К7\n\n```python\nclass FeedPort(Protocol):          # что источник серверов зовёт у ядра плеера, в главном цикле GLib\n    def session_opened(self, server: str, session: SessionInfo) -> None\n    def session_closed(self, server: str, session_id: str) -> None\n    def session_selected(self, server: str, session_id: str) -> None\n    def messages_listed(self, server: str, session_id: str, items: list[MessageInfo], older_done: bool) -> None\n    def message_created(self, server: str, session_id: str, item: MessageInfo) -> None\n    def server_reset(self, server: str) -> None         # stream.reset: кэш этого сервера забыт\n\nclass ServerFeed:                  # что ядро плеера зовёт у источника\n    def __init__(self, servers: list[str], port: FeedPort) -> None   # адреса из настроек плеера\n    def set_servers(self, servers: list[str]) -> None\n    def older(self, server: str, session_id: str) -> None            # следующая страница назад → messages_listed\n    def fetch_text(self, server: str, session_id: str, message_id: int,\n                   on_text: Callable[[str | None], None]) -> None    # None — сообщения нет (404) или нет связи\n    def stop(self) -> None\n```\n\n**Acceptance Criteria:**\n- [ ] при первом подключении к серверу — `GET /sessions`, `session_opened` по каждой, затем поток К3 с курсора после\n  состояния; курсор каждого сервера сохраняется между запусками\n- [ ] события К3 приходят в `FeedPort` в цикле GLib: `session.opened/closed/selected`, `message.created`; `stream.reset`\n  → `server_reset` и заново `GET /sessions`\n- [ ] `older` отдаёт следующую страницу назад через `messages_listed`; `fetch_text` зовёт `on_text` с текстом, `None`\n  при 404 или без связи, в цикле GLib\n- [ ] два сервера работают независимо; `set_servers` добавляет и убирает серверы на лету (убранный — `server_reset`)\n- [ ] сервер недоступен — повтор подключения, плеер не замирает; `stop` завершает все потоки меньше чем за 1 с\n\n**Verify:** `python3 -m unittest tests.test_server_feed` → `OK`\n\n**Steps:**\n\n- [ ] **Step 1: Failing tests** — заглушка сервера на `http.server` (SSE + К6), `FeedPort` — запись вызовов.\n- [ ] **Step 2: Implement** — поверх `EventStream` и `ServerApi`; GLib.idle_add для вызовов ядра.\n- [ ] **Step 3: Wiki** — новая страница, `index`, `check`.\n- [ ] **Step 4: Verify** — команда выше, вывод в отчёт.\n- [ ] **Step 5: Commit** — файлы задачи, по путям.\n\n```json:metadata\n{\"files\":[\"tts_player/server_feed.py\",\"tests/test_server_feed.py\",\"docs/wiki/modules/server-feed.md\"],\"verifyCommand\":\"python3 -m unittest tests.test_server_feed\",\"modelTier\":\"standard\",\"acceptanceCriteria\":[\"при первом подключении к серверу — `GET /sessions`, `session_opened` по каждой, затем поток К3 с курсора после состояния; курсор каждого сервера сохраняется между запусками\",\"события К3 приходят в `FeedPort` в цикле GLib: `session.opened/closed/selected`, `message.created`; `stream.reset` → `server_reset` и заново `GET /sessions`\",\"`older` отдаёт следующую страницу назад через `messages_listed`; `fetch_text` зовёт `on_text` с текстом, `None` при 404 или без связи, в цикле GLib\",\"два сервера работают независимо; `set_servers` добавляет и убирает серверы на лету (убранный — `server_reset`)\",\"сервер недоступен — повтор подключения, плеер не замирает; `stop` завершает все потоки меньше чем за 1 с\"]}\n```"
     },
     {
       "id": 1,
       "subject": "Task 2: Ядро плеера — FeedPort",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         0
       ],
@@ -19,7 +19,7 @@
     {
       "id": 2,
       "subject": "Task 3: Настройки — серверы и хранение",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         1
       ],
@@ -28,7 +28,7 @@
     {
       "id": 3,
       "subject": "Task 4: Старый вход убран, install client",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         2
       ],
@@ -37,7 +37,7 @@
     {
       "id": 4,
       "subject": "Task 5: Приёмка К7 через стык",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         3
       ],

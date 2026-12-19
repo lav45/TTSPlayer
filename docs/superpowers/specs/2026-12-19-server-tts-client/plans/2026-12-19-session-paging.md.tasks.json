@@ -4,13 +4,13 @@
     {
       "id": 0,
       "subject": "Task 1: Store — срок хранения, без удаления",
-      "status": "pending",
+      "status": "completed",
       "description": "**Goal:** `Store` отмечает сессию закрытой, открывает её снова, чистит сообщения по сроку и пишет `message.created` без\nтекста.\n\n**Files:**\n- Modify: `server/tts_server/store.py`, `server/tts_server/config.py`, `server/tts_server/__main__.py` (чистка при\n  старте и раз в час), `server/tts_server/api.py` (`POST /sessions` — 201 при повторном открытии),\n  `server/compose.yaml`, `server/.env.example`\n- Test: `server/tests/test_store.py`, `server/tests/test_config.py`, `server/tests/test_api.py`,\n  `server/tests/test_events.py`, `server/tests/test_claude_code.py` — server-unit —\n  `docker build --target test -t tts-server:test server && docker run --rm --label owner=claude-code --name claude-tts-server-unit tts-server:test`\n\n**Wiki:** docs/wiki/modules/server.md, docs/wiki/modules/server/claude-code-hooks.md\n\n**Contract:** внутренний интерфейс хранилища, его зовут маршруты К2, К3, К6 и разборщик К1\n\n```python\nclass Store:\n    def open_session(self, session_id: str, cwd: str | None, harness: str) -> bool\n        # True — создана или открыта снова (была закрыта): session.opened; False — уже активна, без события\n    def close_session(self, session_id: str) -> None\n        # активная — отмечается закрытой, session.closed; сообщения остаются; нет или уже закрыта — без события\n    def add_message(self, session_id: str, kind: Kind, text: str) -> int\n        # message.created {id, session_id, kind, at} — без text; закрытая сессия открывается снова\n    def purge(self, now: datetime, retention: timedelta) -> int\n        # удаляет сообщения старше retention и их message.created; закрытые сессии без сообщений — тоже; число удалённых сообщений\n    def active_sessions(self) -> list[dict]          # [{session_id, cwd, harness, at}] по времени открытия\n    def page(self, session_id: str, iterator: str | None, limit: int) -> Page | None   # None — нет сессии\n    def message(self, session_id: str, message_id: int) -> dict | None\n```\n\n`Page` — `{data: [{id, kind, at}], iterator: str | None, prevIterator: str | None, done: bool}` по правилам К6 (Task 2).\n\n**Acceptance Criteria:**\n- [ ] после `close_session` сообщения сессии читаются `message()` и `page()`, в журнале `session.closed`,\n  `message.created` сессии остаются\n- [ ] `open_session` закрытой сессии → `True` и `session.opened`; `POST /sessions` в этом случае → 201\n- [ ] `message.created` в журнале и в потоке К3 — без поля `text`\n- [ ] `state()` и `active_sessions()` — без закрытых сессий\n- [ ] `purge` удаляет сообщение старше срока вместе с его `message.created`, сообщение моложе — оставляет; закрытая\n  сессия без сообщений исчезает из базы; активная без сообщений остаётся\n- [ ] `TTS_SERVER_RETENTION_DAYS` и `TTS_SERVER_PAGE_LIMIT`: по умолчанию 30 и 10, неверное значение — выход 2 с именем\n  переменной в stderr; `compose.yaml` и `.env.example` их передают\n- [ ] `serve` чистит по сроку при старте и раз в час (интервал задаётся тестом)\n- [ ] сессия Claude Code: `end` закрывает без удаления, следующий `start` той же сессии открывает снова, история на\n  месте\n\n**Verify:**\n`docker build --target test -t tts-server:test server && docker run --rm --label owner=claude-code --name claude-tts-server-unit tts-server:test`\n→ `OK`\n\n**Steps:**\n\n- [ ] **Step 1: Failing tests** — по критериям выше; старые тесты, ждущие удаления при закрытии или `text` в событии,\n  меняются по карте.\n- [ ] **Step 2: Implement** — против интерфейса выше; схема — колонка отметки закрытия у `sessions`, миграция\n  существующего файла без потери данных.\n- [ ] **Step 3: Wiki** — страницы из **Wiki**; поднять `verified`.\n- [ ] **Step 4: Verify** — команда выше, вывод в отчёт.\n- [ ] **Step 5: Commit** — файлы задачи, по путям.\n\n```json:metadata\n{\"files\":[\"server/tts_server/store.py\",\"server/tts_server/config.py\",\"server/tts_server/__main__.py\",\"server/tts_server/api.py\",\"server/compose.yaml\",\"server/.env.example\",\"server/tests/\"],\"verifyCommand\":\"docker build --target test -t tts-server:test server && docker run --rm --label owner=claude-code --name claude-tts-server-unit tts-server:test\",\"modelTier\":\"complex\",\"acceptanceCriteria\":[\"после `close_session` сообщения сессии читаются `message()` и `page()`, в журнале `session.closed`, `message.created` сессии остаются\",\"`open_session` закрытой сессии → `True` и `session.opened`; `POST /sessions` в этом случае → 201\",\"`message.created` в журнале и в потоке К3 — без поля `text`\",\"`state()` и `active_sessions()` — без закрытых сессий\",\"`purge` удаляет сообщение старше срока вместе с его `message.created`, сообщение моложе — оставляет; закрытая сессия без сообщений исчезает из базы; активная без сообщений остаётся\",\"`TTS_SERVER_RETENTION_DAYS` и `TTS_SERVER_PAGE_LIMIT`: по умолчанию 30 и 10, неверное значение — выход 2 с именем переменной в stderr; `compose.yaml` и `.env.example` их передают\",\"`serve` чистит по сроку при старте и раз в час (интервал задаётся тестом)\",\"сессия Claude Code: `end` закрывает без удаления, следующий `start` той же сессии открывает снова, история на месте\"]}\n```"
     },
     {
       "id": 1,
       "subject": "Task 2: Маршруты К6",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         0
       ],
@@ -19,7 +19,7 @@
     {
       "id": 2,
       "subject": "Task 3: Модуль плеера server_api",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         1
       ],
@@ -28,7 +28,7 @@
     {
       "id": 3,
       "subject": "Task 4: Приёмка К6 через стык",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         2
       ],

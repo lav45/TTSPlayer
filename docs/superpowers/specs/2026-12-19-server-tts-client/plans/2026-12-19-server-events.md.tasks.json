@@ -4,13 +4,13 @@
     {
       "id": 0,
       "subject": "Task 1: Store — состояние и ожидание",
-      "status": "in_progress",
+      "status": "completed",
       "description": "**Goal:** `Store` отдаёт текущее состояние и ждёт новых событий.\n\n**Files:**\n- Modify: `server/tts_server/store.py`\n- Test: `server/tests/test_store.py` — server-unit —\n  `docker build --target test -t tts-server:test server && docker run --rm tts-server:test`\n\n**Wiki:** docs/wiki/modules/server.md\n\n**Contract:** внутренний интерфейс хранилища, его зовёт маршрут `GET /events` (Task 2)\n\n```\nclass Store:\n    def state(self) -> tuple[list[Event], int]\n        # текущее состояние: для каждой открытой сессии её session.opened, затем message.created её\n        # сообщений; всё — по возрастанию n; второе — последний номер журнала на тот же момент (под одной блокировкой)\n    def wait_after(self, n: int, timeout: float) -> list[Event]\n        # события с номером > n; если их нет — ждёт первое новое не дольше timeout секунд; не дождался — []\n    def wake(self) -> None\n        # будит все wait_after (они возвращают, что есть) — для остановки сервера\n```\n\n**Acceptance Criteria:**\n- [ ] `state()` не содержит закрытых сессий, их сообщений и `session.selected`; номера возрастают; второе значение равно\n  номеру последнего события журнала\n- [ ] `wait_after(n, 5)` возвращает событие, записанное другим потоком через 0,2 с, раньше чем через 1 с\n- [ ] `wait_after(last, 0.2)` без новых событий возвращает `[]` через ~0,2 с; `wake()` прерывает ожидание с таймаутом 5\n  с меньше чем за 1 с\n\n**Verify:** `docker build --target test -t tts-server:test server && docker run --rm tts-server:test` → `OK`\n\n**Steps:**\n\n- [ ] **Step 1: Failing tests** — по критериям выше, на временных файлах; ожидание проверять потоком, не `sleep` в коде.\n- [ ] **Step 2: Implement** — против интерфейса выше; уведомление ждущих — после фиксации транзакции, иначе ждущий\n  прочитает журнал без нового события.\n- [ ] **Step 3: Wiki** — `docs/wiki/modules/server.md`: новые методы; поднять `verified`.\n- [ ] **Step 4: Verify** — команда выше, вывод в отчёт.\n- [ ] **Step 5: Commit** — файлы задачи, по путям.\n\n```json:metadata\n{\"files\":[\"server/tts_server/store.py\",\"server/tests/test_store.py\",\"docs/wiki/modules/server.md\"],\"verifyCommand\":\"docker build --target test -t tts-server:test server && docker run --rm tts-server:test\",\"modelTier\":\"standard\",\"acceptanceCriteria\":[\"`state()` не содержит закрытых сессий, их сообщений и `session.selected`; номера возрастают; второе значение равно номеру последнего события журнала\",\"`wait_after(n, 5)` возвращает событие, записанное другим потоком через 0,2 с, раньше чем через 1 с\",\"`wait_after(last, 0.2)` без новых событий возвращает `[]` через ~0,2 с; `wake()` прерывает ожидание с таймаутом 5 с меньше чем за 1 с\"]}\n```"
     },
     {
       "id": 1,
       "subject": "Task 2: Маршрут GET /events",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         0
       ],
@@ -19,7 +19,7 @@
     {
       "id": 2,
       "subject": "Task 3: Клиентский модуль чтения SSE",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         1
       ],
@@ -28,7 +28,7 @@
     {
       "id": 3,
       "subject": "Task 4: Приёмка через стык в compose",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         2
       ],
