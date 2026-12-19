@@ -197,10 +197,13 @@ class FakePrefs:
     def __init__(self, loaded: Prefs) -> None:
         self.loaded = loaded
         self.save_error: SettingsError | None = None
+        self.load_error: SettingsError | None = None  # SettingsError, которую бросит load()
         self.calls: list[tuple] = []
 
     def load(self) -> Prefs:
         self.calls.append(("load",))
+        if self.load_error is not None:
+            raise self.load_error
         return self.loaded
 
     def save(self, prefs: Prefs) -> None:
@@ -981,6 +984,41 @@ class SettingsScreenTest(unittest.TestCase):
         self.assertEqual([("remove", "aria")], self.tts.changes)
         self.assertEqual(["cora"], [row[0] for row in w.voice_combo.get_model()])
         self.assertEqual(("Скачать", True), self.catalog_view()[0][1:])
+
+    def test_change_finishes_when_settings_file_became_unreadable(self) -> None:
+        """Итог скачивания не читает файл настроек: голоса и каталог запрашиваются заново."""
+        w = self.window
+        self.tts.catalog_list = list(self.CATALOG)
+        self.open_settings()
+        self.catalog_button("bella").clicked()
+        self.prefs.load_error = SettingsError("settings.json повреждён")
+        self.tts.finish_change()
+        self.assertEqual("Голос «bella» скачан", w.settings_status.get_text())
+        self.assertEqual(("Удалить", True), self.catalog_view()[1][1:])
+        self.assertIn("bella", [row[0] for row in w.voice_combo.get_model()])
+
+    def test_removing_selected_voice_says_first_available_sounds_without_error(self) -> None:
+        w = self.window
+        self.tts.catalog_list = list(self.CATALOG)
+        self.tts.voice_list = [Voice("aria", 2, ["ru"]), Voice("cora", 2, ["ru"])]
+        self.prefs.loaded = Prefs(tail=7, voice="aria")
+        self.open_settings()
+        self.catalog_button("aria").clicked()
+        w.remove_dialog.get_widget_for_response(Gtk.ResponseType.ACCEPT).clicked()
+        self.tts.finish_change()
+        self.assertEqual("Голос «aria» удалён — звучит «cora»", w.settings_status.get_text())
+        self.assertEqual(set(), css_classes(w.settings_status))
+        self.assertEqual("cora", w.voice_combo.get_active_id())
+
+    def test_unexpected_failure_of_change_frees_button_and_shows_reason(self) -> None:
+        self.tts.catalog_list = list(self.CATALOG)
+        self.open_settings()
+        self.tts.change_error = RuntimeError("сбой записи")
+        self.catalog_button("bella").clicked()
+        self.tts.finish_change()
+        self.assertEqual(("Скачать", True), self.catalog_view()[1][1:])
+        self.assertIn("сбой записи", self.window.settings_status.get_text())
+        self.assertEqual({"error"}, css_classes(self.window.settings_status))
 
     def test_remove_cancelled_removes_nothing(self) -> None:
         self.tts.catalog_list = list(self.CATALOG)

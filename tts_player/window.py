@@ -20,15 +20,15 @@ except (ValueError, ImportError):
 from tts_player.media_keys import MediaKeys  # noqa: E402
 from tts_player.model import Message, SpeechVoice  # noqa: E402
 from tts_player.player import PlayerState  # noqa: E402
-from tts_player.player_settings import PlayerSettings, Prefs  # noqa: E402
+from tts_player.player_settings import PlayerSettings  # noqa: E402
 from tts_player.settings_error import SettingsError  # noqa: E402
 from tts_player.synthesizer import pick_voice  # noqa: E402
 from tts_player.text_speaker import (MARKED_STATUSES, SOUNDING_STATUSES,  # noqa: E402
                                      TextSpeaker, TextState)
 from tts_player.tts_client import CatalogVoice, TtsClient, TtsError, Voice  # noqa: E402
 from tts_player.view import (CatalogRow, MessageRow, SessionRow, catalog_rows,  # noqa: E402
-                             dragged_rows, drop_gap, gap_row, play_pause_enabled, play_pause_label, position_label,
-                             stop_enabled, text_play_enabled,
+                             dragged_rows, drop_gap, gap_row, play_pause_enabled,
+                             play_pause_label, position_label, stop_enabled, text_play_enabled,
                              text_play_pause_label, text_position_label, tree_rows)
 
 log = logging.getLogger(__name__)
@@ -50,6 +50,7 @@ REMOVE_SESSION_ACCEPT = "Удалить"
 TEXT_SCREEN_TITLE = "Озвучка текста"  # заголовок экрана "text"
 SAVED_TEXT = "Настройки сохранены"
 VOICE_MISSING_TEXT = "Голоса «{chosen}» нет в TTS сервисе — звучит «{voice}»"
+VOICE_REMOVED_USING_TEXT = "Голос «{chosen}» удалён — звучит «{voice}»"
 VOICES_FAILED_TEXT = "Голоса TTS сервиса не получены: {error}"
 CATALOG_TITLE = "Голоса в каталоге"
 CATALOG_FAILED_TEXT = "Каталог голосов не получен: {error}"
@@ -64,6 +65,7 @@ REMOVE_VOICE_QUESTION = "Удалить голос «{id}»?"
 REMOVE_VOICE_DETAIL = "Голос будет удалён из TTS сервиса; скачать его можно будет заново."
 STATUS_SUCCESS = "success"
 STATUS_ERROR = "error"
+STATUS_NOTE = "note"  # пояснение без успеха и без ошибки
 STATUS_BAR = "bar"  # полоса во всю ширину окна у нижнего края
 SCREEN_MARGIN = 12
 TEXT_PADDING = 8  # текст в поле «Озвучка текста» не прижат к рамке
@@ -82,8 +84,9 @@ SPEAKING_TAG = "speaking"
 SPEAKING_MARGIN = 0.2
 SPEAKING_ALPHA = 0.3
 STATUS_CSS = b"""
-label.success, label.error { padding: 6px 8px; border-radius: 4px; }
+label.success, label.error, label.note { padding: 6px 8px; border-radius: 4px; }
 label.success { background-color: alpha(#2e7d32, 0.25); border: 1px solid alpha(#2e7d32, 0.4); }
+label.note { background-color: alpha(#808080, 0.25); border: 1px solid alpha(#808080, 0.4); }
 label.error { color: #ffffff; background-color: #c62828; border: 1px solid #8e0000; }
 label.bar { padding: 3px 12px; border-radius: 0; border-width: 1px 0 0 0; }
 """
@@ -424,14 +427,14 @@ class PlayerWindow(Gtk.Window):
     def _on_catalog_action(self, row: CatalogRow) -> None:
         if row.installed:
             self._confirm_removal(REMOVE_VOICE_QUESTION.format(id=row.id), REMOVE_VOICE_DETAIL,
-                                  lambda: self._change_voice(row.id, REMOVING_ACTION, self._tts.remove,
+                                  lambda: self._change_voice(row.id, REMOVING_ACTION, self._tts.remove, True,
                                                              VOICE_REMOVED_TEXT, REMOVE_FAILED_TEXT))
         else:
-            self._change_voice(row.id, DOWNLOADING_ACTION, self._tts.install,
+            self._change_voice(row.id, DOWNLOADING_ACTION, self._tts.install, False,
                                VOICE_DOWNLOADED_TEXT, DOWNLOAD_FAILED_TEXT)
 
     def _change_voice(self, voice_id: str, busy_label: str, command: Callable[[str], None],
-                      done_text: str, failed_text: str) -> None:
+                      removing: bool, done_text: str, failed_text: str) -> None:
         """Скачать или удалить голос в фоне: кнопка занята, окно живо; итог — в блоке внизу, затем
         списки голосов и каталога заново."""
         self._changing[voice_id] = busy_label
@@ -443,7 +446,7 @@ class PlayerWindow(Gtk.Window):
                 self._show_status(failed_text.format(id=voice_id, error=result), STATUS_ERROR)
             else:
                 self._show_status(done_text.format(id=voice_id), STATUS_SUCCESS)
-            self._request_voices(self._form_prefs())
+            self._request_voices(self._chosen_voice(), voice_id if removing else None)
             self._request_catalog()
 
         self._ask_service(f"change {voice_id}", lambda: command(voice_id), show)
@@ -612,7 +615,7 @@ class PlayerWindow(Gtk.Window):
         self._fill_combo(self.voice_combo, [loaded_prefs.voice], loaded_prefs.voice)
         self._fill_combo(self.speaker_combo, [str(loaded_prefs.speaker)], str(loaded_prefs.speaker))
         self._fill_combo(self.lang_combo, [loaded_prefs.lang], loaded_prefs.lang)
-        self._request_voices(loaded_prefs)
+        self._request_voices(loaded_prefs.speech_voice, None)
         self._catalog = []
         self._show_catalog_rows()
         self._request_catalog()
@@ -654,6 +657,9 @@ class PlayerWindow(Gtk.Window):
                 result = work()
             except TtsError as error:
                 result = error
+            except Exception as error:  # поток не умирает молча: окно покажет причину
+                log.exception("запрос %s к TTS сервису", kind)
+                result = TtsError(f"{type(error).__name__}: {error}")
             GLib.idle_add(self._deliver, kind, request, show, result)
 
         threading.Thread(target=fetch, name=kind, daemon=True).start()
@@ -668,9 +674,11 @@ class PlayerWindow(Gtk.Window):
         for kind in self._requests:
             self._requests[kind] += 1
 
-    def _request_voices(self, prefs: Prefs) -> None:
-        """TtsClient.voices в фоне, ответ — в _show_voices."""
-        self._ask_service("voices", self._tts.voices, lambda result: self._show_voices(prefs, result))
+    def _request_voices(self, wanted: SpeechVoice, removed: str | None) -> None:
+        """TtsClient.voices в фоне, ответ — в _show_voices. removed — голос, который только что
+        удалили, или None."""
+        self._ask_service("voices", self._tts.voices,
+                          lambda result: self._show_voices(wanted, removed, result))
 
     def _request_catalog(self) -> None:
         self._ask_service("catalog", self._tts.catalog, self._show_catalog)
@@ -683,27 +691,33 @@ class PlayerWindow(Gtk.Window):
         self._catalog = result
         self._show_catalog_rows()
 
-    def _form_prefs(self) -> Prefs:
-        """Настройки файла с голосом, говорящим и языком, что выбраны на экране сейчас."""
-        return replace(self._prefs.load(), voice=self.voice_combo.get_active_id(),
-                       speaker=int(self.speaker_combo.get_active_id()),
-                       lang=self.lang_combo.get_active_id())
+    def _chosen_voice(self) -> SpeechVoice:
+        """Голос, говорящий, язык и скорость, что выбраны на экране сейчас."""
+        return SpeechVoice(self.voice_combo.get_active_id(), int(self.speaker_combo.get_active_id()),
+                           self.lang_combo.get_active_id(), self.speed_spin.get_value())
 
-    def _show_voices(self, prefs: Prefs, result: list[Voice] | TtsError) -> None:
-        """Голоса сервиса — в список; голоса настроек нет — выбран тот, которым звучит синтез
-        (pick_voice), и строка об этом. Сбой — строка ошибки, в списке остаётся голос настроек."""
+    def _show_voices(self, wanted: SpeechVoice, removed: str | None,
+                     result: list[Voice] | TtsError) -> None:
+        """Голоса сервиса — в список; нужного голоса нет — выбран тот, которым звучит синтез
+        (pick_voice), и строка об этом: красная, а если нужный голос только что удалили, —
+        пояснение. Сбой — строка ошибки, в списке остаётся прежний голос."""
         try:
             if isinstance(result, TtsError):
                 raise result
-            chosen = pick_voice(result, prefs.speech_voice)
+            chosen = pick_voice(result, wanted)
         except TtsError as error:
             self._show_status(VOICES_FAILED_TEXT.format(error=error), STATUS_ERROR)
             return
         self._voices = result
         self._fill_combo(self.voice_combo, [voice.id for voice in result], chosen.voice)
         self._fill_speech(next(v for v in result if v.id == chosen.voice), chosen.speaker, chosen.lang)
-        if chosen.voice != prefs.voice:
-            self._show_status(VOICE_MISSING_TEXT.format(chosen=prefs.voice, voice=chosen.voice),
+        if chosen.voice == wanted.voice:
+            return
+        if wanted.voice == removed:
+            self._show_status(VOICE_REMOVED_USING_TEXT.format(chosen=wanted.voice, voice=chosen.voice),
+                              STATUS_NOTE)
+        else:
+            self._show_status(VOICE_MISSING_TEXT.format(chosen=wanted.voice, voice=chosen.voice),
                               STATUS_ERROR)
 
     def _save_settings(self) -> None:
@@ -738,7 +752,7 @@ class PlayerWindow(Gtk.Window):
 
     def _clear_status_classes(self) -> Gtk.StyleContext:
         context = self.settings_status.get_style_context()
-        for name in (STATUS_SUCCESS, STATUS_ERROR):
+        for name in (STATUS_SUCCESS, STATUS_ERROR, STATUS_NOTE):
             context.remove_class(name)
         return context
 

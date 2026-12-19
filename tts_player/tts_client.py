@@ -15,6 +15,8 @@ from tts_player.server_address import parse_server_address
 from tts_player.server_api import ServerApi, error_text
 
 DEFAULT_TIMEOUT = 60.0
+DOWNLOAD_DEADLINE = 600.0  # с: дольше сервис не качает голос с GitHub (tts_service.catalog.DOWNLOAD_DEADLINE)
+INSTALL_TIMEOUT = DOWNLOAD_DEADLINE + 30.0  # install ждёт ответа чуть дольше, чем сервис качает
 JSON = "application/json"
 WAV_MAGIC = (b"RIFF", b"WAVE")  # (байты 0–3, байты 8–11) любого WAV
 
@@ -62,7 +64,7 @@ class TtsClient:
             return [self.catalog_voice(item) for item in self.list_of(self.request_json("GET", "/voices/catalog"))]
 
     def install(self, voice_id: str) -> None:
-        self.request("POST", self.voice_path(voice_id))
+        self.request("POST", self.voice_path(voice_id), timeout=INSTALL_TIMEOUT)
 
     def remove(self, voice_id: str) -> None:
         self.request("DELETE", self.voice_path(voice_id))
@@ -106,17 +108,19 @@ class TtsClient:
         except ValueError as error:
             raise TtsError(f"сервис {self.url}: ответ на {path} не JSON: {error}") from error
 
-    def request(self, method: str, path: str, fields: dict | None = None) -> bytes:
-        """Тело ответа 2xx; любой другой исход — TtsError."""
+    def request(self, method: str, path: str, fields: dict | None = None, *,
+                timeout: float | None = None) -> bytes:
+        """Тело ответа 2xx; любой другой исход — TtsError. timeout — свой, иначе — клиента."""
+        timeout = self.timeout if timeout is None else timeout
         payload = None if fields is None else json.dumps(fields, ensure_ascii=False).encode()
         headers = {} if payload is None else {"Content-Type": JSON}
-        connection = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
+        connection = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
         try:
             connection.request(method, path, payload, headers)
             response = connection.getresponse()
             body = response.read()
         except TimeoutError as error:
-            raise TtsError(f"сервис {self.url}: тайм-аут {self.timeout} с на {method} {path}") from error
+            raise TtsError(f"сервис {self.url}: тайм-аут {timeout} с на {method} {path}") from error
         except (http.client.HTTPException, ConnectionResetError) as error:
             raise TtsError(f"сервис {self.url} оборвал соединение на {method} {path}: {error!r}") from error
         except OSError as error:

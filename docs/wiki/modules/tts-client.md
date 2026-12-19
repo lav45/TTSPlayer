@@ -8,7 +8,7 @@ sources:
   - resource: ../../../tts_player/server_address.py
   - resource: ../../../tests/test_tts_client.py
   - resource: ../../../tests/test_speech_text.py
-verified: 2026-12-19T14:17:38Z
+verified: 2026-12-19T15:15:56Z
 ---
 
 # Клиент TTS сервиса К5 и подготовка текста
@@ -29,8 +29,9 @@ verified: 2026-12-19T14:17:38Z
 | `remove(voice_id)`                              | `DELETE /voices/{id}` | `None` (204)                               |
 
 `synthesize` шлёт JSON `{text, voice, speaker, speed, lang}`; ответ без заголовка WAV (`RIFF`…`WAVE`) — ошибка.
-`voice_id` в пути кодируется целиком. Лишние поля ответа игнорируются, тип каждого проверяется (`speakers` и `bytes` —
-целые, не `true`; `langs` — список строк; `installed` — булево).
+`install` ждёт ответа `INSTALL_TIMEOUT` (630 с): сервис качает голос с GitHub до `DOWNLOAD_DEADLINE` (600 с), остальные
+запросы — `timeout` клиента. `voice_id` в пути кодируется целиком. Лишние поля ответа игнорируются, тип каждого
+проверяется (`speakers` и `bytes` — целые, не `true`; `langs` — список строк; `installed` — булево).
 
 ## Ошибки
 
