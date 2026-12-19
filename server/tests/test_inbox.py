@@ -18,8 +18,10 @@ import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 import tts_server
+from tts_server import inbox as inbox_module
 from tts_server.inbox import Inbox, Stopped
 from tts_server.store import Store
 
@@ -165,6 +167,7 @@ def failing_store(prefixes, fails):
 
 class BrokenDatabaseTest(InboxTestCase):
     def test_result_not_recorded_is_reported_and_session_goes_on(self):
+        self.enterContext(mock.patch.object(inbox_module, "RESULT_RETRY", 0.01))
         broken = failing_store(("DELETE FROM inbox", "UPDATE inbox"), None)
         inbox = self.open_inbox(store_class=broken)
         inbox.accept("stop", {"session_id": "s1", "n": 0})
@@ -180,7 +183,31 @@ class BrokenDatabaseTest(InboxTestCase):
             stopper.join(WAIT)
 
         self.assertFalse(stopper.is_alive(), "stop() не вернулся")
-        self.assertEqual(2, stderr.getvalue().count("итог разбора не записан"), stderr.getvalue())
+        # вторая запись к остановке ещё в паузе повтора: остановка её прерывает, запись остаётся до запуска
+        self.assertIn("запись 1 (stop, сессия 's1'): итог разбора не записан", stderr.getvalue())
+
+    def test_transient_failure_recording_result_is_retried_not_marked_failed(self):
+        """«database is locked» при записи итога: запись не помечается упавшей, итог записывается повтором; следующая
+        запись сессии ждёт его."""
+        inbox = self.open_inbox(self.writing, store_class=failing_store(("DELETE FROM inbox",), 1))
+        inbox.accept("stop", {"session_id": "s1", "n": 0})
+        inbox.accept("stop", {"session_id": "s1", "n": 1})
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            inbox.start()
+
+            self.assertEqual([("stop", 0), ("write", 0), ("write", 0), ("stop", 1), ("write", 1)],
+                             [self.next_call() for _ in range(5)])
+            inbox.stop()
+
+        self.assertIn("database is locked", stderr.getvalue())
+        self.assertEqual([], self.pending())
+        with contextlib.closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(0, db.execute("SELECT COUNT(*) FROM inbox").fetchone()[0])
+
+    def writing(self, event, data, stopping):
+        self.record(event, data, stopping)
+        return lambda: self.calls.put(("write", data["n"]))
 
     def test_queue_read_failure_is_reported_and_retried(self):
         inbox = self.open_inbox(store_class=failing_store(("SELECT id, event",), 1))

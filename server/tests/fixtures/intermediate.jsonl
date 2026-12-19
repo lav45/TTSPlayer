@@ -1,0 +1,4 @@
+{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"sig-real"}]}}
+{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"Смотрю файлы, где читается конфиг."}]}}
+{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"toolu_b1","name":"Bash","input":{"command":"rg config"}}]}}
+{"type":"user","promptId":"p1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_b1","content":"src/config.py"}]}}

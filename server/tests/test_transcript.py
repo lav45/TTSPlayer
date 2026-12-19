@@ -1,0 +1,207 @@
+"""Разбор transcript (TranscriptReader): место прочитанного в базе хранилища, текст ассистента без повторов ответа Stop.
+Transcript собирается из образцов tests/fixtures/ — строк в форме, которую пишет Claude Code."""
+
+import contextlib
+import io
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from tts_server.store import Store
+from tts_server.transcript import TranscriptReader
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+class Transcript:
+    """Файл transcript во временном каталоге; append дописывает строки образцов по порядку."""
+
+    def __init__(self, root: Path) -> None:
+        self.path = root / "session.jsonl"
+        self.path.touch()
+
+    def append(self, *fixtures: str) -> None:
+        with open(self.path, "a", encoding="utf-8") as out:
+            for name in fixtures:
+                out.write((FIXTURES / f"{name}.jsonl").read_text(encoding="utf-8"))
+
+
+class TranscriptTestCase(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.database = self.root / "server.db"
+        self.transcript = Transcript(self.root)
+        self.reader = self.open_reader()
+
+    def open_reader(self):
+        store = Store(self.database)
+        self.addCleanup(store.close)
+        return TranscriptReader(store)
+
+    def new_text(self, reader=None):
+        return (reader or self.reader).new_text("s1", str(self.transcript.path))
+
+
+class NewTextTest(TranscriptTestCase):
+    def test_text_after_last_read_place_once(self):
+        self.transcript.append("prompt", "intermediate")
+
+        self.assertEqual(["Смотрю файлы, где читается конфиг.", ""], [self.new_text(), self.new_text()])
+
+    def test_prose_stored_as_signed_thinking_beside_redacted_reasoning_is_read(self):
+        """Claude Code 2.1.278+ иногда хранит текст перед вызовом инструмента как короткий thinking с подписью рядом с
+        пустым (скрытым) рассуждением: этот блок пользователь и видел."""
+        self.transcript.append("prompt", "summary")
+
+        self.assertEqual("Проверяю, кто зовёт load_config.", self.new_text())
+
+    def test_line_being_written_is_read_once_complete(self):
+        self.transcript.append("prompt")
+        line = (FIXTURES / "intermediate.jsonl").read_bytes().splitlines(keepends=True)[1]
+        with open(self.transcript.path, "ab") as out:
+            out.write(line[:20])
+
+        first = self.new_text()
+        with open(self.transcript.path, "ab") as out:
+            out.write(line[20:])
+
+        self.assertEqual(["", "Смотрю файлы, где читается конфиг."], [first, self.new_text()])
+
+    def test_missing_transcript_gives_no_text_and_stderr_line(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            text = self.reader.new_text("s1", str(self.root / "missing.jsonl"))
+
+        self.assertEqual("", text)
+        self.assertIn("missing.jsonl", stderr.getvalue())
+
+    def test_place_survives_restart(self):
+        """Перезапуск сервера с той же базой: прочитанное не повторяется, непрочитанное не теряется."""
+        self.transcript.append("prompt", "intermediate")
+        self.new_text()
+        self.transcript.append("question-text")
+
+        self.assertEqual("Конфиг читается в двух местах.", self.new_text(self.open_reader()))
+
+    def test_transcript_shorter_than_place_is_read_from_start(self):
+        """Файл под тем же именем стал короче места прочитанного — это другой transcript (форк: сброс watermark)."""
+        self.transcript.append("prompt", "intermediate", "question-text")
+        self.new_text()
+        self.transcript.path.write_text("")
+        self.transcript.append("prompt", "reply")
+
+        self.assertEqual("Готово: конфиг читается только в config.py.", self.new_text())
+
+
+REPLY = "Готово: конфиг читается только в config.py."
+
+
+class NoteReplyTest(TranscriptTestCase):
+    """Ответ Stop из last_assistant_message: Claude Code (2.1.286+) пишет его строку в transcript уже после хука."""
+
+    def note(self, prompt_id="p1", text=REPLY, reader=None):
+        return (reader or self.reader).note_reply("s1", str(self.transcript.path), prompt_id, text)
+
+    def test_second_stop_of_same_turn_is_a_repeat(self):
+        self.assertEqual([True, False], [self.note(), self.note()])
+
+    def test_same_words_in_another_turn_are_a_new_reply(self):
+        self.assertEqual([True, True], [self.note("p1"), self.note("p2")])
+
+    def test_reply_line_landing_later_is_not_read_again(self):
+        self.transcript.append("prompt", "intermediate")
+        self.new_text()
+        self.note()
+
+        self.transcript.append("reply")
+
+        self.assertEqual("", self.new_text())
+
+    def test_unread_text_before_landed_reply_is_read_without_it(self):
+        self.transcript.append("prompt")
+        self.new_text()
+        self.note()
+
+        self.transcript.append("intermediate", "reply")
+
+        self.assertEqual("Смотрю файлы, где читается конфиг.", self.new_text())
+
+    def test_reply_of_several_blocks_noted_by_last_block_gives_blocks_before_it(self):
+        """Финальное сообщение из нескольких блоков приходит в last_assistant_message последним блоком."""
+        self.transcript.append("prompt")
+        self.new_text()
+        self.note(text="Итог: всё зелёное.")
+
+        self.transcript.append("reply-blocks")
+
+        self.assertEqual(["Сначала прогнал тесты.", ""], [self.new_text(), self.new_text()])
+
+    def test_reply_landing_right_after_next_prompt_is_not_read_again(self):
+        """Claude Code уже писал строку Stop после следующего запроса (2.1.286): первое сообщение после запроса, равное
+        ответу целиком, — этот ответ."""
+        self.transcript.append("prompt")
+        self.new_text()
+        self.note()
+
+        self.transcript.append("next-prompt", "reply")
+
+        self.assertEqual("", self.new_text())
+
+    def test_reply_that_never_landed_before_next_turn_does_not_hide_same_words_later(self):
+        self.transcript.append("prompt")
+        self.new_text()
+        self.note()
+        self.transcript.append("next-prompt", "intermediate")
+        self.new_text()
+
+        self.transcript.append("next-reply")
+
+        self.assertEqual(REPLY, self.new_text())
+
+    def test_reply_already_read_in_its_turn_is_a_repeat(self):
+        """Строка ответа легла и прочитана раньше Stop (post-tool-use субагента несёт transcript родителя)."""
+        self.transcript.append("prompt", "intermediate", "reply")
+        self.new_text()
+
+        self.assertFalse(self.note())
+
+    def test_noted_reply_survives_restart(self):
+        self.transcript.append("prompt")
+        self.new_text()
+        self.note()
+
+        restarted = self.open_reader()
+        self.transcript.append("reply")
+
+        self.assertEqual(["", False], [self.new_text(restarted), self.note(reader=restarted)])
+
+
+
+class NewReplyTest(TranscriptTestCase):
+    """Stop без last_assistant_message (Claude Code до 2.1.47): ответ — последнее непрочитанное сообщение."""
+
+    def new_reply(self):
+        return self.reader.new_reply("s1", str(self.transcript.path))
+
+    def test_last_unread_message_is_reply_and_earlier_are_text_before_it(self):
+        self.transcript.append("prompt")
+        self.new_text()
+        self.transcript.append("intermediate", "question-text", "reply")
+
+        self.assertEqual(
+            [("Смотрю файлы, где читается конфиг.\n\nКонфиг читается в двух местах.", REPLY), ("", "")],
+            [self.new_reply(), self.new_reply()],
+        )
+
+    def test_transcript_never_read_gives_only_its_last_message(self):
+        """Ничего ещё не прочитано: весь transcript — история сессии, ответ — его последнее сообщение (форк)."""
+        self.transcript.append("prompt", "intermediate", "reply")
+
+        self.assertEqual(("", REPLY), self.new_reply())
+
+
+if __name__ == "__main__":
+    unittest.main()

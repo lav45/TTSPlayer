@@ -1,19 +1,15 @@
 ---
 type: Module
 title: "Сервер: хранилище и журнал событий"
-description: "tts_server: хранилище Store, приём хуков Claude Code К1, маршруты К2, поток событий К3, окружение и запуск serve."
+description: "tts_server: хранилище Store, маршруты К2, поток событий К3, окружение и запуск serve."
 sources:
   - resource: ../../../server/tts_server/store.py
   - resource: ../../../server/tts_server/api.py
-  - resource: ../../../server/tts_server/inbox.py
-  - resource: ../../../server/tts_server/claude_code.py
   - resource: ../../../server/tts_server/config.py
   - resource: ../../../server/tts_server/__main__.py
   - resource: ../../../server/tests/test_store.py
   - resource: ../../../server/tests/test_api.py
   - resource: ../../../server/tests/test_events.py
-  - resource: ../../../server/tests/test_inbox.py
-  - resource: ../../../server/tests/test_claude_code.py
   - resource: ../../../server/tests/test_config.py
   - resource: ../../../server/tests/test_service.py
   - resource: ../../../server/Dockerfile
@@ -21,7 +17,7 @@ sources:
   - resource: ../../../server/.env.example
   - resource: ../../../server/systemd/tts-server-service
   - resource: ../../../server/systemd/tts-server.service
-verified: 2026-12-19T11:41:00Z
+verified: 2026-12-19T11:55:18Z
 ---
 
 # Сервер: хранилище и журнал событий
@@ -38,8 +34,8 @@ verified: 2026-12-19T11:41:00Z
 `transaction()` — контекст одной транзакции, отдаёт соединение sqlite: операции `Store`, которые поток зовёт внутри
 блока, становятся её частью (блокировка повторная, `BEGIN` и `COMMIT` — только у внешнего блока), запросы через
 соединение — тоже; всё фиксируется или откатывается вместе. Соединение — только внутри блока. Так своими таблицами в той
-же базе пользуется входящая таблица хуков. Сервер сам ничего не удаляет: сообщения и сессия уходят только с
-`close_session`.
+же базе пользуются входящая таблица хуков и разбор transcript. Сервер сам ничего не удаляет: сообщения и сессия уходят
+только с `close_session`.
 
 - `open_session(session_id, cwd, harness)` — `True`, если сессия создана; уже была — `False`, без события.
 - `add_message(session_id, kind, text)` — номер сообщения; незнакомая сессия сначала открывается (`cwd` — `None`,
@@ -88,56 +84,8 @@ verified: 2026-12-19T11:41:00Z
 
 ## Хуки Claude Code К1
 
-`POST /claude-code/{event}`, тело — JSON хука Claude Code как есть. `event` — из `claude_code.EVENTS`: `start`, `end`,
-`prompt`, `stop`, `post-tool-use`, `pre-tool-use`. Ответ 202 без тела — запись уже во входящей таблице; 400 —
-неизвестное событие или тело не JSON-объект, таблица не меняется; 503 — сервер останавливается, запись не принята.
-Ошибки — как у К2, `{"error": …}`.
-
-### Входящая таблица и разборщик
-
-`inbox.Inbox(store, handle)` держит таблицу `inbox` в базе хранилища, все её запросы — в `Store.transaction()`: `id` —
-порядок прихода, `event`, `session_id` из тела (нет строки — пусто), `body`, `failed`. `accept(event, fields)`
-возвращается после записи — маршрут отвечает 202 только после неё, и запись переживает убитый сразу после ответа сервер.
-
-Разборщик (`start()`) отдаёт записи обработчику `handle(event, data, stopping)` по порядку прихода, по одной на сессию:
-следующая запись сессии ждёт конца предыдущей, записи других сессий разбираются параллельно, каждая в своём потоке.
-Обработчик решает и ждёт вне транзакции и возвращает запись в хранилище (`Write` — вызов операций `Store`) или `None`;
-эта запись и удаление записи из таблицы — одна транзакция, после убитого между ними сервера разбор не повторяется
-наполовину. Итог записи:
-
-| Обработчик                                     | Запись                                                                                   |
-|------------------------------------------------|------------------------------------------------------------------------------------------|
-| вернул запись или `None`                       | запись выполнена, запись таблицы удалена                                                 |
-| бросил исключение (или его запись в хранилище) | `failed` — причина, строка `inbox: запись … не разобрана: …` в stderr; больше не берётся |
-| бросил `inbox.Stopped`                         | остаётся неразобранной, разбирается после следующего запуска                             |
-
-`stop()`: новые записи не принимаются (`accept` бросает `Stopped`), флаг `stopping` взведён — обработчик, который ждёт,
-прерывается `Stopped`; остановка ждёт конца начатых разборов, хранилище не закрывает. Неразобранные записи остаются в
-таблице, запуск продолжает с них.
-
-Сбой базы: не записался итог разбора (удаление или пометка) — строка `inbox: … итог разбора не записан …` в stderr,
-запись до перезапуска не берётся (иначе разбор повторялся бы без конца), следующие записи сессии идут дальше; не
-прочиталась очередь — строка в stderr и повтор через `DISPATCH_RETRY` (1 с).
-
-### Разбор событий
-
-`claude_code.ClaudeCode(store).handle` — обработчик разборщика: ждёт `is_typed` и возвращает операцию `Store` из таблицы
-ниже. Нет `session_id` непустой строкой — `HookError` (запись помечается упавшей).
-
-| event                           | Операция `Store`                                                                            |
-|---------------------------------|---------------------------------------------------------------------------------------------|
-| `start`                         | `open_session(session_id, cwd, "claude-code")` → `session.opened`                           |
-| `end`                           | `close_session` → `session.closed`                                                          |
-| `prompt`                        | `select_session` → `session.selected`, только если `is_typed`                               |
-| `stop`                          | `add_message(session_id, "reply", last_assistant_message)`; пустой или из пробелов — ничего |
-| `post-tool-use`, `pre-tool-use` | ничего (`None`): запись принимается и удаляется без событий                                 |
-
-`is_typed(data, stopping, wait)` — текст ввёл человек, а не Claude Code (уведомление задачи, сообщение другой сессии или
-субагента, пробуждение `/loop`, продолжение после лимита). Признаки по порядку: поле `source` (`user` — ввод); запись
-запроса в transcript по `transcript_path` (`transcript_prompt_kind`: запись `user` с `promptId` входа или `attachment`
-`queued_command` с началом текста; `origin.kind` или `turnOrigin` `human` — ввод), её ждут до `PROMPT_WAIT` (3 с) с
-паузой `PROMPT_POLL`; записи нет — служебным считается текст с началом из `SYSTEM_PROMPT_STARTS`. Остановка во время
-ожидания — `Stopped`: запрос разбирается после запуска.
+`POST /claude-code/{event}`, входящая таблица, разборщик и разбор transcript — [приём хуков Claude Code
+К1](server/claude-code-hooks.md).
 
 ## Поток событий К3
 
@@ -194,14 +142,11 @@ SIGINT (открытые потоки событий кончаются, зат�
 
 `server/tests/`: `test_store.py` — на временных файлах; `test_api.py` — маршруты на сервере в процессе теста (свободный
 порт, временное хранилище); `test_events.py` — `GET /events` на таком же сервере, поток читается `http.client`,
-`ping_interval` сервера тест уменьшает; `test_claude_code.py` — `POST /claude-code/{event}` на таком же сервере с
-запущенным разборщиком (разбор ждётся по событиям хранилища) и правило `is_typed`, перенесённое из
-`tests/test_player_hook.py`; `test_inbox.py` — порядок разбора, упавшие и прерванные записи на `Inbox` с обработчиком
-теста и процесс `serve` (запись после SIGKILL и SIGTERM разбирается при следующем запуске); `test_config.py` — окружение
-и процесс `serve` (вывод, коды выхода, SIGTERM, в том числе при открытом потоке событий); `test_service.py` — usage и
-выход 2 `tts-server-service`. Запуск в контейнере `python:3.15-slim` из каталога `server`:
-`python3 -I -m unittest discover -s tests -t .` (`-t .` нужен: режим `-I` не кладёт каталог пакета в путь импорта). В
-образе то же делает стадия `test`:
+`ping_interval` сервера тест уменьшает; тесты приёма хуков — [приём хуков Claude Code
+К1](server/claude-code-hooks.md#тесты); `test_config.py` — окружение и процесс `serve` (вывод, коды выхода, SIGTERM, в
+том числе при открытом потоке событий); `test_service.py` — usage и выход 2 `tts-server-service`. Запуск в контейнере
+`python:3.15-slim` из каталога `server`: `python3 -I -m unittest discover -s tests -t .` (`-t .` нужен: режим `-I` не
+кладёт каталог пакета в путь импорта). В образе то же делает стадия `test`:
 `docker build --target test -t tts-server:test server && docker run --rm tts-server:test`.
 
 ## Образ и установка

@@ -4,10 +4,12 @@
 прихода, по одной на сессию: следующая запись сессии ждёт, пока разбирается предыдущая, другие сессии не ждут.
 Обработчик решает (и может ждать), запись в хранилище, которую он вернул, и удаление записи из таблицы — одна
 транзакция Store. Упавшая запись помечается (`failed` — причина) и больше не разбирается, причина — строкой в stderr.
+База занята или сбоит (`sqlite3.OperationalError`) при записи итога — запись не упала: итог записывается повтором.
 Остановка не теряет записей: неразобранные и прерванные (`Stopped`) остаются и разбираются после запуска.
 """
 
 import json
+import sqlite3
 import sys
 import threading
 from collections.abc import Callable
@@ -26,6 +28,10 @@ CREATE TABLE IF NOT EXISTS inbox (
 """
 # Очередь не прочиталась (сбой базы) — разборщик пробует снова через столько секунд
 DISPATCH_RETRY = 1.0
+# Итог разбора не записался из-за базы (OperationalError: «database is locked») — столько попыток через столько секунд;
+# не записался и после них — запись до перезапуска не берётся
+RESULT_ATTEMPTS = 3
+RESULT_RETRY = 1.0
 
 
 class Stopped(Exception):
@@ -139,19 +145,36 @@ class Inbox:
                 self._changed.notify_all()
 
     def _finish(self, record: Record) -> None:
-        """Разбор записи: запись в хранилище и удаление из таблицы — одна транзакция; сбой — пометка `failed`."""
+        """Разбор записи: запись в хранилище и удаление из таблицы — одна транзакция; сбой — пометка `failed`, кроме сбоя
+        базы (OperationalError) — он наружу: итог не записан, пометка тоже не записалась бы."""
         try:
             write = self._handle(record.event, json.loads(record.body), self._stopping)
-            with self._store.transaction() as db:
-                if write is not None:
-                    write()
-                db.execute("DELETE FROM inbox WHERE id = ?", (record.id,))
+            self._record(record, write)
         except Stopped:
             return
+        except sqlite3.OperationalError:
+            raise
         except Exception as error:
             _report(f"{_title(record)} не разобрана: {_reason(error)}")
             with self._store.transaction() as db:
                 db.execute("UPDATE inbox SET failed = ? WHERE id = ?", (_reason(error), record.id))
+
+    def _record(self, record: Record, write: Write | None) -> None:
+        """Запись в хранилище и удаление записи из таблицы — одна транзакция. OperationalError — повтор через
+        RESULT_RETRY, последней попытки — наружу; остановка во время паузы — Stopped, запись остаётся."""
+        for attempt in range(1, RESULT_ATTEMPTS + 1):
+            try:
+                with self._store.transaction() as db:
+                    if write is not None:
+                        write()
+                    db.execute("DELETE FROM inbox WHERE id = ?", (record.id,))
+                return
+            except sqlite3.OperationalError as error:
+                if attempt == RESULT_ATTEMPTS:
+                    raise
+                _report(f"{_title(record)}: база не записала итог, повтор через {RESULT_RETRY:g} с: {_reason(error)}")
+                if self._stopping.wait(RESULT_RETRY):
+                    raise Stopped
 
 
 def _title(record: Record) -> str:

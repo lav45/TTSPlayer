@@ -1,6 +1,8 @@
 """Приём хуков Claude Code (`POST /claude-code/{event}`) и их разбор в операции хранилища — на сервере в процессе
 теста; ожидание разбора — по событиям хранилища."""
 
+import contextlib
+import io
 import json
 import sqlite3
 import tempfile
@@ -10,7 +12,9 @@ import unittest
 from pathlib import Path
 
 from tests.test_api import ApiTestCase
-from tts_server.claude_code import ClaudeCode, HookError, is_typed
+from tests.test_transcript import REPLY, Transcript
+from tts_server.claude_code import ClaudeCode, HookError, is_typed, questions_text, wait_for_tool_use
+from tts_server.inbox import Stopped
 
 # Сколько тест ждёт событие разбора, с
 WAIT = 5
@@ -57,7 +61,10 @@ class StopTest(ClaudeCodeTestCase):
     def test_stop_writes_reply_with_last_assistant_message(self):
         self.hook("start", {"session_id": "s1", "cwd": "/proj"})
 
-        status, _ = self.hook("stop", {"session_id": "s1", "last_assistant_message": "Готово."})
+        # без transcript_path текста перед ответом нет — строка в stderr
+        with contextlib.redirect_stderr(io.StringIO()):
+            status, _ = self.hook("stop", {"session_id": "s1", "last_assistant_message": "Готово."})
+            self.wait_for("message.created")
 
         self.assertEqual(202, status)
         event = self.wait_for("message.created")
@@ -67,13 +74,17 @@ class StopTest(ClaudeCodeTestCase):
         self.hook("start", {"session_id": "s1", "cwd": "/proj"})
         for text in ("", "  \n\t"):
             self.hook("stop", {"session_id": "s1", "last_assistant_message": text})
-        self.hook("stop", {"session_id": "s1"})
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            # без поля ответ берётся из transcript, а его нет
+            self.hook("stop", {"session_id": "s1"})
 
-        # записи сессии разбираются по порядку: после session.closed пустые ответы уже разобраны
-        self.hook("end", {"session_id": "s1"})
-        self.wait_for("session.closed")
+            # записи сессии разбираются по порядку: после session.closed пустые ответы уже разобраны
+            self.hook("end", {"session_id": "s1"})
+            self.wait_for("session.closed")
 
         self.assertEqual(["session.opened", "session.closed"], self.types())
+        self.assertIn("нет transcript_path", stderr.getvalue())
 
 
 class PromptTest(ClaudeCodeTestCase):
@@ -168,20 +179,167 @@ class IsTypedTest(unittest.TestCase):
         self.assertEqual([False, False, False, True], self.typed(*payloads))
 
 
-class ToolUseTest(ClaudeCodeTestCase):
-    def test_tool_use_records_are_accepted_removed_and_give_no_events(self):
+class TranscriptTestCase(ClaudeCodeTestCase):
+    """События, текст которых — из transcript: файл во временном каталоге, строки — образцы tests/fixtures/."""
+
+    QUESTION = {"questions": [{"question": "Какое место оставить?", "options": [{"label": "cli.py"}, {"label": "config.py"}]}]}
+
+    def setUp(self):
+        super().setUp()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.transcript = Transcript(Path(directory.name))
         self.hook("start", {"session_id": "s1", "cwd": "/proj"})
-        for event in ("post-tool-use", "pre-tool-use"):
-            status, _ = self.hook(event, {"session_id": "s1", "tool_name": "AskUserQuestion", "tool_input": {}})
-            self.assertEqual(202, status)
 
-        # записи сессии разбираются по порядку: после session.closed записи инструментов уже разобраны
-        self.hook("end", {"session_id": "s1"})
-        self.wait_for("session.closed")
+    def tool_hook(self, event, tool_name="Bash", **fields):
+        return self.hook(event, {"session_id": "s1", "transcript_path": str(self.transcript.path),
+                                 "tool_name": tool_name, **fields})
 
-        self.assertEqual(["session.opened", "session.closed"], self.types())
-        with sqlite3.connect(self.database) as db:
-            self.assertEqual(0, db.execute("SELECT COUNT(*) FROM inbox").fetchone()[0])
+    def stop(self, **fields):
+        return self.hook("stop", {"session_id": "s1", "transcript_path": str(self.transcript.path), **fields})
+
+    def settle(self):
+        """Записи сессии разбираются по порядку: ждёт session.selected от введённого запроса после них."""
+        position = self.store.last_number()
+        self.hook("prompt", {"session_id": "s1", "prompt": "метка", "source": "user"})
+        while True:
+            events = self.store.wait_after(position, WAIT)
+            if not events:
+                raise AssertionError(f"записи не разобраны за {WAIT} с, журнал: {self.types()}")
+            if "session.selected" in [event.type for event in events]:
+                return
+            position = events[-1].n
+
+    def messages(self):
+        return [(event.data["kind"], event.data["text"]) for event in self.store.events_after(0)
+                if event.type == "message.created"]
+
+
+class PostToolUseTest(TranscriptTestCase):
+    def test_new_text_is_intermediate_once(self):
+        self.transcript.append("prompt", "intermediate")
+
+        for _ in range(2):
+            self.assertEqual(202, self.tool_hook("post-tool-use")[0])
+        self.settle()
+
+        self.assertEqual([("intermediate", "Смотрю файлы, где читается конфиг.")], self.messages())
+
+    def test_answer_to_question_selects_session(self):
+        """PostToolUse вопроса приходит после ответа человека (как voiced_event в tts_player/hook_command.py)."""
+        self.transcript.append("prompt", "question-text", "question-tool-use", "answer")
+
+        self.tool_hook("post-tool-use", "AskUserQuestion")
+
+        self.assertEqual("s1", self.wait_for("session.selected").data["session_id"])
+
+    def test_missing_transcript_gives_no_event_and_stderr_line(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.hook("post-tool-use", {"session_id": "s1", "transcript_path": "/нет/такого.jsonl", "tool_name": "Bash"})
+            self.settle()
+
+        self.assertEqual([], self.messages())
+        self.assertIn("/нет/такого.jsonl", stderr.getvalue())
+
+
+class PreToolUseTest(TranscriptTestCase):
+    def test_question_waits_for_its_tool_use_line_and_has_text_and_questions(self):
+        self.transcript.append("prompt")
+
+        def append_later():
+            time.sleep(0.5)
+            self.transcript.append("question-text", "question-tool-use")
+
+        writer = threading.Thread(target=append_later)
+        writer.start()
+        self.tool_hook("pre-tool-use", "AskUserQuestion", tool_use_id="toolu_q1", tool_input=self.QUESTION)
+        self.settle()
+        writer.join()
+
+        self.assertEqual(
+            [("question", "Конфиг читается в двух местах.\n\nКакое место оставить? Варианты: cli.py, config.py.")],
+            self.messages(),
+        )
+
+    def test_other_tool_gives_no_event(self):
+        self.transcript.append("prompt", "intermediate")
+
+        self.tool_hook("pre-tool-use", "Bash", tool_use_id="toolu_b1", tool_input={"command": "rg config"})
+        self.settle()
+
+        self.assertEqual([], self.messages())
+
+
+class StopTranscriptTest(TranscriptTestCase):
+    def test_two_stops_of_one_turn_give_one_reply(self):
+        self.transcript.append("prompt")
+
+        for _ in range(2):
+            self.stop(prompt_id="p1", last_assistant_message=REPLY)
+        self.settle()
+
+        self.assertEqual([("reply", REPLY)], self.messages())
+
+    def test_reply_is_not_repeated_when_its_line_lands(self):
+        self.transcript.append("prompt", "intermediate")
+        self.stop(prompt_id="p1", last_assistant_message=REPLY)
+        self.settle()
+
+        self.transcript.append("reply", "next-prompt", "question-text")
+        self.tool_hook("post-tool-use")
+        self.settle()
+
+        self.assertEqual([("intermediate", "Смотрю файлы, где читается конфиг."), ("reply", REPLY),
+                          ("intermediate", "Конфиг читается в двух местах.")], self.messages())
+
+    def test_reply_of_several_blocks_gives_blocks_before_last_and_last_once(self):
+        self.transcript.append("prompt")
+        self.stop(prompt_id="p1", last_assistant_message="Итог: всё зелёное.")
+        self.settle()
+
+        self.transcript.append("reply-blocks")
+        self.stop(prompt_id="p1", last_assistant_message="Итог: всё зелёное.")
+        self.tool_hook("post-tool-use")
+        self.settle()
+
+        self.assertEqual([("reply", "Итог: всё зелёное."), ("intermediate", "Сначала прогнал тесты.")], self.messages())
+
+    def test_stop_without_reply_field_takes_reply_from_transcript(self):
+        self.transcript.append("prompt", "intermediate", "reply")
+
+        self.stop(prompt_id="p1")
+        self.settle()
+
+        self.assertEqual([("reply", REPLY)], self.messages())
+
+
+class WaitForToolUseTest(unittest.TestCase):
+    def test_stop_during_wait_interrupts_it(self):
+        with tempfile.NamedTemporaryFile(suffix=".jsonl") as transcript:
+            stopping = threading.Event()
+            stopping.set()
+
+            with self.assertRaises(Stopped):
+                wait_for_tool_use(transcript.name, "toolu_q1", stopping)
+
+
+class QuestionsTextTest(unittest.TestCase):
+    """Перенесено из tts_player/hook_command.py без изменения правила."""
+
+    def test_questions_with_options_in_a_row(self):
+        tool_input = {"questions": [
+            {"question": "Какое место оставить?", "options": [{"label": "cli.py"}, {"label": ""}, {"label": "config.py"}]},
+            {"question": "Удалить старое?"},
+            "не вопрос",
+        ]}
+
+        self.assertEqual("Какое место оставить? Варианты: cli.py, config.py. Удалить старое?", questions_text(tool_input))
+
+    def test_no_questions_is_empty(self):
+        for tool_input in (None, {}, {"questions": "нет"}, []):
+            with self.subTest(tool_input=tool_input):
+                self.assertEqual("", questions_text(tool_input))
 
 
 class SessionIdTest(ClaudeCodeTestCase):

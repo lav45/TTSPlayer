@@ -1,0 +1,4 @@
+{"type":"assistant","message":{"id":"m2","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"sig-real"}]}}
+{"type":"assistant","message":{"id":"m2","role":"assistant","content":[{"type":"thinking","thinking":"Проверяю, кто зовёт load_config.","signature":"sig-short"}]}}
+{"type":"assistant","message":{"id":"m2","role":"assistant","content":[{"type":"tool_use","id":"toolu_b2","name":"Grep","input":{"pattern":"load_config"}}]}}
+{"type":"user","promptId":"p1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_b2","content":"cli.py"}]}}

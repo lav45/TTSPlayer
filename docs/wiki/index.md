@@ -22,7 +22,8 @@ okf_version: "0.2.1"
 * [Клиент потока событий К3](modules/sse-client.md) - EventStream читает GET /events сервера: события ServerEvent, курсор Last-Event-ID, переподключение.
 * [Настройки и служебные модули](modules/settings-and-runtime.md) - PlayerSettings, SettingsError, runtime_dir, Instance, Background, atomic_json.
 * [Окно, представление и запуск](modules/window-and-view.md) - PlayerWindow и трей на GTK, view без Gtk, __main__ с разбором аргументов и главным циклом.
-* [Сервер: хранилище и журнал событий](modules/server.md) - tts_server: хранилище Store, приём хуков Claude Code К1, маршруты К2, поток событий К3, окружение и запуск serve.
+* [Сервер: приём хуков Claude Code К1](modules/server/claude-code-hooks.md) - POST /claude-code/{event}, входящая таблица и разборщик, разбор событий хука и transcript без повторов.
+* [Сервер: хранилище и журнал событий](modules/server.md) - tts_server: хранилище Store, маршруты К2, поток событий К3, окружение и запуск serve.
 * [Синтез, счёт предложений и хранение](modules/synthesis-and-storage.md) - TextSpeaker, процессы synth_worker и sentence_count_worker, хранилище предложений, messages.json, очередь и настройки демона.
 * [Ядро плеера: курсор, очереди, сессии](modules/player-core.md) - Player ведёт курсор по очередям сессий; MessageQueue, Sessions и модель данных.
 

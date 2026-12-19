@@ -1,0 +1,1 @@
+{"type":"user","promptId":"p1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_q1","content":"config.py"}]}}
