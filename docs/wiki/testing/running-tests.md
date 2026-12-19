@@ -13,8 +13,9 @@ sources:
   - resource: ../../../tests/test_sse_joint.py
   - resource: ../../../tests/test_hook_joint.py
   - resource: ../../../tests/test_paging_joint.py
+  - resource: ../../../tests/test_feed_joint.py
   - resource: ../../../tests/test_tts_joint.py
-verified: 2026-12-19T18:26:57Z
+verified: 2026-12-19T18:45:55Z
 ---
 
 # Запуск тестов и общие заглушки
@@ -88,6 +89,26 @@ python3 -m unittest discover -s tests
  (cd server && docker compose down --rmi all)
  rm -rf "$XDG_DATA_HOME" "$CLAUDE_PROJECTS_DIR"
  exit $status)
+```
+
+### Стык источника серверов
+
+`tests/test_feed_joint.py` — ядро `Player` с настоящим `ServerFeed` на хосте против сервера в compose. Синтез и деление
+текста — заглушки (`StubSynthesizer` вместо `TtsClient`, запоминает предложения; `StubSplitter`), воспроизведение —
+`StubPlayback`; главный цикл GLib тест крутит сам (`pump_until`, до 15 с). Сессия и 12 сообщений по К2: в ядре сессия и
+новейшая страница сообщений без текста, `older()` приносит остальные (все 12). Проигрывание первого скачивает его текст
+с сервера (`fetch_text`) — он уходит в синтез как отправлен. Прослушанное первое (предложение приходит файлом,
+`on_finished`) после перезапуска плеера (`shutdown`, новый `Player` в тех же каталогах: курсоры и `messages.json`
+прошлого запуска) в ядро не возвращается, хотя сервер отдал его страницей, а текст на сервере остался.
+`DELETE /sessions/{sid}` убирает сессию из ядра, `POST /sessions` — возвращает с историей (все 12). Без `TTS_SERVER_URL`
+пропускается. Запуск — тот же проект compose, образ и порт, что выше; команда с уборкой контейнера, образа и каталогов:
+
+```bash
+(export COMPOSE_PROJECT_NAME=tts-server-joint TTS_SERVER_IMAGE=tts-server:joint TTS_SERVER_PORT=18737 \
+   XDG_DATA_HOME="$(mktemp -d)" CLAUDE_PROJECTS_DIR="$(mktemp -d)"
+ trap '(cd server && docker compose down --rmi all); rm -rf "$XDG_DATA_HOME" "$CLAUDE_PROJECTS_DIR"' EXIT
+ (cd server && docker compose up -d --build) \
+   && TTS_SERVER_URL=http://127.0.0.1:18737 python3 -m unittest tests.test_feed_joint)
 ```
 
 ### Стык хука

@@ -3589,6 +3589,13 @@ class PlayerFeedTest(PlayerCase):
         self.player.select_session(key("S"))
         self.assertEqual([(SERVER, "S"), (SERVER, "B"), (SERVER, "S")], self.feed.older_calls)
 
+    def test_session_closed_by_server_and_opened_again_lists_newest_page_again(self) -> None:
+        """session.closed сервера убирает сессию с её историей; session.opened снова — и открытая сессия снова просит
+        самую новую страницу: история возвращается без прокрутки."""
+        self.player.session_closed(SERVER, "S")
+        self.open_session("S")
+        self.assertEqual([(SERVER, "S")] * 2, self.feed.older_calls)
+
     def test_names_of_sessions_removed_here_survive_restart(self) -> None:
         self.player.remove_session(key("S"))
         self.player.shutdown()

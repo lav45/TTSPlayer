@@ -497,7 +497,6 @@ class Player:
         keys = [s.key for s in self._sessions.sessions if s.server == server]
         for session_key in keys:
             self._end_session(session_key)
-        self._listed -= set(keys)
         if epoch_changed:
             self._heard.pop(server, None)
             self._names = {k: v for k, v in self._names.items() if k.server != server}
@@ -553,6 +552,7 @@ class Player:
             self._halt()
             self._reset_cursor()
         self._queues.pop(session_key).clear()
+        self._listed.discard(session_key)  # открыта снова — снова самая новая страница
         return was_active
 
     def select_session(self, session_key: SessionKey) -> None:
