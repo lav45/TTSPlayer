@@ -1,26 +1,22 @@
 /**
- * Плагин OpenCode: ответы OpenCode озвучиваются в TTS Player так же, как ответы Claude Code.
+ * Плагин OpenCode: ответы OpenCode уходят на сервер TTS по К2 (сессии и сообщения), как ответы Claude Code.
  *
  * Claude Code зовёт `tts-player-hook stop|post-tool-use` на события хуков. У OpenCode таких хуков нет, зато есть поток
  * событий сервера: на каждое завершение шага (`session.step.ended`) здесь берётся текст ответа ассистента из
- * `ctx.session.context` и уходит по сети в плеер: POST /speak на адрес, который плеер слушает (настройки плеера
- * listen_host/listen_port, tts_player/api_server.py — единственный вход плеера). Плеер может быть и на другой машине:
- * адрес задаёт переменная TTS_PLAYER_URL (http://host:port), без неё — адрес из settings.json плеера на этой машине.
- * Дальше всё делает плеер:
- * берёт задачу в очередь сессии, хранит текст, отдаёт демону (голос — текущий голос плеера), делит на предложения.
+ * `ctx.session.context` и уходит на сервер: POST /sessions/{id}/messages с kind "reply". Сервер может быть и на другой
+ * машине: адрес задаёт переменная TTS_SERVER_URL (http://host:port), без неё — http://127.0.0.1:8737.
  *
- * Сессии: список плеера повторяет вкладки TUI OpenCode. Вкладки TUI хранит сам TUI в
+ * Сессии: список сессий сервера повторяет вкладки TUI OpenCode. Вкладки TUI хранит сам TUI в
  * <state>/opencode/<канал>/tui/tabs.json, и `/clear` (как и ctrl+w) только закрывает вкладку: события сервера о ней
  * молчат. Поэтому плагин следит за файлом вкладок: вкладка открылась — `session add`, закрылась — `session remove`,
- * тот же конец сессии, что у `session clear` Claude Code; запросы сессий — POST /session. Набор вкладок прошлого запуска плагина лежит в
- * tabs-seen.json: закрытые, пока плагин не работал, тоже убираются со старта. `session.created` добавляет сессию
+ * тот же конец сессии, что у `session clear` Claude Code; запросы сессий — POST /sessions, POST /sessions/{id}/select, DELETE /sessions/{id}. Набор вкладок
+ * прошлого запуска плагина лежит в tabs-seen.json: закрытые, пока плагин не работал, тоже убираются со старта. `session.created` добавляет сессию
  * сразу (вкладка появляется шагом позже), `session.deleted` убирает. Дочерние сессии субагентов в
  * список не попадают — их текст уходит в корневую сессию, как хук субагента в Claude Code. Активной плагин просит
  * сделать (`session select`) новую сессию (`session.created`) и сессию, в которой ввели текст (`session.inbox.enqueued`
- * с записью пользователя, как хук UserPromptSubmit в Claude Code); выполняет просьбу плеер только при нажатой ⏩,
- * при отжатой папку открывает щелчок.
+ * с записью пользователя, как хук UserPromptSubmit в Claude Code); выбор сессии принимает сервер.
  *
- * Запросы к плееру уходят по одному, в порядке событий: remove закрытой вкладки не обгонит add той же сессии. Плеер
+ * Запросы к серверу уходят по одному, в порядке событий: remove закрытой вкладки не обгонит add той же сессии. Сервер
  * недоступен — строка в журнал, речь пропускается. Повторный забор того же текста (плагин загружен дважды, шаг пришёл в
  * два экземпляра) отсекает маркер `seen/` — файл открывается с O_EXCL, побеждает один.
  */
@@ -42,7 +38,7 @@ import { dirname, join } from "node:path"
 
 import { Plugin } from "@opencode/plugin"
 
-import { addSession, log, playerUrl, post, removeSession, selectSession, stateDir } from "./player.ts"
+import { addSession, log, removeSession, selectSession, serverUrl, speakReply, stateDir } from "./player.ts"
 
 const TABS_FILE = "tabs.json"
 const TABS_SEEN_FILE = "tabs-seen.json"
@@ -204,7 +200,7 @@ function watchTabs(path: string, onChange: () => void): ReturnType<typeof watch>
   }
 }
 
-/** Запись файла атомарно: *.tmp рядом, затем rename; полузаписанного плеер не увидит. */
+/** Запись файла атомарно: *.tmp рядом, затем rename; полузаписанного читатель не увидит. */
 function writeAtomic(dir: string, name: string, data: string): void {
   mkdirSync(dir, { recursive: true })
   const tmp = join(dir, `.${name}.${randomBytes(4).toString("hex")}.tmp`)
@@ -214,8 +210,8 @@ function writeAtomic(dir: string, name: string, data: string): void {
 
 /**
  * Озвучивать ли и сколько знаков: ~/.claude-tts/config.json на этой машине; режим не queue или muted — речи нет, как у
- * хука. Файла нет (плеер на другой машине, claude-tts здесь не стоит) — говорим, предел по умолчанию. Голос плагин не
- * шлёт: задачу без persona плеер озвучивает своим текущим голосом.
+ * хука. Файла нет (сервер на другой машине, claude-tts здесь не стоит) — говорим, предел по умолчанию. Голос плагин не
+ * шлёт: его выбирает озвучка.
  */
 function readVoice(): Voice {
   const silent = (reason: string): Voice => ({ speak: false, reason, maxChars: DEFAULT_MAX_CHARS })
@@ -228,7 +224,7 @@ function readVoice(): Voice {
     }
     return silent(`config.json не читается: ${String(error)}`)
   }
-  if (config?.mode !== "queue") return silent(`режим claude-tts ${config?.mode ?? "direct"}, плеер не участвует`)
+  if (config?.mode !== "queue") return silent(`режим claude-tts ${config?.mode ?? "direct"}, сервер не участвует`)
   if (config?.muted === true) return silent("озвучка выключена (muted)")
   const persona = typeof config.active_persona === "string" ? config.active_persona : ""
   const settings = persona && config.personas ? config.personas[persona] : undefined
@@ -271,20 +267,10 @@ function cleanMarkers(): void {
   }
 }
 
-/**
- * Задача в плеер: POST /speak с cwd — плеер сначала добавит сессию (если её ещё нет), затем возьмёт задачу; голос
- * выбирает плеер. Маркер отсекает второй экземпляр плагина на том же шаге.
- */
-function enqueue(sessionID: string, directory: string, text: string, marker: string): void {
+/** Речь ответа — на сервер. Маркер отсекает второй экземпляр плагина на том же шаге. */
+function enqueue(sessionID: string, text: string, marker: string): void {
   if (!claim(marker)) return
-  const task: Record<string, unknown> = {
-    id: randomBytes(8).toString("hex"),
-    timestamp: Date.now() / 1000,
-    session_id: sessionID,
-    text,
-  }
-  if (directory) task.cwd = directory
-  void post("/speak", task, `enqueue ${sessionID} ${text.length} chars: ${text.slice(0, 80)}`)
+  void speakReply(sessionID, text)
 }
 
 /** Идентификатор сессии из объекта v2: у session.created он в поле sessionID, у session.get — в id. */
@@ -470,7 +456,7 @@ function speakableText(raw: string, maxChars: number): string {
   return text.length > maxChars ? `${text.slice(0, maxChars).trimEnd()}...` : text
 }
 
-/** Шаг закончился: текст его ответа — в плеер; перед задачей сессия гарантированно есть в списке. */
+/** Шаг закончился: текст его ответа — на сервер; перед задачей сессия гарантированно есть в списке. */
 async function speakStep(
   ctx: PluginContext,
   sessions: Sessions,
@@ -494,7 +480,7 @@ async function speakStep(
   }
   const text = speakableText(messageText(message), voice.maxChars)
   if (!text) return
-  enqueue(root, sessions.directory(root) || directory, text, `step:${messageID}`)
+  enqueue(root, text, `step:${messageID}`)
 }
 
 export default Plugin.define({
@@ -510,7 +496,7 @@ export default Plugin.define({
     let tabsChecked = 0
     let tabsWatcher: ReturnType<typeof watch> | null = null
 
-    /** Сверка вкладок TUI со списком плеера: закрытая вкладка — remove, новая — add. */
+    /** Сверка вкладок TUI со списком сессий сервера: закрытая вкладка — remove, новая — add. */
     const adoptTabs = (path: string): void => {
       const current = readTabs(path)
       if (current === null) return
@@ -548,7 +534,7 @@ export default Plugin.define({
       adoptTabs(trackedTabs)
     }
 
-    log(`setup pid=${process.pid} player=${playerUrl()}`)
+    log(`setup pid=${process.pid} server=${serverUrl()}`)
     trackTabs()
     void (async () => {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {

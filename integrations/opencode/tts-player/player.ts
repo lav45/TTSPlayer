@@ -1,15 +1,13 @@
 /**
- * Общее для плагинов OpenCode (index.ts — сервер, tui.ts — TUI): адрес плеера, запросы к нему по сети и журнал
+ * Общее для плагинов OpenCode (index.ts — сервер, tui.ts — TUI): адрес сервера, запросы к нему по К2 и журнал
  * plugin.log. Запросы обоих плагинов одного процесса уходят по одному, в порядке вызовов.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { mkdirSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-const APP_DIR = "tts-player"
-const PLAYER_SETTINGS_FILE = "settings.json"
-const DEFAULT_LISTEN_HOST = "127.0.0.1"
-const DEFAULT_LISTEN_PORT = 8737
+const DEFAULT_SERVER_URL = "http://127.0.0.1:8737"
+const HARNESS = "opencode"
 const REQUEST_TIMEOUT_MS = 5000
 const STATE_DIR = "tts-player-opencode"
 
@@ -34,55 +32,32 @@ export function log(line: string): void {
   }
 }
 
-/** Слушающий адрес по всем интерфейсам — к нему со своей машины ходим через 127.0.0.1. */
-function connectHost(host: string): string {
-  if (host === "0.0.0.0" || host === "::" || host === "") return DEFAULT_LISTEN_HOST
-  return host.includes(":") ? `[${host}]` : host
-}
-
-/**
- * Адрес плеера: TTS_PLAYER_URL, иначе listen_host/listen_port из settings.json плеера на этой машине
- * ($XDG_CONFIG_HOME/tts-player, без него ~/.config/tts-player), иначе значения плеера по умолчанию; порт вне 1–65535 —
- * тоже по умолчанию, как у плеера.
- */
-export function playerUrl(): string {
-  const fromEnv = process.env.TTS_PLAYER_URL?.trim()
-  if (fromEnv) return fromEnv.replace(/\/+$/, "")
-  let host = DEFAULT_LISTEN_HOST
-  let port = DEFAULT_LISTEN_PORT
-  const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
-  try {
-    const settings = JSON.parse(readFileSync(join(configHome, APP_DIR, PLAYER_SETTINGS_FILE), "utf8"))
-    if (typeof settings?.listen_host === "string" && settings.listen_host) host = settings.listen_host
-    if (Number.isInteger(settings?.listen_port) && settings.listen_port >= 1 && settings.listen_port <= 65535) {
-      port = settings.listen_port
-    }
-  } catch {
-    // файла нет или он битый — как у плеера: значения по умолчанию
-  }
-  return `http://${connectHost(host)}:${port}`
+/** Адрес сервера: TTS_SERVER_URL, иначе ${DEFAULT_SERVER_URL}; читается на каждый запрос. */
+export function serverUrl(): string {
+  const fromEnv = process.env.TTS_SERVER_URL?.trim()
+  return (fromEnv || DEFAULT_SERVER_URL).replace(/\/+$/, "")
 }
 
 let requests: Promise<void> = Promise.resolve()
 
-/** Запрос к плееру по очереди за предыдущими; сбой — строка в журнал, исключение наружу не уходит. */
-export function post(path: string, body: Record<string, unknown>, what: string): Promise<void> {
+/** Запрос к серверу по очереди за предыдущими; сбой — строка в журнал, исключение наружу не уходит. */
+function request(method: string, path: string, body: Record<string, unknown> | null, what: string): Promise<void> {
   requests = requests.then(async () => {
-    const url = playerUrl()
+    const url = serverUrl()
     try {
       const response = await fetch(`${url}${path}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        method,
+        headers: body === null ? undefined : { "Content-Type": "application/json" },
+        body: body === null ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
       if (!response.ok) {
-        log(`${what}: ${url}${path} ответил ${response.status}: ${await response.text()}`)
+        log(`${what}: ${method} ${url}${path} ответил ${response.status}: ${await response.text()}`)
         return
       }
       log(what)
     } catch (error) {
-      log(`${what}: плеер ${url} недоступен: ${String(error)}`)
+      log(`${what}: сервер ${url} недоступен: ${String(error)}`)
     }
   })
   return requests
@@ -93,17 +68,28 @@ function what(request: string, note: string): string {
   return note ? `${request} (${note})` : request
 }
 
-/** Запрос `tts-player session add` (контракт (14)) через POST /session; add идемпотентен (повторный — no-op). */
+function sessionPath(sessionID: string): string {
+  return `/sessions/${encodeURIComponent(sessionID)}`
+}
+
+/** Сессия открыта: POST /sessions; повторное открытие сервер принимает (200). */
 export function addSession(sessionID: string, directory: string, note = ""): Promise<void> {
-  return post("/session", { op: "add", session: sessionID, cwd: directory }, what(`session add ${sessionID} ${directory}`, note))
+  const body = { session_id: sessionID, cwd: directory, harness: HARNESS }
+  return request("POST", "/sessions", body, what(`session add ${sessionID} ${directory}`, note))
 }
 
-/** Запрос `tts-player session select` через POST /session: открыть сессию; при отжатой ⏩ плеер его не выполняет. */
+/** Сессия выбрана: POST /sessions/{id}/select. */
 export function selectSession(sessionID: string, note = ""): Promise<void> {
-  return post("/session", { op: "select", session: sessionID }, what(`session select ${sessionID}`, note))
+  return request("POST", `${sessionPath(sessionID)}/select`, null, what(`session select ${sessionID}`, note))
 }
 
-/** Запрос `tts-player session remove` через POST /session: сессия кончилась, плеер убирает её и её сообщения. */
+/** Сессия закрыта: DELETE /sessions/{id}. */
 export function removeSession(sessionID: string, note = ""): Promise<void> {
-  return post("/session", { op: "remove", session: sessionID }, what(`session remove ${sessionID}`, note))
+  return request("DELETE", sessionPath(sessionID), null, what(`session remove ${sessionID}`, note))
+}
+
+/** Речь ответа: POST /sessions/{id}/messages с kind "reply". */
+export function speakReply(sessionID: string, text: string): Promise<void> {
+  const body = { text, kind: "reply" }
+  return request("POST", `${sessionPath(sessionID)}/messages`, body, `reply ${sessionID} ${text.length} chars: ${text.slice(0, 80)}`)
 }
