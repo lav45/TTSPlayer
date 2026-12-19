@@ -7,7 +7,8 @@ sources:
   - resource: ../../../tests/test_tests_env.py
   - resource: ../../../tests/fake_player_api.py
   - resource: ../../../tests/mpris_fake.py
-verified: 2026-12-18T23:58:29Z
+  - resource: ../../../tests/test_sse_joint.py
+verified: 2026-12-19T10:52:44Z
 ---
 
 # Запуск тестов и общие заглушки
@@ -42,5 +43,19 @@ python3 -m unittest discover -s tests
   `Pause`, `Play`, шлёт `PropertiesChanged`, пишет вызовы в `calls`). Режимы: `ANSWER`, `ERROR` (ошибка D-Bus), `SILENT`
   (на `Pause` не отвечает до `answer_pending()`). `vanish()` убирает имя с шины. Используют `test_media_keys`,
   `test_mpris_pause`, `test_player`, `test_player_e2e`.
+
+## Стык с сервером
+
+`tests/test_sse_joint.py` — `EventStream` на хосте против настоящего сервера в compose: сессия и сообщение по К2
+(`urllib.request`) приходят по К3 как `session.opened` и `message.created`; второй поток с курсором первого получает
+только позднее; курсор чужой эпохи даёт `stream.reset`, затем состояние. Идентификаторы сессий уникальны на запуск, тест
+удаляет свои сессии (`DELETE /sessions/{sid}`). Без `TTS_SERVER_URL` все случаи пропускаются (`skipped`), поэтому
+`discover` его не требует. Запуск (порт 18737 — чтобы не занять 8737; данные compose — в `~/.local/share/tts/server`):
+
+```bash
+cd server && TTS_SERVER_PORT=18737 docker compose up -d --build && cd .. \
+  && TTS_SERVER_URL=http://127.0.0.1:18737 python3 -m unittest tests.test_sse_joint; \
+  (cd server && TTS_SERVER_PORT=18737 docker compose down)
+```
 
 Тесты окна и e2e плеера — на странице [GUI-тесты окна и e2e](gui-and-e2e.md).
