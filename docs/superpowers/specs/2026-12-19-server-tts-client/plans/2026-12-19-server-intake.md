@@ -79,8 +79,8 @@ Compose; TypeScript плагина OpenCode (без новых зависимо�
   `docs/wiki/modules/server.md`
 - Test: `server/tests/test_store.py` — server-unit —
   `docker build --target test -t tts-server:test server && docker run --rm tts-server:test` (до Task 3 —
-  `cd server && python3.15 -I -m unittest discover -s tests` в контейнере `python:3.15-slim`:
-  `docker run --rm -v "$PWD/server:/app" -w /app python:3.15-slim python3 -I -m unittest discover -s tests`)
+  `cd server && python3.15 -I -m unittest discover -s tests -t .` в контейнере `python:3.15-slim`:
+  `docker run --rm -v "$PWD/server:/app" -w /app python:3.15-slim python3 -I -m unittest discover -s tests -t .`)
 
 **Wiki:** docs/wiki/modules/server.md (новая страница: сервер, хранилище, события)
 
@@ -112,8 +112,8 @@ class Store:
 - [ ] эпоха сохраняется между открытиями одного файла и разная у двух новых файлов
 - [ ] данные переживают закрытие и повторное открытие `Store` на том же файле
 
-**Verify:** `docker run --rm -v "$PWD/server:/app" -w /app python:3.15-slim python3 -I -m unittest discover -s tests` →
-`OK`
+**Verify:**
+`docker run --rm -v "$PWD/server:/app" -w /app python:3.15-slim python3 -I -m unittest discover -s tests -t .` → `OK`
 
 **Steps:**
 
@@ -199,7 +199,7 @@ server/.env.example:
 compose:  образ tts-server:app, порт ${TTS_SERVER_HOST}:${TTS_SERVER_PORT} → 8737 контейнера,
           том ${XDG_DATA_HOME:-${HOME}/.local/share}/tts/server → /data, /etc/localtime:ro
 Dockerfile:  FROM python:3.15-slim AS app … CMD ["python3", "-I", "-m", "tts_server", "serve"]
-             FROM app AS test … CMD ["python3", "-I", "-m", "unittest", "discover", "-s", "/app/tests"]
+             FROM app AS test … CMD ["python3", "-I", "-m", "unittest", "discover", "-s", "/app/tests", "-t", "/app"]
 tts-server-service start|stop   # образа нет — собрать; docker compose up --no-build | docker compose down
 systemd/tts-server.service      # ExecStart=%h/.local/bin/tts-server-service start, Restart=on-failure
 ```
