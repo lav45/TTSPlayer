@@ -32,6 +32,9 @@ ASK_TOOL = "AskUserQuestion"
 TOOL_USE_WAIT = 10.0
 TOOL_USE_POLL = 0.05
 TOOL_USE_TAIL = 65536  # байт с конца transcript, где строка могла лечь до начала ожидания
+# Сессии, закрытые записью end: фоновые повторы хука доносят записи сессии и после её end — они отбрасываются, иначе
+# add_message открыл бы сессию заново (без cwd, harness unknown). Отметку снимает start той же сессии.
+ENDED_SCHEMA = "CREATE TABLE IF NOT EXISTS claude_code_ended (session_id TEXT PRIMARY KEY)"
 
 
 class HookError(Exception):
@@ -44,6 +47,8 @@ class ClaudeCode:
     def __init__(self, store: Store) -> None:
         self._store = store
         self._reader = TranscriptReader(store)
+        with store.transaction() as db:
+            db.execute(ENDED_SCHEMA)
 
     def handle(self, event: str, data: dict, stopping: threading.Event) -> Write | None:
         """Операция Store для записи хука или None — без событий; ожидание (is_typed, wait_for_tool_use) — здесь, до
@@ -52,9 +57,14 @@ class ClaudeCode:
         if not session_id:
             raise HookError("в JSON нет session_id")
         if event == "start":
-            return partial(self._store.open_session, session_id, field(data, "cwd"), HARNESS)
+            return partial(self._start, session_id, field(data, "cwd"))
         if event == "end":
             return partial(self._end, session_id)
+        write = self._session_write(event, session_id, data, stopping)
+        return None if write is None else partial(self._unless_ended, session_id, write)
+
+    def _session_write(self, event: str, session_id: str, data: dict, stopping: threading.Event) -> Write | None:
+        """Запись в хранилище для события открытой сессии (prompt, stop, post-tool-use, pre-tool-use) или None."""
         if event == "prompt" and is_typed(data, stopping):
             return partial(self._store.select_session, session_id)
         transcript_path = field(data, "transcript_path")
@@ -70,10 +80,25 @@ class ClaudeCode:
             return partial(self._question, session_id, transcript_path, questions_text(data.get("tool_input")))
         return None
 
+    def _start(self, session_id: str, cwd: str) -> None:
+        """Сессия открыта; отметка «закрыта end» снята (claude --resume)."""
+        with self._store.transaction() as db:
+            db.execute("DELETE FROM claude_code_ended WHERE session_id = ?", (session_id,))
+            self._store.open_session(session_id, cwd, HARNESS)
+
     def _end(self, session_id: str) -> None:
-        """Сессия закрыта, её места в transcript забыты."""
-        self._reader.forget(session_id)
-        self._store.close_session(session_id)
+        """Сессия закрыта и отмечена закрытой, её места в transcript забыты."""
+        with self._store.transaction() as db:
+            self._reader.forget(session_id)
+            self._store.close_session(session_id)
+            db.execute("INSERT OR IGNORE INTO claude_code_ended (session_id) VALUES (?)", (session_id,))
+
+    def _unless_ended(self, session_id: str, write: Write) -> None:
+        """write, если сессию не закрыла запись end; закрыта — запись отбрасывается."""
+        with self._store.transaction() as db:
+            ended = db.execute("SELECT 1 FROM claude_code_ended WHERE session_id = ?", (session_id,)).fetchone()
+            if ended is None:
+                write()
 
     def _stop(self, session_id: str, transcript_path: str, prompt_id: str, reply: str | None) -> None:
         """Ответ Stop и непрочитанный текст хода перед ним. Повтор Stop того же хода — ничего."""

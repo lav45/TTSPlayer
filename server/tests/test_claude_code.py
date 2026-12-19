@@ -87,6 +87,26 @@ class StopTest(ClaudeCodeTestCase):
         self.assertIn("нет transcript_path", stderr.getvalue())
 
 
+class AfterEndTest(ClaudeCodeTestCase):
+    def test_records_after_end_are_dropped_until_next_start(self):
+        """Фоновые повторы хука доносят stop и другие записи сессии после её end: они не открывают сессию заново;
+        start с тем же session_id (claude --resume) снимает отметку."""
+        self.hook("start", {"session_id": "s1", "cwd": "/proj"})
+        self.hook("end", {"session_id": "s1"})
+        question = {"questions": [{"question": "Какое место оставить?"}]}
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.hook("stop", {"session_id": "s1", "last_assistant_message": "Поздно."})
+            self.hook("post-tool-use", {"session_id": "s1", "tool_name": "AskUserQuestion"})
+            self.hook("pre-tool-use", {"session_id": "s1", "tool_name": "AskUserQuestion", "tool_input": question})
+            self.hook("prompt", {"session_id": "s1", "prompt": "привет", "source": "user"})
+            self.hook("start", {"session_id": "s1", "cwd": "/proj"})
+            self.hook("stop", {"session_id": "s1", "last_assistant_message": "Снова."})
+            self.wait_for("message.created")
+
+        self.assertEqual(["session.opened", "session.closed", "session.opened", "message.created"], self.types())
+        self.assertEqual("/proj", self.store.events_after(0)[2].data["cwd"])
+
+
 class PromptTest(ClaudeCodeTestCase):
     def test_typed_prompt_selects_session(self):
         self.hook("start", {"session_id": "s1", "cwd": "/proj"})
