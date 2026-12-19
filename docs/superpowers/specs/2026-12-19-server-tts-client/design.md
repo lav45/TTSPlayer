@@ -210,6 +210,10 @@
 - Decided by me: при первом запуске плеер берёт голос Supertonic 3 и скорость активной персоны claude-tts (сейчас Piper,
   2.0) — других голосов, кроме Supertonic, у плеера нет; запуск демона claude-tts хуком на SessionStart убирается в К7
   вместе со старым хуком.
+- Decided by me: кэш плеера, курсоры серверов и номера прослушанного — в постоянной папке
+  `${XDG_STATE_HOME:-~/.local/state}/tts-player`, озвучка — в `${XDG_CACHE_HOME:-~/.cache}/tts-player` — иначе после
+  перезагрузки ноутбука прослушанное вернулось бы как новое; `server_reset` сообщает, сменилась ли эпоха сервера: только
+  тогда номера прослушанного забываются (новое хранилище нумерует с начала).
 - Decided by me: после текущего состояния сервер шлёт блок с одним `id: <эпоха>:<последний номер журнала>` без `data` —
   по стандарту SSE он двигает курсор, не создавая события; иначе после обрыва клиент получал бы старые
   `session.selected`, которые в состояние не входят, и плеер переключался бы на давно выбранную сессию (финальное ревью
@@ -390,7 +394,8 @@ class FeedPort(Protocol):          # что источник серверов з
     def session_selected(self, server: str, session_id: str) -> None
     def messages_listed(self, server: str, session_id: str, items: list[MessageInfo], older_done: bool) -> None
     def message_created(self, server: str, session_id: str, item: MessageInfo) -> None
-    def server_reset(self, server: str) -> None         # stream.reset: кэш этого сервера забыт
+    def server_reset(self, server: str, epoch_changed: bool) -> None
+        # stream.reset: кэш этого сервера забыт; epoch_changed — хранилище сервера пересоздано, номера прослушанных забыты
 
 class ServerFeed:                  # что ядро плеера зовёт у источника
     def __init__(self, servers: list[str], port: FeedPort, cursor_file: Path) -> None

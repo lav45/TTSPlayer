@@ -73,7 +73,8 @@ class FeedPort(Protocol):          # что источник серверов з
     def session_selected(self, server: str, session_id: str) -> None
     def messages_listed(self, server: str, session_id: str, items: list[MessageInfo], older_done: bool) -> None
     def message_created(self, server: str, session_id: str, item: MessageInfo) -> None
-    def server_reset(self, server: str) -> None         # stream.reset: кэш этого сервера забыт
+    def server_reset(self, server: str, epoch_changed: bool) -> None
+        # stream.reset: кэш этого сервера забыт; epoch_changed — хранилище сервера пересоздано, номера прослушанных забыты
 
 class ServerFeed:                  # что ядро плеера зовёт у источника
     def __init__(self, servers: list[str], port: FeedPort, cursor_file: Path) -> None
