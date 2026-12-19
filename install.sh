@@ -2,7 +2,7 @@
 #
 # install.sh — установка и обновление TTS Player на Linux (apt) и macOS (Homebrew).
 #
-# Запуск из клона репозитория: ./install.sh [--claude-tts-source <источник uv>]
+# Запуск из клона репозитория: ./install.sh [server] [--claude-tts-source <источник uv>]
 # Без клона — из канала:
 #   curl -fsSL https://raw.githubusercontent.com/lav45/TTSReader/master/install.sh | bash
 #   curl -fsSL …/install.sh | bash -s -- [--dir <каталог>] [--claude-tts-source <источник uv>]
@@ -21,6 +21,13 @@
 #  8. запущенные демон и плеер перезапускаются — с новым кодом.
 #
 # Сбой шага — сообщение и выход 1; сделанные шаги остаются, повторный запуск их пропустит.
+#
+# Роль server (./install.sh server) — вместо шагов 1–8 ставит сервер на этой машине (только Linux, нужны docker
+# и systemd; системные пакеты плеера не ставятся):
+#  s1. server/.env из server/.env.example, если его нет;
+#  s2. ссылка ~/.local/bin/tts-server-service и сервис systemd tts-server (systemctl --user link, enable --now);
+#  s3. хуки ~/.claude/settings.json на bin/claude-code-hook <событие> (прежние хуки озвучки заменяются);
+#  s4. плагин OpenCode: ссылка ~/.config/opencode/plugins/tts-player.
 
 set -euo pipefail
 
@@ -43,15 +50,17 @@ fail() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 
 ARGS=("$@")
 TARGET_DIR=""
+ROLE=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        server) ROLE=server; shift ;;
         --claude-tts-source) [ "$#" -ge 2 ] || fail "--claude-tts-source без значения"
             CLAUDE_TTS_SOURCE="$2"; shift 2 ;;
         --dir) [ "$#" -ge 2 ] || fail "--dir без значения"
             TARGET_DIR="$2"; shift 2 ;;
         -h | --help)
             if [ -n "${BASH_SOURCE[0]:-}" ]; then
-                sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+                sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             else
                 echo "Справка: https://github.com/lav45/TTSReader#установка"
             fi
@@ -206,6 +215,45 @@ state_dir() {
     PYTHONPATH="$REPO" "$PYTHON" -c 'from tts_player.runtime_dir import APP_DIR, runtime_dir
 print(runtime_dir() / APP_DIR)'
 }
+
+# Роль server. Хуки пишет системный python3: модулям tts_player хватает стандартной библиотеки.
+install_server() {
+    [ "$OS" = Linux ] || fail "роль server — только Linux: сервис ставится в systemd"
+    local server="$REPO/server" plugin="$HOME/.config/opencode/plugins/tts-player"
+
+    step "Настройки сервера"
+    if [ -f "$server/.env" ]; then
+        echo "$server/.env уже есть"
+    else
+        cp "$server/.env.example" "$server/.env"
+        echo "$server/.env — из .env.example"
+    fi
+
+    step "Сервис systemd tts-server"
+    mkdir -p "$BIN_DIR"
+    ln -sfn "$server/systemd/tts-server-service" "$BIN_DIR/tts-server-service"
+    systemctl --user link "$server/systemd/tts-server.service"
+    systemctl --user enable --now tts-server.service
+
+    step "Хуки Claude Code"
+    PYTHONPATH="$REPO" python3 -m tts_player.claude_settings "$REPO/bin/claude-code-hook"
+
+    step "Плагин OpenCode"
+    if [ -e "$plugin" ] && [ ! -L "$plugin" ]; then
+        echo "$plugin — не ссылка, оставлен"
+    else
+        mkdir -p "$(dirname "$plugin")"
+        ln -sfn "$REPO/integrations/opencode/tts-player" "$plugin"
+        echo "$plugin"
+    fi
+
+    printf '\nГотово. Сервер поднимается сервисом tts-server; хуки подхватят новые сессии Claude Code.\n'
+}
+
+if [ "$ROLE" = server ]; then
+    install_server
+    exit 0
+fi
 
 step "Системные пакеты"
 if [ "$OS" = Darwin ]; then install_macos_packages; else install_linux_packages; fi

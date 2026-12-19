@@ -90,6 +90,39 @@ class RemoveHooksTest(unittest.TestCase):
         self.assertEqual({"model": "opus"}, remove_hooks({"model": "opus"}))
 
 
+SERVER_HOOK = "/home/u/clone/bin/claude-code-hook"
+
+
+class ServerHookTest(unittest.TestCase):
+    """Роль server: те же шесть событий, команда хука — claude-code-hook."""
+
+    def test_every_event_gets_server_hook_and_no_player_hook_stays(self) -> None:
+        settings = install_hooks({}, HOOK)
+        result = install_hooks(settings, SERVER_HOOK)
+        for event, (argument, *_rest) in EVENTS.items():
+            self.assertEqual([f"{SERVER_HOOK} {argument}"], commands(result, event), event)
+
+    def test_previous_server_hook_from_other_path_is_replaced(self) -> None:
+        old = install_hooks({}, "/old/clone/bin/claude-code-hook")
+        self.assertEqual(install_hooks({}, SERVER_HOOK), install_hooks(old, SERVER_HOOK))
+
+    def test_second_install_changes_nothing(self) -> None:
+        once = install_hooks({}, SERVER_HOOK)
+        self.assertEqual(once, install_hooks(once, SERVER_HOOK))
+
+    def test_remove_by_name_leaves_player_and_foreign_hooks(self) -> None:
+        settings = {"hooks": {"Stop": [{"matcher": "*", "hooks": [
+            {"type": "command", "command": "notify-send done"},
+            {"type": "command", "command": f"{SERVER_HOOK} stop"},
+            {"type": "command", "command": f"{HOOK} stop"}]}]}}
+        result = remove_hooks(settings, "claude-code-hook")
+        self.assertEqual(["notify-send done", f"{HOOK} stop"], commands(result, "Stop"))
+        self.assertEqual([f"{SERVER_HOOK} stop"], commands(remove_hooks(settings), "Stop")[1:2])
+
+    def test_remove_by_name_empties_event_it_owned(self) -> None:
+        self.assertEqual({"hooks": {}}, remove_hooks(install_hooks({}, SERVER_HOOK), "claude-code-hook"))
+
+
 class MainTest(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -148,6 +181,13 @@ class MainTest(unittest.TestCase):
         code, out, _err = self.run_main("--remove")
         self.assertEqual(0, code)
         self.assertIn("нет", out)
+
+    def test_remove_named_hook_through_command_line(self) -> None:
+        self.run_main(SERVER_HOOK)
+        code, out, _err = self.run_main("--remove", "claude-code-hook")
+        self.assertEqual(0, code)
+        self.assertEqual({"hooks": {}}, json.loads(self.path.read_text()))
+        self.assertIn("убраны", out)
 
     def test_remove_without_file_creates_nothing(self) -> None:
         self.assertEqual(0, self.run_main("--remove")[0])

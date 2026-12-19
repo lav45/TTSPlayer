@@ -4,13 +4,14 @@ title: "Удаление: uninstall.sh"
 description: "uninstall.sh: что убирает, флаги --purge и --claude-tts, что остаётся"
 sources:
   - resource: ../../../uninstall.sh
-verified: 2026-12-18T23:58:29Z
+  - resource: ../../../tests/test_install_server.py
+verified: 2026-12-19T12:20:00Z
 ---
 
 # Удаление: uninstall.sh
 
-Запуск из клона: `./uninstall.sh [--purge] [--claude-tts]`. Снимает то, что поставил [install.sh](install-script.md).
-Другие аргументы — ошибка; `-h`, `--help` — справка.
+Запуск из клона: `./uninstall.sh [server] [--purge] [--claude-tts]`. Снимает то, что поставил
+[install.sh](install-script.md). Другие аргументы — ошибка; `-h`, `--help` — справка.
 
 ## Шаги
 
@@ -21,6 +22,14 @@ verified: 2026-12-18T23:58:29Z
 4. Ссылки `~/.local/bin/tts-player`, `~/.local/bin/tts-player-hook` и плагин OpenCode
    `~/.config/opencode/plugins/tts-player` убираются, только если ведут в этот клон; чужой файл остаётся.
 5. Файл `.python` клона убирается.
+
+## Роль server
+
+`./uninstall.sh server` вместо шагов выше снимает то, что поставил `install.sh server`: убирает из `settings.json`
+только хуки `claude-code-hook` (хуки плеера и чужие остаются); если юнит `tts-server.service` виден systemd
+(`systemctl --user cat`) — `systemctl --user disable --now` (контейнер останавливается, ссылка юнита снимается), иначе
+пишет, что сервис не установлен; убирает ссылки `~/.local/bin/tts-server-service` и плагин OpenCode, если они ведут в
+этот клон. `server/.env`, данные сервера и образ Docker остаются. С `--purge` и `--claude-tts` — ошибка.
 
 ## Флаги
 

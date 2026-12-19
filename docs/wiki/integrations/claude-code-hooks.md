@@ -6,7 +6,8 @@ sources:
   - resource: ../../../bin/tts-player-hook
   - resource: ../../../tts_player/hook_command.py
   - resource: ../../../tts_player/claude_settings.py
-verified: 2026-12-18T23:58:29Z
+  - resource: ../../../tests/test_claude_settings.py
+verified: 2026-12-19T12:20:00Z
 ---
 
 # Хуки Claude Code
@@ -50,8 +51,11 @@ claude-code-tts](claude-code-tts.md)).
 
 ## Запись в settings.json
 
-`tts_player/claude_settings.py` (зовёт install.sh) вписывает в `~/.claude/settings.json` по одной записи плеера на
-каждое событие из таблицы; `--remove` (uninstall.sh) убирает только хуки плеера. Прежние записи озвучки (скрипты
+`tts_player/claude_settings.py` (зовёт install.sh) вписывает в `~/.claude/settings.json` по одной записи на каждое
+событие из таблицы; команда хука — абсолютный путь аргументом: `tts-player-hook` у плеера, `bin/claude-code-hook` у роли
+server ([install.sh server](../install/install-script.md#роль-server)); шесть событий и их аргументы у обоих одни.
+`--remove [<имя хука>]` (uninstall.sh) убирает только хуки, в команде которых есть имя: без него `tts-player-hook`,
+`--remove claude-code-hook` — хуки сервера. Прежние записи озвучки (`tts-player-hook`, `claude-code-hook`, скрипты
 установщика claude-tts, `claude-tts speak --from-hook`, `claude-tts supersede --from-hook`, `tts-gate.sh`) заменяются;
 чужие хуки и остальные ключи не меняются. Перед записью — копия `settings.json.bak-<дата время>`, запись атомарная,
 права файла сохраняются.

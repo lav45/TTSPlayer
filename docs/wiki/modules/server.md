@@ -17,7 +17,7 @@ sources:
   - resource: ../../../server/.env.example
   - resource: ../../../server/systemd/tts-server-service
   - resource: ../../../server/systemd/tts-server.service
-verified: 2026-12-19T11:55:18Z
+verified: 2026-12-19T12:20:00Z
 ---
 
 # Сервер: хранилище и журнал событий
@@ -156,9 +156,13 @@ SIGINT (открытые потоки событий кончаются, зат�
 тесты и `systemd/`). `server/compose.yaml` поднимает образ `${TTS_SERVER_IMAGE:-tts-server:app}` (другое имя — у теста
 стыка, чтобы не задеть образ установки): внутри контейнера `0.0.0.0:8737`, на хосте порт
 `${TTS_SERVER_HOST:-127.0.0.1}:${TTS_SERVER_PORT:-8737}` из `server/.env`; данные — том
-`${XDG_DATA_HOME:-$HOME/.local/share}/tts/server` → `/data` (там `server.db`), `/etc/localtime` только на чтение.
+`${XDG_DATA_HOME:-$HOME/.local/share}/tts/server` → `/data` (там `server.db`); transcript Claude Code — том
+`${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}` по тому же абсолютному пути внутри контейнера, только на чтение (пути
+`transcript_path` из хуков совпадают с путями в контейнере; другой каталог — `CLAUDE_PROJECTS_DIR` в `server/.env`);
+`/etc/localtime` только на чтение.
 
-Установка вручную, из каталога `server`:
+Установка — `./install.sh server` ([роль server](../install/install-script.md#роль-server)); вручную, из каталога
+`server`:
 
 ```bash
 cp .env.example .env   # адрес и порт на хосте; .env в git не идёт

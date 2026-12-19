@@ -2,7 +2,7 @@
 #
 # uninstall.sh — удаление TTS Player, установленного install.sh (Linux и macOS).
 #
-# Запуск из клона репозитория: ./uninstall.sh [--purge] [--claude-tts]
+# Запуск из клона репозитория: ./uninstall.sh [server] [--purge] [--claude-tts]
 #
 #  1. хуки плеера (tts-player-hook) убираются из ~/.claude/settings.json (копия — settings.json.bak-<дата>);
 #     чужие хуки остаются;
@@ -21,6 +21,11 @@
 # Не удаляются: системные пакеты (GTK, GStreamer, ffmpeg — ими пользуются и другие программы), uv
 # и сам клон репозитория — его каталог скрипт называет в конце.
 # Повторный запуск безопасен: убранное он пропускает.
+#
+# Роль server (./uninstall.sh server) снимает то, что поставил install.sh server, вместо шагов 1–5 (флаги --purge
+# и --claude-tts к ней не относятся): хуки claude-code-hook убираются из settings.json, сервис tts-server
+# останавливается и снимается (systemctl --user disable --now), убираются ссылки ~/.local/bin/tts-server-service
+# и плагин OpenCode. server/.env, данные сервера и образ Docker остаются.
 
 set -euo pipefail
 
@@ -32,11 +37,13 @@ fail() { printf 'uninstall.sh: %s\n' "$*" >&2; exit 1; }
 
 PURGE=0
 CLAUDE_TTS=0
+ROLE=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        server) ROLE=server; shift ;;
         --purge) PURGE=1; shift ;;
         --claude-tts) CLAUDE_TTS=1; shift ;;
-        -h | --help) sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) fail "неизвестный аргумент: $1 (см. --help)" ;;
     esac
 done
@@ -82,6 +89,28 @@ remove_link() {
 daemon_running() {
     [ -f "$HOME/.claude-tts/daemon.pid" ] && kill -0 "$(cat "$HOME/.claude-tts/daemon.pid")" 2> /dev/null
 }
+
+if [ "$ROLE" = server ]; then
+    [ "$PURGE" = 0 ] && [ "$CLAUDE_TTS" = 0 ] || fail "--purge и --claude-tts — не для роли server"
+
+    step "Хуки Claude Code"
+    player_module tts_player.claude_settings --remove claude-code-hook
+
+    step "Сервис systemd tts-server"
+    if systemctl --user cat tts-server.service > /dev/null 2>&1; then
+        systemctl --user disable --now tts-server.service
+        echo "сервис остановлен и снят"
+    else
+        echo "сервис не установлен"
+    fi
+
+    step "Ссылки"
+    remove_link "$BIN_DIR/tts-server-service" "$REPO/server/systemd/tts-server-service"
+    remove_link "$OPENCODE_PLUGIN" "$REPO/integrations/opencode/tts-player"
+
+    printf '\nГотово. server/.env, данные сервера и образ Docker остались. Клон %s удалите сами: rm -rf %q\n' "$REPO" "$REPO"
+    exit 0
+fi
 
 # Хуки — первыми: новая сессия Claude Code уже не поднимет плеер, пока скрипт его останавливает.
 step "Хуки Claude Code"

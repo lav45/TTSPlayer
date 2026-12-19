@@ -10,6 +10,8 @@ services:
       TTS_SERVER_DATA: /data
     volumes:
       - ${XDG_DATA_HOME:-${HOME}/.local/share}/tts/server:/data
+      # transcript Claude Code: сервер читает его по тому же пути, что и хозяин (в хуках — абсолютный путь файла)
+      - ${CLAUDE_PROJECTS_DIR:-${HOME}/.claude/projects}:${CLAUDE_PROJECTS_DIR:-${HOME}/.claude/projects}:ro
       - /etc/localtime:/etc/localtime:ro
     ports:
       - "${TTS_SERVER_HOST:-127.0.0.1}:${TTS_SERVER_PORT:-8737}:8737"

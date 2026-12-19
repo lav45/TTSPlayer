@@ -4,13 +4,21 @@ title: "Установка и обновление: install.sh"
 description: "install.sh: шаги установки на Linux (apt) и macOS (Homebrew), флаги, повторный запуск"
 sources:
   - resource: ../../../install.sh
-verified: 2026-12-18T23:58:29Z
+  - resource: ../../../tests/test_install_server.py
+verified: 2026-12-19T12:20:00Z
 ---
 
 # Установка и обновление: install.sh
 
 Скрипт ставит и обновляет плеер на Linux (apt) и macOS (Homebrew). На других ОС выходит с ошибкой. Запуск — из клона:
-`./install.sh`. Удаление — [uninstall.sh](uninstall-script.md); запуск плеера — [bin/tts-player](launcher.md).
+`./install.sh [server]`. Удаление — [uninstall.sh](uninstall-script.md); запуск плеера — [bin/tts-player](launcher.md).
+
+## Роли
+
+- без роли — плеер на этой машине (шаги ниже; роль клиента);
+- `server` — сервер на этой машине, см. [«Роль server»](#роль-server).
+
+Другой аргумент без `--` — ошибка.
 
 ## Флаги
 
@@ -53,6 +61,23 @@ verified: 2026-12-18T23:58:29Z
 
 Если `~/.local/bin` нет в PATH, скрипт в конце просит выполнить `uv tool update-shell` и перезапустить терминал и Claude
 Code.
+
+## Роль server
+
+`./install.sh server` вместо шагов 1–8: системные пакеты, Python с PyGObject, uv и claude-tts не ставятся. Только Linux
+(на другой ОС — ошибка, ничего не записано); нужны docker и systemd, их скрипт не проверяет и не ставит. Шаги:
+
+1. `server/.env` из `server/.env.example`, только если файла нет.
+2. Ссылка `~/.local/bin/tts-server-service` на `server/systemd/tts-server-service`; `systemctl --user link` юнита
+   `server/systemd/tts-server.service` и `systemctl --user enable --now tts-server.service`.
+3. Хуки Claude Code: системный `python3 -m tts_player.claude_settings <клон>/bin/claude-code-hook` пишет в
+   `~/.claude/settings.json` шесть записей ([хуки](../integrations/claude-code-hooks.md)); хуки `tts-player-hook`
+   заменяются, чужие остаются.
+4. Плагин OpenCode: ссылка `~/.config/opencode/plugins/tts-player` на `integrations/opencode/tts-player`
+   ([плагин](../integrations/opencode-plugin.md)); если там не ссылка, а настоящий файл или каталог, он остаётся.
+
+Образ собирает сервис при первом старте. Transcript Claude Code сервер читает через том compose (см.
+[сервер](../modules/server.md)). Повторный запуск не дублирует хуки и не трогает готовый `server/.env`.
 
 ## Повторный запуск
 

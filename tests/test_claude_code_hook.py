@@ -255,6 +255,13 @@ class ClaudeCodeHookTest(unittest.TestCase):
         finally:
             proc.wait(10)
 
+    def test_unset_home_cannot_make_hook_exit_nonzero(self) -> None:
+        """Без HOME (и XDG_STATE_HOME) журнал недоступен, но код выхода — 0, и на отклонённом вызове тоже."""
+        env = {"PATH": os.environ["PATH"], "TMPDIR": str(self.tmp)}
+        for event in ("stop", "no-such-event"):
+            done = subprocess.run([str(self.script), event], input=BODY, env=env, capture_output=True, timeout=10)
+            self.assertEqual(0, done.returncode, f"{event}: {done.stderr!r}")
+
     def test_unknown_event_and_no_argument_log_and_send_nothing(self) -> None:
         stub = self.serve()
         self.point_to(stub.server_port)

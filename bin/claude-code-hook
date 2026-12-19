@@ -15,7 +15,7 @@ event=${1-}
 
 # Событие в журнале — в кавычках оболочки и обрезанное: перевод строки в нём не подделает строку журнала.
 log_line() {
-    local dir=${XDG_STATE_HOME:-$HOME/.local/state}/tts shown=${event:0:EVENT_LOG_CHARS}
+    local dir=${XDG_STATE_HOME:-${HOME-}/.local/state}/tts shown=${event:0:EVENT_LOG_CHARS}
     {
         mkdir -p "$dir" &&
             printf '%s %q: %s\n' "$(date -Is)" "${shown:-?}" "$1" >> "$dir/hook.log"
