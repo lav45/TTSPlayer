@@ -1,0 +1,15 @@
+services:
+  tts-server:
+    build:
+      context: .
+      target: app
+    image: tts-server:app
+    environment:
+      TTS_SERVER_HOST: 0.0.0.0
+      TTS_SERVER_PORT: "8737"
+      TTS_SERVER_DATA: /data
+    volumes:
+      - ${XDG_DATA_HOME:-${HOME}/.local/share}/tts/server:/data
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - "${TTS_SERVER_HOST:-127.0.0.1}:${TTS_SERVER_PORT:-8737}:8737"

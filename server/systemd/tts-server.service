@@ -1,0 +1,13 @@
+[Unit]
+Description=tts-server — сервер TTS-плеера (контейнер Docker)
+Requires=docker.service
+After=docker.service
+
+[Service]
+ExecStart=%h/.local/bin/tts-server-service start
+ExecStop=%h/.local/bin/tts-server-service stop
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

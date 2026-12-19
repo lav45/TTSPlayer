@@ -10,7 +10,13 @@ sources:
   - resource: ../../../server/tests/test_store.py
   - resource: ../../../server/tests/test_api.py
   - resource: ../../../server/tests/test_config.py
-verified: 2026-12-19T00:35:22Z
+  - resource: ../../../server/tests/test_service.py
+  - resource: ../../../server/Dockerfile
+  - resource: ../../../server/compose.yaml
+  - resource: ../../../server/.env.example
+  - resource: ../../../server/systemd/tts-server-service
+  - resource: ../../../server/systemd/tts-server.service
+verified: 2026-12-19T00:40:00Z
 ---
 
 # Сервер: хранилище и журнал событий
@@ -76,6 +82,28 @@ verified: 2026-12-19T00:35:22Z
 ## Тесты
 
 `server/tests/`: `test_store.py` — на временных файлах; `test_api.py` — маршруты на сервере в процессе теста (свободный
-порт, временное хранилище); `test_config.py` — окружение и процесс `serve` (вывод, коды выхода, SIGTERM). Запуск в
-контейнере `python:3.15-slim` из каталога `server`: `python3 -I -m unittest discover -s tests -t .` (`-t .` нужен: режим
-`-I` не кладёт каталог пакета в путь импорта).
+порт, временное хранилище); `test_config.py` — окружение и процесс `serve` (вывод, коды выхода, SIGTERM);
+`test_service.py` — usage и выход 2 `tts-server-service`. Запуск в контейнере `python:3.15-slim` из каталога `server`:
+`python3 -I -m unittest discover -s tests -t .` (`-t .` нужен: режим `-I` не кладёт каталог пакета в путь импорта). В
+образе то же делает стадия `test`:
+`docker build --target test -t tts-server:test server && docker run --rm tts-server:test`.
+
+## Образ и установка
+
+`server/Dockerfile`: стадия `app` (`python:3.15-slim`, пакет в `/app/tts_server`; `/app` в пути импорта — файлом
+`app.pth` в `site-packages`, потому что `-I` не берёт ни cwd, ни `PYTHONPATH`, а `.pth` читает) и стадия `test` (плюс
+тесты и `systemd/`). `server/compose.yaml` поднимает образ `tts-server:app`: внутри контейнера `0.0.0.0:8737`, на хосте
+порт `${TTS_SERVER_HOST:-127.0.0.1}:${TTS_SERVER_PORT:-8737}` из `server/.env`; данные — том
+`${XDG_DATA_HOME:-$HOME/.local/share}/tts/server` → `/data` (там `server.db`), `/etc/localtime` только на чтение.
+
+Установка вручную, из каталога `server`:
+
+```bash
+cp .env.example .env   # адрес и порт на хосте; .env в git не идёт
+ln -s "$PWD/systemd/tts-server-service" ~/.local/bin/tts-server-service
+systemctl --user link "$PWD/systemd/tts-server.service"
+systemctl --user enable --now tts-server.service
+```
+
+`tts-server-service start` собирает образ, если его нет, и держит `docker compose up` на переднем плане; `stop` —
+`docker compose down`; без аргумента или с другим — usage в stderr и выход 2.
