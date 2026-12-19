@@ -168,6 +168,13 @@
   только `http://хост:порт` без пути — выход плеера не ждёт недоступный сервер, а путь в адресе не теряется молча.
 - Decided by me: имя образа сервера в `compose.yaml` — `${TTS_SERVER_IMAGE:-tts-server:app}`; тест стыка собирает свой
   образ в своём проекте compose с временной папкой данных — проверка не трогает установленный сервер.
+- Decided by me: ответ человека на вопрос агента (`post-tool-use` с `tool_name` `AskUserQuestion`) выбирает сессию, как
+  ввод текста — так работает нынешний хук (`tts_player/hook_command.py`); строка добавлена в таблицу К1.
+- Decided by me: `end` с `reason` `clear` закрывает сессию, как любой `end` (нынешний хук её очищал): `/clear` открывает
+  новую сессию в той же папке, и в плеере старая уходит, новая появляется — отдельной очистки на сервере нет.
+- Decided by me: проверка «та же сессия открыта в другом окне Claude Code» (`open_elsewhere` нынешнего хука) не
+  переносится — сервер в контейнере не видит процессов хоста; закрытие второго окна `--resume` закроет сессию в плеере;
+  вернуть, если это начнёт мешать.
 - Decided by me: после текущего состояния сервер шлёт блок с одним `id: <эпоха>:<последний номер журнала>` без `data` —
   по стандарту SSE он двигает курсор, не создавая события; иначе после обрыва клиент получал бы старые
   `session.selected`, которые в состояние не входят, и плеер переключался бы на давно выбранную сессию (финальное ревью
@@ -225,14 +232,15 @@ POST /claude-code/{event}      body: JSON хука
 → 400  неизвестное событие или JSON не разобран
 ```
 
-| event                            | событие сервера                                                  | откуда текст                                                |
-|----------------------------------|------------------------------------------------------------------|-------------------------------------------------------------|
-| `start`                          | `session.opened` (session_id, cwd, harness `claude-code`)        | —                                                           |
-| `end`                            | `session.closed` (сессия и её сообщения убраны)                  | —                                                           |
-| `prompt`                         | `session.selected` — только если текст ввёл человек (`is_typed`) | —                                                           |
-| `stop`                           | `message.created`, kind `reply`                                  | `last_assistant_message`                                    |
-| `post-tool-use`                  | `message.created`, kind `intermediate`                           | transcript после последнего прочитанного места              |
-| `pre-tool-use` (AskUserQuestion) | `message.created`, kind `question`                               | промежуточный текст из transcript и вопросы из `tool_input` |
+| event                             | событие сервера                                                      | откуда текст                                                |
+|-----------------------------------|----------------------------------------------------------------------|-------------------------------------------------------------|
+| `start`                           | `session.opened` (session_id, cwd, harness `claude-code`)            | —                                                           |
+| `end`                             | `session.closed` (сессия и её сообщения убраны)                      | —                                                           |
+| `prompt`                          | `session.selected` — только если текст ввёл человек (`is_typed`)     | —                                                           |
+| `stop`                            | `message.created`, kind `reply`                                      | `last_assistant_message`                                    |
+| `post-tool-use`                   | `message.created`, kind `intermediate`                               | transcript после последнего прочитанного места              |
+| `post-tool-use` (AskUserQuestion) | ещё и `session.selected` — ответ на вопрос агента тоже ввод человека | —                                                           |
+| `pre-tool-use` (AskUserQuestion)  | `message.created`, kind `question`                                   | промежуточный текст из transcript и вопросы из `tool_input` |
 
 ### К2. Общий приём сервера (OpenCode и другие harness'ы)
 

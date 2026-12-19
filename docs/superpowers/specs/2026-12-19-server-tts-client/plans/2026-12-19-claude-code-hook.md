@@ -167,6 +167,8 @@ class TranscriptReader:
   transcript и следующий `post-tool-use`/`stop` читает её
 - [ ] два Stop одного хода (один `prompt_id`) дают одно `message.created`
 - [ ] финальное сообщение из нескольких текстовых блоков: блоки до последнего приходят, последний — один раз
+- [ ] `post-tool-use` с `tool_name` `AskUserQuestion` (ответ человека на вопрос) → `session.selected`, как в
+  `voiced_event` `tts_player/hook_command.py`
 - [ ] Stop без `last_assistant_message` берёт ответ из transcript
 - [ ] файла transcript нет или он не читается — промежуточный текст пропускается со строкой в stderr, без события
 - [ ] после перезапуска сервера (та же база) прочитанное не повторяется и непрочитанное не теряется
