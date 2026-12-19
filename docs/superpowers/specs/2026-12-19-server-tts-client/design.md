@@ -393,7 +393,8 @@ class FeedPort(Protocol):          # что источник серверов з
     def server_reset(self, server: str) -> None         # stream.reset: кэш этого сервера забыт
 
 class ServerFeed:                  # что ядро плеера зовёт у источника
-    def __init__(self, servers: list[str], port: FeedPort) -> None   # адреса из настроек плеера
+    def __init__(self, servers: list[str], port: FeedPort, cursor_file: Path) -> None
+        # адреса из настроек плеера; курсоры серверов — в файле рядом с кэшем ядра (messages.json)
     def set_servers(self, servers: list[str]) -> None
     def older(self, server: str, session_id: str) -> None            # следующая страница назад → messages_listed
     def fetch_text(self, server: str, session_id: str, message_id: int,
