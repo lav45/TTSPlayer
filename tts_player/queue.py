@@ -355,11 +355,14 @@ class MessageQueue:
         """Старт плеера: сообщения прошлого запуска — перед уже пришедшими, с их задачами
         (поздние предложения этих задач — их) и завершённостью; хвост начатых подгоняется
         к tail, лишние удаляются, самые старые первыми. Прослушанное с текстом — снова
-        отложено (_defer_heard)."""
+        отложено (_defer_heard); отданное в синтез прошлым запуском и не озвученное им —
+        не отдано (forget_lost)."""
+        self._order.restore(snapshot.task_order, snapshot.delivered)
         for message in snapshot.messages:
             if message.heard and message.text is not None:
                 self._defer_heard(message)
-        self._order.restore(snapshot.task_order, snapshot.delivered)
+            else:
+                self.forget_lost(message)
         self._messages[:0] = snapshot.messages
         self._started[:0] = snapshot.started
         while len(self._started) > self.tail:
@@ -374,6 +377,27 @@ class MessageQueue:
         message.heard = True
         message.sent = False
         message.deferred = True
+
+    def forget_lost(self, message: Message) -> None:
+        """Очередь синтеза (Synthesizer) живёт в процессе плеера: что прошлый запуск отдал в
+        синтез и не получил, уже не придёт. Предложения текста по одному в работе — не отданы
+        (из pieces и task_ids): _feed отдаёт их снова. Текст разом, не завершённый, — без звука
+        и не отдан (sent False): начало проигрывания отдаёт его заново, а пришедшие предложения
+        не выдают недоговорённое за целое. Деление текста на старте ещё неизвестно: текст разом,
+        от которого что-то пришло, без деления не решается — его решает Player, когда деление
+        придёт (_on_split). Повторный вызов ничего не меняет."""
+        if message.pieces and message.task_ids <= message.pieces.keys():
+            flying = self._pieces(message)[1]
+            lost = {task_id for task_id, index in message.pieces.items() if index in flying}
+            for task_id in lost:
+                del message.pieces[task_id]
+            message.task_ids -= lost
+            message.sent = bool(message.pieces)
+        elif (message.sent and not self.is_complete(message)
+              and (message.speech is not None
+                   or not (message.sentences or message.played_indices))):
+            self.forget_audio(message)
+            message.sent = False
 
     def message_of(self, task_id: str) -> Message | None:
         return next((m for m in self._messages if task_id in m.task_ids), None)

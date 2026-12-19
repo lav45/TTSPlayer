@@ -1,7 +1,8 @@
 """Запуск TTS сервиса: `python3 -m tts_service serve`.
 
 Окружение — в `tts_service.config`. Первая строка вывода — http://<host>:<port>/.
-Выход: 0 — SIGTERM или SIGINT; 1 — адрес не занять; 2 — неверное окружение или аргументы.
+Выход: 0 — SIGTERM или SIGINT; 1 — адрес не занять; 2 — неверное окружение или аргументы; 3 — папку голосов не
+создать или не убрать в ней временные папки.
 """
 
 import argparse
@@ -35,11 +36,15 @@ def run_server(environ: dict[str, str]) -> int:
     except ConfigError as error:
         print(error, file=sys.stderr)
         return 2
-    config.voices.mkdir(parents=True, exist_ok=True)
+    voices = Voices(config.voices)
+    catalog = Catalog(config.github_api, voices)
     try:
-        voices = Voices(config.voices)
-        catalog = Catalog(config.github_api, voices)
+        config.voices.mkdir(parents=True, exist_ok=True)
         catalog.clear_temp()
+    except OSError as error:
+        print(f"{config.voices}: папка голосов недоступна: {error}", file=sys.stderr)
+        return 3
+    try:
         server = make_server(voices, Synthesizer(SherpaEngine()), catalog, config.host, config.port)
     except OSError as error:
         print(f"{config.host}:{config.port}: адрес не занять: {error}", file=sys.stderr)

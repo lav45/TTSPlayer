@@ -417,6 +417,21 @@ class TextSpeakerErrorTest(TextSpeakerCase):
         self.run_until(lambda: self.status() == "error")
         self.assertEqual(["Раз.", "Раз."], self.calls())
 
+    def test_unexpected_error_is_logged_and_ends_in_error(self) -> None:
+        """Ошибка, которой синтез не ждёт (не TtsError), не оставляет текст в «synthesizing»:
+        строка в журнале, статус error с причиной."""
+        speaker = self.make([])
+
+        def broken(text: str, voice: SpeechVoice) -> bytes:
+            raise RuntimeError("сломался разбор")
+
+        self.synth.speak = broken
+        speaker.set_text("Раз.")
+        with self.assertLogs("tts_player.text_speaker", "ERROR"):
+            speaker.toggle_play_pause()
+            self.run_until(lambda: self.status() == "error", limit=2.0)
+        self.assertEqual("предложение 0: сломался разбор", speaker.state().error)
+
     def test_not_a_wav_is_error(self) -> None:
         speaker = self.make([])
         self.synth.speak = lambda text, voice: b"RIFF\x00\x00\x00\x00WAVE"

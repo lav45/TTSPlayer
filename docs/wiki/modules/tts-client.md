@@ -6,9 +6,10 @@ sources:
   - resource: ../../../tts_player/tts_client.py
   - resource: ../../../tts_player/speech_text.py
   - resource: ../../../tts_player/server_address.py
+  - resource: ../../../tts_player/server_reply.py
   - resource: ../../../tests/test_tts_client.py
   - resource: ../../../tests/test_speech_text.py
-verified: 2026-12-19T15:15:56Z
+verified: 2026-12-19T15:42:44Z
 ---
 
 # Клиент TTS сервиса К5 и подготовка текста
@@ -16,7 +17,8 @@ verified: 2026-12-19T15:15:56Z
 `tts_client.py` — читающая сторона [маршрутов К5 сервиса](tts-service.md): `TtsClient(url, *, timeout=60.0)`,
 стандартная библиотека (`http.client`), каждый запрос на своём соединении. Адрес — `http://хост:порт` без пути, запроса
 и фрагмента, иначе `ValueError`; разбор общий с [клиентом К6](server-api.md) и [потоком К3](sse-client.md)
-(`parse_server_address`). Проверка типа поля и текст причины ответа — из `server_api` (`ServerApi.field`, `error_text`).
+(`parse_server_address`). Проверка типа поля и текст причины ответа — общие с клиентом К6, `server_reply.py` (`field`,
+`error_text`).
 
 ## Запросы
 
@@ -42,8 +44,8 @@ verified: 2026-12-19T15:15:56Z
 
 `speech_text.py` — `speech_sentences(text)`: `filter_text` (убирает разметку, код, ссылки, секреты, служебные фразы
 агента) и `split_sentences` (деление по знаку конца и пробелу). Нечего произносить — пустой список. Правила перенесены
-из claude-code-tts без изменений (MIT, уведомление в шапке модуля); режим документа форка (`filter_document`) не
-перенесён.
+из claude-code-tts без изменений (MIT, уведомление в шапке модуля), `speech_sentences` добавлена; режим документа форка
+(`filter_document`) не перенесён.
 
 ## Тесты
 

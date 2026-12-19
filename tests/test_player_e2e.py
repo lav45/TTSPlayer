@@ -439,13 +439,20 @@ class PlayerE2ETest(PlayerProcessCase):
         self.assertFalse((self.runtime / "tts-player" / "messages.json").exists())
         self.assertEqual(kept, sorted(p.name for p in self.store.iterdir()))
 
-    def test_sentence_of_task_queued_before_exit_plays_after_restart(self) -> None:
+    def test_sentence_in_synthesis_at_exit_is_sent_again_after_restart_and_plays(self) -> None:
+        """Синтез прошлого запуска (очередь в процессе плеера) не договорил предложение: новый
+        запуск отдаёт его снова новой задачей, и её предложение играет."""
         session = self.session
         self.start_player()
-        self.task_ids["aaaaaa"] = self.hook_task(session, "text aaaaaa")["id"]
+        before = self.hook_task(session, "text aaaaaa")["id"]
         self.proc.send_signal(signal.SIGTERM)
         self.assertEqual(0, self.proc.wait(timeout=WAIT))
         self.start_player()
+        line = SYNTHESIS_LINE.match(self.next_line("piece "))
+        while line["task"] == before:  # строка первого запуска ещё не прочитана
+            line = SYNTHESIS_LINE.match(self.next_line("piece "))
+        self.assertEqual(session, line["session"])
+        self.task_ids["aaaaaa"] = line["task"]
         self.drop(self.sentence(session, "aaaaaa", 0))
         self.assertTrue(self.next_line("playing ").endswith(
             f"_{self.task_ids['aaaaaa']}_tts_queue_{session}_aaaaaa_s0.wav"))

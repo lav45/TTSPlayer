@@ -500,9 +500,15 @@ class Player:
 
     def _on_split(self, message: Message, speech: list[str]) -> None:
         """Предложения текста пришли: дальше текст — по предложениям (_feed), если разом он в
-        синтез не отдавался. Текущее, доигранное до конца полученного и ждущее предложения,
-        могло этим завершиться: тогда — конец сообщения."""
+        синтез не отдавался. Текст разом, отданный прошлым запуском и не договорённый им (по
+        делению это теперь видно), — не отдан (MessageQueue.forget_lost). Текущее, доигранное
+        до конца полученного и ждущее предложения, могло этим завершиться: тогда — конец
+        сообщения."""
         message.speech = speech
+        if message not in self._sent_in_run:
+            for queue in self._queues.values():
+                if message in queue.messages:
+                    queue.forget_lost(message)
         if message is self._current:
             self._end_if_waiting()
         self._changed()

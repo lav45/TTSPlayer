@@ -41,8 +41,10 @@ class Synthesizer:
 
     speak — синтез одного текста здесь же, в потоке вызывающего (свой текст): голос настроек,
     нет его в сервисе — первый доступный (pick_voice). Список голосов (GET /voices) запоминается:
-    спрашивается заново после сбоя синтеза (голос удалён, сервис перезапущен) и когда голоса
-    настроек в запомненном списке нет (его могли скачать)."""
+    спрашивается заново после сбоя синтеза (голос удалён, сервис перезапущен) и когда сменился
+    голос настроек, а в запомненном списке его нет (его могли скачать). Список без голоса
+    настроек, полученный для него же, служит до сбоя или смены голоса: GET /voices не идёт на
+    каждое предложение."""
 
     def __init__(self, client: TtsClient, store: SentenceStore,
                  new_id: Callable[[], str] = lambda: secrets.token_hex(8)) -> None:
@@ -53,6 +55,7 @@ class Synthesizer:
         self._new_id = new_id
         self._tasks: queue.SimpleQueue = queue.SimpleQueue()
         self._voices: list[Voice] | None = None  # запомненный GET /voices; None — спросить
+        self._asked_for: str | None = None  # голос настроек, для которого спрошен _voices
         self._voices_lock = threading.Lock()  # speak зовут поток синтеза и поток своего текста
         self._thread: threading.Thread | None = None
         self._stopped = threading.Event()
@@ -74,17 +77,21 @@ class Synthesizer:
         except TtsError:
             with self._voices_lock:
                 self._voices = None
+                self._asked_for = None
             raise
 
     def _voice_list(self, wanted: str) -> list[Voice]:
-        """Запомненный список голосов; нет его или в нём нет wanted — спросить сервис."""
+        """Запомненный список голосов; нет его или в нём нет wanted, а спрошен он для другого
+        голоса — спросить сервис."""
         with self._voices_lock:
             voices = self._voices
-        if voices is not None and any(v.id == wanted for v in voices):
+            asked_for = self._asked_for
+        if voices is not None and (asked_for == wanted or any(v.id == wanted for v in voices)):
             return voices
         voices = self._client.voices()
         with self._voices_lock:
             self._voices = voices
+            self._asked_for = wanted
         return voices
 
     def stop(self) -> None:

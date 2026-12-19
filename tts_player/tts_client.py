@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from tts_player.server_address import parse_server_address
-from tts_player.server_api import ServerApi, error_text
+from tts_player.server_reply import error_text, field
 
 DEFAULT_TIMEOUT = 60.0
 DOWNLOAD_DEADLINE = 600.0  # с: дольше сервис не качает голос с GitHub (tts_service.catalog.DOWNLOAD_DEADLINE)
@@ -81,17 +81,17 @@ class TtsClient:
 
     @staticmethod
     def voice(item) -> Voice:
-        langs = ServerApi.field(item, "langs", list)
+        langs = field(item, "langs", list)
         if not all(isinstance(lang, str) for lang in langs):
             raise TypeError(f"langs: {langs!r} не список строк")
-        return Voice(ServerApi.field(item, "id", str), ServerApi.field(item, "speakers", int), langs)
+        return Voice(field(item, "id", str), field(item, "speakers", int), langs)
 
     @staticmethod
     def catalog_voice(item) -> CatalogVoice:
         return CatalogVoice(
-            ServerApi.field(item, "id", str),
-            ServerApi.field(item, "bytes", int),
-            ServerApi.field(item, "installed", bool),
+            field(item, "id", str),
+            field(item, "bytes", int),
+            field(item, "installed", bool),
         )
 
     @contextlib.contextmanager

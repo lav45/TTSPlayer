@@ -143,6 +143,14 @@ class SynthesizerTest(SynthesizerCase):
         self.synth.speak("Три.", VOICE)
         self.assertEqual(2, self.client.voice_requests)
 
+    def test_voice_missing_from_service_asks_list_once_for_many_sentences(self) -> None:
+        """Голоса настроек в сервисе нет: звучит первый доступный, а список спрашивается один
+        раз, а не на каждое предложение."""
+        self.client.voice_list = [Voice("other", 2, ["en"])]
+        for text in ("Раз.", "Два.", "Три."):
+            self.synth.speak(text, VOICE)
+        self.assertEqual((1, "other"), (self.client.voice_requests, self.client.calls[-1][1]))
+
     def test_voice_missing_from_cached_list_asks_again(self) -> None:
         """Голос настроек появился в сервисе позже (скачан): список спрашивается заново."""
         self.synth.speak("Раз.", VOICE)

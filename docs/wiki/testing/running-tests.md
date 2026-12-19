@@ -12,7 +12,7 @@ sources:
   - resource: ../../../tests/test_hook_joint.py
   - resource: ../../../tests/test_paging_joint.py
   - resource: ../../../tests/test_tts_joint.py
-verified: 2026-12-19T15:28:38Z
+verified: 2026-12-19T15:42:44Z
 ---
 
 # Запуск тестов и общие заглушки
@@ -121,7 +121,6 @@ compose → `EventStream` на хосте. Скрипт запускается �
 ```bash
 (export COMPOSE_PROJECT_NAME=tts-service-joint TTS_SERVICE_IMAGE=tts-service:joint TTS_SERVICE_PORT=18738 \
    TTS_VOICES_DIR="$(mktemp -d)"
- cp -r ~/.claude-tts/sherpa-models/supertonic-3 "$TTS_VOICES_DIR/"
  trap '(cd tts && docker compose down --rmi all); rm -rf "$TTS_VOICES_DIR"' EXIT
  cp -r ~/.claude-tts/sherpa-models/supertonic-3 "$TTS_VOICES_DIR/"
  (cd tts && docker compose up -d --build) \

@@ -13,9 +13,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from tts_player.server_address import parse_server_address
+from tts_player.server_reply import error_text, field
 
 DEFAULT_TIMEOUT = 5.0
-ERROR_TEXT_LIMIT = 200  # сколько знаков тела ответа не 200 попадает в причину, если в нём нет поля error
 
 
 class ServerError(Exception):
@@ -81,9 +81,9 @@ class ServerApi:
                 raise TypeError(f"data: {data!r} не список")
             return Page(
                 [self.build(MessageInfo, item) for item in data],
-                self.field(body, "iterator", str | None),
-                self.field(body, "prevIterator", str | None),
-                self.field(body, "done", bool),
+                field(body, "iterator", str | None),
+                field(body, "prevIterator", str | None),
+                field(body, "done", bool),
             )
 
     def message(self, session_id: str, message_id: int) -> Message | None:
@@ -97,20 +97,12 @@ class ServerApi:
     def session_path(session_id: str) -> str:
         return f"/sessions/{urllib.parse.quote(session_id, safe='')}"
 
-    @classmethod
-    def build(cls, kind: type, item):
+    @staticmethod
+    def build(kind: type, item):
         """kind из известных полей объекта item; лишние поля игнорируются."""
         if not isinstance(item, dict):
             raise TypeError(f"{kind.__name__}: {item!r} не объект")
-        return kind(**{name: cls.field(item, name, hint) for name, hint in typing.get_type_hints(kind).items()})
-
-    @staticmethod
-    def field(item, name: str, hint):
-        """Поле name объекта item; нет его или тип не hint — KeyError или TypeError. Число — не bool."""
-        value = item[name]
-        if not isinstance(value, hint) or (isinstance(value, bool) and hint is not bool):
-            raise TypeError(f"{name}: {value!r} не {hint}")
-        return value
+        return kind(**{name: field(item, name, hint) for name, hint in typing.get_type_hints(kind).items()})
 
     @contextlib.contextmanager
     def expect_shape(self) -> Iterator[None]:
@@ -142,15 +134,3 @@ class ServerApi:
             return json.loads(body)
         except ValueError as error:
             raise ServerError(f"сервер {self.url}: ответ на {path} не JSON: {error}") from error
-
-
-def error_text(body: bytes) -> str:
-    """Поле error ответа сервера ({"error": "…"}), иначе начало тела как есть."""
-    text = body.decode("utf-8", errors="replace")
-    try:
-        fields = json.loads(text)
-    except ValueError:
-        return text[:ERROR_TEXT_LIMIT]
-    if isinstance(fields, dict) and isinstance(fields.get("error"), str):
-        return fields["error"]
-    return text[:ERROR_TEXT_LIMIT]

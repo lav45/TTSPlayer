@@ -24,7 +24,7 @@ sources:
   - resource: ../../../tts/systemd/tts-service.service
   - resource: ../../../server/tts_server/api.py
   - resource: ../../../server/tts_server/config.py
-verified: 2026-12-19T14:13:19Z
+verified: 2026-12-19T15:42:44Z
 ---
 
 # TTS сервис: голоса и синтез К5
@@ -127,7 +127,8 @@ ffmpeg — `SynthesisError` с причиной; модель, которая н
 
 Первая строка вывода — `http://<host>:<port>/`. Выход: 0 — SIGTERM или SIGINT; 1 — адрес не занять (первая строка stderr
 начинается с `<host>:<port>`); 2 — неверное окружение (первая строка stderr начинается с имени переменной) или
-аргументы.
+аргументы; 3 — папку голосов не создать или не убрать в ней временные папки (первая строка stderr начинается с пути
+папки).
 
 ## Тесты
 
@@ -140,7 +141,7 @@ ffmpeg — `SynthesisError` с причиной; модель, которая н
 ответ API выпуска, раздача tar.bz2, обрыв, код ошибки, пауза скачивания): список, установка, сбои, два одновременных
 POST, медленное скачивание одного голоса не держит другие, предел скачивания, удаление с выгрузкой модели и только
 настоящего голоса; `test_config.py` — окружение и процесс `serve` (вывод, создание папки голосов, уборка `.tmp-…` при
-старте, SIGTERM, коды выхода 1 и 2); `test_service.py` — usage, `build` и `start` (образа нет — сборка, затем
+старте, SIGTERM, коды выхода 1, 2 и 3); `test_service.py` — usage, `build` и `start` (образа нет — сборка, затем
 `compose up`; есть — сразу `compose up`) `tts-service-service` с заглушкой `docker`. Запуск — стадия `test` образа:
 `docker build --target test -t tts-service:test tts && docker run --rm --label owner=claude-code --name claude-tts-service-unit tts-service:test`.
 С настоящей моделью — копия папки голоса во временной папке, смонтированная в контейнер, и

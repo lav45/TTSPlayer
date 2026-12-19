@@ -3,6 +3,7 @@ import io
 import json
 import threading
 import unittest
+import unittest.mock
 
 from tests.github import make_archive, voice_files
 from tests import TIMEOUT

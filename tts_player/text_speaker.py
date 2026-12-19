@@ -76,7 +76,8 @@ def text_sentences(text: str) -> list[tuple[str, Span]]:
 class _Synthesis:
     """Один синтез своего текста в фоновом потоке: предложения по порядку — speak, WAV —
     <out_dir>/<номер>.wav (сначала .part.wav, затем переименование); готовое — on_ready, всё
-    готово — on_done, сбой — on_error(текст) и конец, в главном цикле GLib. После stop колбэков
+    готово — on_done, сбой — on_error(текст) и конец (неожиданная ошибка — ещё и строка в
+    журнале), в главном цикле GLib. После stop колбэков
     нет; идущий запрос поток не ждёт (daemon), его ответ выбрасывается."""
 
     def __init__(self, sentences: list[tuple[str, Span]], out_dir: Path,
@@ -102,6 +103,10 @@ class _Synthesis:
             try:
                 duration = self._write(self._speak(text), path)
             except (TtsError, OSError, EOFError, wave.Error) as error:
+                self._post(self._on_error, f"предложение {index}: {error}")
+                return
+            except Exception as error:  # noqa: BLE001 — неожиданное не оставляет текст в synthesizing
+                log.exception("предложение %d своего текста: сбой синтеза", index)
                 self._post(self._on_error, f"предложение {index}: {error}")
                 return
             self._post(self._on_ready, _Ready(path, duration, span))

@@ -2,7 +2,8 @@
 
 Правила перенесены из claude-code-tts без изменений: filter_text и его помощники (claude_code_tts/filter.py),
 split_sentences (claude_code_tts/bridge.py). Режим filter_document и read_and_filter форка не нужны — не перенесены.
-Единственное изменение — _filter_markdown без параметра drop_long_code: filter_text всегда включал его.
+У _filter_markdown нет параметра drop_long_code: filter_text всегда включал его. Добавлена своя speech_sentences —
+filter_text, затем split_sentences.
 
 Источник: claude-code-tts (https://github.com/melderan/claude-code-tts, форк https://github.com/lav45/claude-code-tts,
 ветка lav45): src/claude_code_tts/filter.py и bridge.py. Лицензия claude-code-tts:

@@ -128,6 +128,16 @@ class ServeTest(unittest.TestCase):
 
         self.assertEqual(["supertonic-3"], [path.name for path in self.voices.iterdir()])
 
+    def test_unusable_voices_folder_exits_3_and_names_the_folder(self):
+        self.voices.parent.mkdir(parents=True, exist_ok=True)
+        self.voices.write_text("не папка")
+        process = self.start(TTS_SERVICE_HOST="127.0.0.1", TTS_SERVICE_PORT=str(self.free_port()))
+
+        _, stderr = process.communicate(timeout=self.TIMEOUT)
+
+        self.assertEqual(3, process.returncode)
+        self.assertTrue(stderr.startswith(f"{self.voices}: папка голосов"), stderr)
+
     def test_busy_port_exits_1_and_names_the_address(self):
         with socket.socket() as busy:
             busy.bind(("127.0.0.1", 0))

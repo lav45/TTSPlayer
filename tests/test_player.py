@@ -372,13 +372,20 @@ class PlayerOutputAndExitTest(PlayerCase):
         self.assertEqual((True, [], "text aa"), (heard.heard, heard.sentences, heard.text))
         self.assertEqual([self.path(B0)], [s.path for s in unheard.sentences])
 
-    def test_sentence_of_task_queued_before_exit_plays_after_restart(self) -> None:
+    def test_whole_text_in_synthesis_at_exit_is_sent_again_on_play_after_restart(self) -> None:
+        """Плеер вышел, пока текст синтезировался разом: синтез прошлого запуска его уже не
+        пришлёт (очередь Synthesizer — в процессе), поэтому после перезапуска сообщение не ждёт
+        его предложений — play отдаёт текст в синтез заново, и оно звучит."""
         self.player.start()
         self.announce("aa")
         self.player.shutdown()
         self.restart()
-        self.arrive(A0)
-        self.assertEqual([A0], self.playback.played)
+        self.synth.ids.append("ee")
+        self.player.play_message(self.state().messages[0])
+        self.assertEqual((2, ["text aa"], "ee"),
+                         (len(self.synth.puts), self.synth.puts[-1]["sentences"], self.task()))
+        self.arrive("1000000000000000009_ee_tts_queue_S_ee_s0.wav")
+        self.assertEqual(["1000000000000000009_ee_tts_queue_S_ee_s0.wav"], self.playback.played)
 
     def test_joined_file_of_older_saved_messages_is_deleted_at_start(self) -> None:
         """messages.json до отказа от склейки демона: ключ audio не читается, его файл в store/
@@ -3289,6 +3296,22 @@ class PlayerByPiecesTest(PlayerCase):
         self.player.play_message(a)
         self.assertEqual("Три.", self.texts()[-1])
 
+    def test_sentence_in_synthesis_at_exit_is_sent_again_after_restart_and_plays(self) -> None:
+        """Плеер вышел, пока синтезировалось «Два.»: синтез прошлого запуска его уже не пришлёт,
+        поэтому после перезапуска оно не числится в работе — отдаётся снова и звучит."""
+        a = self.hook("ha")
+        a0 = self.deliver(a, 0)
+        self.assertEqual(["Раз.", "Два."], self.texts())
+        self.player.shutdown()
+        self.restart_split()
+        a = self.player._queue.messages[-1]
+        self.assertEqual({"1f": 0}, a.pieces)
+        self.player.play_message(a)
+        self.assertEqual(["Раз.", "Два.", "Два."], self.texts())
+        a1 = self.deliver(a, 1)
+        self.finish()
+        self.assertEqual([a0, a1], self.playback.played[-2:])
+
     def test_heard_before_restart_gets_first_sentence_ahead_and_plays_next(self) -> None:
         """Прослушанные до перезапуска остались без звука: пока играет первая, в синтез —
         первое предложение второй, и автопереход её играет, а не пропускает."""
@@ -3404,6 +3427,25 @@ class PlayerByPiecesTest(PlayerCase):
         self.assertEqual([TEXT3], self.texts())
         self.splitter.answer(0, 0, SPEECH3)
         self.assertEqual([TEXT3], self.texts())  # разом отданное по предложениям не дублируется
+
+    def test_whole_text_cut_by_exit_is_sent_again_on_play_after_restart(self) -> None:
+        """Текст разом, от которого до выхода пришло только первое предложение: после
+        перезапуска деление показывает, что он не договорён, — play отдаёт его заново, а
+        пришедшее не играется как целое."""
+        self.player.take_task(HookTask("ha", 1.0, "S", "proj", TEXT3, "p", 1.0,
+                                       {"id": "ha", "text": TEXT3}))
+        a = self.state().messages[-1]
+        self.player.play_message(a)
+        self.player.stop()
+        path = self.store_dir / "1000000000000000001_1f_tts_queue_S_1f_s0.wav"
+        write_wav(path, SECONDS)
+        self.player.take_sentence(Sentence(1000000000000000001, "1f", "S", "1f", 0, path))
+        self.player.shutdown()
+        self.restart_split()
+        a = self.player._queue.messages[-1]
+        self.assertEqual(([], False), (a.sentences, path.exists()))
+        self.player.play_message(a)
+        self.assertEqual([TEXT3, TEXT3], self.texts())
 
     def test_shutdown_stops_splitter_and_synthesizer(self) -> None:
         self.player.shutdown()

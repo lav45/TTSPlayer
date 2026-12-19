@@ -5,8 +5,9 @@ description: "ServerApi читает у сервера активные сесс
 sources:
   - resource: ../../../tts_player/server_api.py
   - resource: ../../../tts_player/server_address.py
+  - resource: ../../../tts_player/server_reply.py
   - resource: ../../../tests/test_server_api.py
-verified: 2026-12-19T14:17:38Z
+verified: 2026-12-19T15:42:44Z
 ---
 
 # Клиент К6: сессии и сообщения сервера
@@ -15,7 +16,9 @@ verified: 2026-12-19T14:17:38Z
 библиотека (`http.client`), каждый запрос на своём соединении. Адрес — `http://хост:порт` без пути, запроса и фрагмента,
 иначе `ValueError`. Ответ читается по известным полям датаклассов: лишние поля сервера игнорируются, тип каждого поля
 проверяется (`cwd` и `iterator` — строка или `null`, `id` — целое, не `true`, `done` — булево). Разбор адреса общий с
-[клиентом потока К3](sse-client.md): `parse_server_address` в `server_address.py`.
+[клиентом потока К3](sse-client.md): `parse_server_address` в `server_address.py`; проверка типа поля (`field`) и текст
+причины ответа (`error_text`: поле `error`, иначе начало тела до 200 знаков) — общие с [клиентом К5](tts-client.md),
+`server_reply.py`.
 
 ## Запросы
 
