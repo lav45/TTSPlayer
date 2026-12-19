@@ -1,0 +1,144 @@
+"""Хранилище сервера: сессии, сообщения и журнал событий в sqlite."""
+
+import json
+import sqlite3
+import threading
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal, NamedTuple
+
+type Kind = Literal["reply", "intermediate", "question"]
+
+# Сессию открыло сообщение, а не клиент: каким harness'ом, неизвестно.
+UNKNOWN_HARNESS = "unknown"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id TEXT PRIMARY KEY,
+    cwd        TEXT,
+    harness    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id         INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions (session_id),
+    kind       TEXT NOT NULL,
+    text       TEXT NOT NULL,
+    at         TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+    n    INTEGER PRIMARY KEY,
+    type TEXT NOT NULL,
+    data TEXT NOT NULL,
+    at   TEXT NOT NULL
+);
+"""
+
+
+class Event(NamedTuple):
+    n: int
+    type: str
+    data: dict
+    at: str
+
+
+class Store:
+    def __init__(self, path: Path) -> None:
+        # Маршруты сервера зовут хранилище из потоков; операции идут по одной (_lock).
+        self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self._lock = threading.Lock()
+        self._db.executescript(SCHEMA)
+        self.epoch = self._read_or_create_epoch()
+
+    def close(self) -> None:
+        self._db.close()
+
+    def open_session(self, session_id: str, cwd: str | None, harness: str) -> bool:
+        with self._transaction():
+            return self._open_session(session_id, cwd, harness)
+
+    def add_message(self, session_id: str, kind: Kind, text: str) -> int:
+        with self._transaction():
+            self._open_session(session_id, None, UNKNOWN_HARNESS)
+            number = self._next_number()
+            at = _now()
+            self._db.execute(
+                "INSERT INTO messages (id, session_id, kind, text, at) VALUES (?, ?, ?, ?, ?)",
+                (number, session_id, kind, text, at),
+            )
+            data = {"id": number, "session_id": session_id, "kind": kind, "text": text, "at": at}
+            self._record(number, "message.created", data, at)
+            return number
+
+    def close_session(self, session_id: str) -> None:
+        with self._transaction():
+            if not self._is_known(session_id):
+                return
+            self._db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            self._db.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+            self._record(self._next_number(), "session.closed", {"session_id": session_id}, _now())
+
+    def select_session(self, session_id: str) -> bool:
+        with self._transaction():
+            if not self._is_known(session_id):
+                return False
+            self._record(self._next_number(), "session.selected", {"session_id": session_id}, _now())
+            return True
+
+    def events_after(self, n: int) -> list[Event]:
+        rows = self._db.execute("SELECT n, type, data, at FROM events WHERE n > ? ORDER BY n", (n,))
+        return [Event(n, type, json.loads(data), at) for n, type, data, at in rows]
+
+    def _open_session(self, session_id: str, cwd: str | None, harness: str) -> bool:
+        if self._is_known(session_id):
+            return False
+        self._db.execute(
+            "INSERT INTO sessions (session_id, cwd, harness) VALUES (?, ?, ?)",
+            (session_id, cwd, harness),
+        )
+        at = _now()
+        data = {"session_id": session_id, "cwd": cwd, "harness": harness, "at": at}
+        self._record(self._next_number(), "session.opened", data, at)
+        return True
+
+    def _is_known(self, session_id: str) -> bool:
+        row = self._db.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+        return row is not None
+
+    def _next_number(self) -> int:
+        return self._db.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM events").fetchone()[0]
+
+    def _record(self, number: int, type: str, data: dict, at: str) -> None:
+        self._db.execute(
+            "INSERT INTO events (n, type, data, at) VALUES (?, ?, ?, ?)",
+            (number, type, json.dumps(data, ensure_ascii=False), at),
+        )
+
+    def _read_or_create_epoch(self) -> str:
+        with self._transaction():
+            row = self._db.execute("SELECT value FROM meta WHERE key = 'epoch'").fetchone()
+            if row:
+                return row[0]
+            epoch = uuid.uuid4().hex
+            self._db.execute("INSERT INTO meta (key, value) VALUES ('epoch', ?)", (epoch,))
+            return epoch
+
+    @contextmanager
+    def _transaction(self):
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            self._db.execute("COMMIT")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).astimezone().isoformat()

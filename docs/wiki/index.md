@@ -21,6 +21,7 @@ okf_version: "0.2.1"
 * [Диктовка и ворота звука](modules/dictation.md) - DictationWatch следит за записью через pactl, DictationGate закрывает звук на время диктовки.
 * [Настройки и служебные модули](modules/settings-and-runtime.md) - PlayerSettings, SettingsError, runtime_dir, Instance, Background, atomic_json.
 * [Окно, представление и запуск](modules/window-and-view.md) - PlayerWindow и трей на GTK, view без Gtk, __main__ с разбором аргументов и главным циклом.
+* [Сервер: хранилище и журнал событий](modules/server.md) - tts_server.store.Store: сессии и сообщения в sqlite, журнал событий, эпоха.
 * [Синтез, счёт предложений и хранение](modules/synthesis-and-storage.md) - TextSpeaker, процессы synth_worker и sentence_count_worker, хранилище предложений, messages.json, очередь и настройки демона.
 * [Ядро плеера: курсор, очереди, сессии](modules/player-core.md) - Player ведёт курсор по очередям сессий; MessageQueue, Sessions и модель данных.
 
