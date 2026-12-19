@@ -1,16 +1,20 @@
 ---
 type: Module
 title: "TTS сервис: голоса и синтез К5"
-description: "tts_service: папка голосов Supertonic, синтез предложения в WAV со скоростью и громкостью, маршруты К5, окружение и запуск serve."
+description: "tts_service: папка голосов Supertonic и её каталог на GitHub, синтез предложения в WAV со скоростью и громкостью, маршруты К5, окружение и запуск serve."
 sources:
   - resource: ../../../tts/tts_service/voices.py
   - resource: ../../../tts/tts_service/engine.py
+  - resource: ../../../tts/tts_service/catalog.py
   - resource: ../../../tts/tts_service/api.py
   - resource: ../../../tts/tts_service/config.py
   - resource: ../../../tts/tts_service/__main__.py
   - resource: ../../../tts/tests/test_voices.py
   - resource: ../../../tts/tests/test_engine.py
+  - resource: ../../../tts/tests/test_catalog.py
   - resource: ../../../tts/tests/test_api.py
+  - resource: ../../../tts/tests/service.py
+  - resource: ../../../tts/tests/github.py
   - resource: ../../../tts/tests/test_config.py
   - resource: ../../../tts/tests/test_service.py
   - resource: ../../../tts/Dockerfile
@@ -20,7 +24,7 @@ sources:
   - resource: ../../../tts/systemd/tts-service.service
   - resource: ../../../server/tts_server/api.py
   - resource: ../../../server/tts_server/config.py
-verified: 2026-12-19T13:54:54Z
+verified: 2026-12-19T14:06:56Z
 ---
 
 # TTS сервис: голоса и синтез К5
@@ -33,8 +37,9 @@ verified: 2026-12-19T13:54:54Z
 
 `Voices(folder)` (`voices.py`) читает папку заново на каждый вызов. Голос — подпапка с `tts.json` и `voice.bin`, `id` —
 имя подпапки. `list()` — голоса по возрастанию `id`: `Voice(id, path, speakers, langs)`. `find(id)` читает только
-подпапку `id` и молча, без строк в stderr, даёт `None`, если она не голос; `id`, который не имя подпапки (пустой, `.`,
-`..`, с `/` или NUL), — не голос.
+подпапку `id` и молча, без строк в stderr, даёт `None`, если она не голос. `exists(id)` — есть ли подпапка с таким
+именем, голос она или нет. `id`, который не имя подпапки (`is_voice_id`: пустой, с `/` или NUL, с точки в начале — `.`,
+`..` и временные папки `.tmp-…`), — не голос; `list()` такие подпапки пропускает молча.
 
 - `speakers` — первое число заголовка `voice.bin` (шесть int64 — формы ttl и dp, как читает sherpa-onnx); модель для
   этого не грузится.
@@ -43,6 +48,21 @@ verified: 2026-12-19T13:54:54Z
 - Подпапка без `tts.json` или `voice.bin`, с `voice.bin`, который не прочитать (`OSError`), с заголовком короче 48 байт
   или без говорящих в `list()` пропускается со строкой `voices: <имя> пропущен: <причина>` в stderr; файлы в папке
   голосов пропускаются молча.
+
+## Каталог голосов
+
+`Catalog(api_url, voices)` (`catalog.py`) — голоса выпуска `tts-models` sherpa-onnx на GitHub: ассеты с `supertonic` в
+имени и расширением `.tar.bz2`, `id` — имя без расширения (должно быть именем подпапки голоса). Список берётся из
+`<api_url>/repos/k2-fsa/sherpa-onnx/releases/tags/tts-models` на каждый запрос, адрес — `TTS_SERVICE_GITHUB_API`.
+
+- `install(id)` → `(голос, скачан ли сейчас)`. Нет `id` в каталоге — `NotInCatalogError`. Установка и удаление идут по
+  очереди под одной блокировкой: второй запрос того же голоса ждёт первый и видит голос уже установленным. Архив (адрес
+  из ответа GitHub) скачивается во временную папку `.tmp-…` внутри папки голосов, размер должен совпасть с размером
+  ассета; `tarfile` с фильтром `data` распаковывает его; результат — единственная папка архива, она должна быть голосом
+  (`read_voice`: `tts.json`, `voice.bin` с заголовком) и переименовывается в папку голосов целиком. Любой сбой (ответ
+  GitHub, обрыв, битый архив, путь вне папки, не одна папка, не голос, занятое имя) — `CatalogError`; временная папка
+  убирается, папка голосов не меняется.
+- `remove(id)` — папка голоса переименовывается во временную и удаляется; нет подпапки — `False`.
 
 ## Синтез
 
@@ -57,8 +77,8 @@ verified: 2026-12-19T13:54:54Z
 3. Громкость: уровень речи — средний RMS самой громкой пятой части окон по 50 мс — приводится к -16 dBFS
    (`TARGET_DBFS`), но пик не выше -1 dBFS (`PEAK_DBFS`); усиление меньше 0.1 дБ не применяется.
 
-Сбой загрузки или синтеза модели, пустой звук, сбой ffmpeg — `SynthesisError` с причиной; модель, которая не
-загрузилась, грузится снова при следующем запросе.
+`unload(id)` выгружает модель голоса из памяти (удаление голоса). Сбой загрузки или синтеза модели, пустой звук, сбой
+ffmpeg — `SynthesisError` с причиной; модель, которая не загрузилась, грузится снова при следующем запросе.
 
 Движок — интерфейс `Engine` (`load(path) -> Model`,
 `Model.generate(text, speaker, lang) -> Audio(samples, sample_rate)`). `SherpaEngine` строит `OfflineTts` Supertonic из
@@ -72,27 +92,32 @@ verified: 2026-12-19T13:54:54Z
 `reply`) и чтение окружения (`config.read_text`, `config.read_number`) — копии из `server/tts_server/api.py` и
 `server/tts_server/config.py`: сервер и сервис — отдельные образы, копии правятся вместе, вручную.
 
-| Запрос                                                   | Ответ                                           |
-|----------------------------------------------------------|-------------------------------------------------|
-| `GET /voices`                                            | 200 `[{id, speakers, langs}]` — `Voices.list()` |
-| `POST /synthesize` `{text, voice, speaker, speed, lang}` | 200 `audio/wav` — `Synthesizer.synthesize`      |
+| Запрос                                                   | Ответ                                                                                                   |
+|----------------------------------------------------------|---------------------------------------------------------------------------------------------------------|
+| `GET /voices`                                            | 200 `[{id, speakers, langs}]` — `Voices.list()`                                                         |
+| `POST /synthesize` `{text, voice, speaker, speed, lang}` | 200 `audio/wav` — `Synthesizer.synthesize`                                                              |
+| `GET /voices/catalog`                                    | 200 `[{id, bytes, installed}]`; `installed` — голос есть в папке                                        |
+| `POST /voices/{id}`                                      | 201 `{id, speakers, langs}` — скачан; 200 — уже был; 404 — нет в каталоге; 502 — сбой GitHub или архива |
+| `DELETE /voices/{id}`                                    | 204 — папка удалена, модель выгружена; 404 — нет подпапки                                               |
 
 Все поля `/synthesize` обязательны. Проверки по порядку: `text` — непустая строка, иначе 400, длиннее 10 000 символов
 (`MAX_TEXT`) — 413; `voice` — непустая строка; `speed` — число от 0.5 до 4.0; голоса нет в папке — 404; `speaker` —
 целое от 0 до `speakers - 1` голоса; `lang` — из `langs` голоса. Неверное поле — 400 с его именем в причине, до синтеза.
-Сбой синтеза — 500 `{"error": "синтез не удался: …"}` и строка в stderr. Остальное — как у сервера: битый JSON или не
-объект — 400; тело больше 1 МБ (`MAX_BODY`) — 413, тело не читается; неизвестный путь — 404; неизвестный метод — 405 с
-`Allow`; другой сбой — 500. У каждой ошибки тело `{"error": "<причина>"}`, журнал запросов не ведётся.
+Сбой GitHub или архива в маршрутах каталога — 502 `{"error"}` с причиной. Сбой синтеза — 500
+`{"error": "синтез не удался: …"}` и строка в stderr. Остальное — как у сервера: битый JSON или не объект — 400; тело
+больше 1 МБ (`MAX_BODY`) — 413, тело не читается; неизвестный путь — 404; неизвестный метод — 405 с `Allow`; другой сбой
+— 500. У каждой ошибки тело `{"error": "<причина>"}`, журнал запросов не ведётся.
 
 ## Окружение и запуск
 
 `python3 -m tts_service serve` читает (`config.load_config`):
 
-| Переменная           | По умолчанию | Значение                 |
-|----------------------|--------------|--------------------------|
-| `TTS_SERVICE_HOST`   | `0.0.0.0`    | непустая строка          |
-| `TTS_SERVICE_PORT`   | `8738`       | целое 1–65535            |
-| `TTS_SERVICE_VOICES` | `/voices`    | папка голосов, создаётся |
+| Переменная               | По умолчанию             | Значение                                                             |
+|--------------------------|--------------------------|----------------------------------------------------------------------|
+| `TTS_SERVICE_HOST`       | `0.0.0.0`                | непустая строка                                                      |
+| `TTS_SERVICE_PORT`       | `8738`                   | целое 1–65535                                                        |
+| `TTS_SERVICE_VOICES`     | `/voices`                | папка голосов, создаётся                                             |
+| `TTS_SERVICE_GITHUB_API` | `https://api.github.com` | адрес API GitHub для каталога (в тестах — заглушка), без `/` в конце |
 
 Первая строка вывода — `http://<host>:<port>/`. Выход: 0 — SIGTERM или SIGINT; 1 — адрес не занять (первая строка stderr
 начинается с `<host>:<port>`); 2 — неверное окружение (первая строка stderr начинается с имени переменной) или
@@ -104,10 +129,12 @@ verified: 2026-12-19T13:54:54Z
 `voice.bin`); `test_engine.py` — `Synthesizer` с подменённым движком (синус вместо речи: длина WAV после atempo, уровень
 -16 dBFS, потолок пика, загрузка модели один раз, сбои) и тест с настоящей моделью: запускается, когда
 `TTS_SERVICE_TEST_VOICE` — путь к папке голоса Supertonic, русское предложение даёт WAV длиннее 0,5 с и не тишину;
-`test_api.py` — маршруты на сервере в процессе теста (свободный порт, подменённый движок); `test_config.py` — окружение
-и процесс `serve` (вывод, создание папки голосов, SIGTERM, коды выхода 1 и 2); `test_service.py` — usage, `build` и
-`start` (образа нет — сборка, затем `compose up`; есть — сразу `compose up`) `tts-service-service` с заглушкой `docker`.
-Запуск — стадия `test` образа:
+`test_api.py` — маршруты синтеза на сервере в процессе теста (`tests/service.py`: свободный порт, подменённый движок,
+заглушка GitHub); `test_catalog.py` — маршруты каталога против заглушки GitHub на `http.server` (`tests/github.py`:
+ответ API выпуска, раздача tar.bz2, обрыв, код ошибки, пауза скачивания): список, установка, сбои, два одновременных
+POST, удаление с выгрузкой модели; `test_config.py` — окружение и процесс `serve` (вывод, создание папки голосов,
+SIGTERM, коды выхода 1 и 2); `test_service.py` — usage, `build` и `start` (образа нет — сборка, затем `compose up`; есть
+— сразу `compose up`) `tts-service-service` с заглушкой `docker`. Запуск — стадия `test` образа:
 `docker build --target test -t tts-service:test tts && docker run --rm --label owner=claude-code --name claude-tts-service-unit tts-service:test`.
 С настоящей моделью — копия папки голоса во временной папке, смонтированная в контейнер, и
 `-e TTS_SERVICE_TEST_VOICE=/voices/supertonic-3`.

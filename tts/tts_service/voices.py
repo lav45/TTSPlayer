@@ -34,11 +34,15 @@ class Voices:
     def __init__(self, folder: Path) -> None:
         self._folder = folder
 
+    @property
+    def folder(self) -> Path:
+        return self._folder
+
     def list(self) -> list[Voice]:
         """Голоса по возрастанию id."""
         voices = []
         for path in sorted(self._folder.iterdir()):
-            if not path.is_dir():
+            if not is_voice_id(path.name) or not path.is_dir():
                 continue
             try:
                 voices.append(read_voice(path))
@@ -46,10 +50,14 @@ class Voices:
                 print(f"voices: {path.name} пропущен: {error}", file=sys.stderr, flush=True)
         return voices
 
+    def exists(self, voice_id: str) -> bool:
+        """Есть ли подпапка voice_id — голос или нет."""
+        return is_voice_id(voice_id) and (self._folder / voice_id).is_dir()
+
     def find(self, voice_id: str) -> Voice | None:
         """Голос с этим id; нет такого — None. Читается только папка этого голоса, молча: id, который не имя подпапки
-        (пустой, «.», «..», с «/» или NUL), — не голос."""
-        if voice_id in ("", ".", "..") or "/" in voice_id or "\0" in voice_id:
+        (см. is_voice_id), — не голос."""
+        if not is_voice_id(voice_id):
             return None
         path = self._folder / voice_id
         if not path.is_dir():
@@ -58,6 +66,12 @@ class Voices:
             return read_voice(path)
         except VoiceError:
             return None
+
+
+def is_voice_id(name: str) -> bool:
+    """Подходит ли name в имя подпапки голоса: не пустое, без «/» и NUL, не с точки — такие имена у служебных папок
+    (временная папка скачивания) и у «.», «..»."""
+    return bool(name) and not name.startswith(".") and "/" not in name and "\0" not in name
 
 
 def read_voice(path: Path) -> Voice:

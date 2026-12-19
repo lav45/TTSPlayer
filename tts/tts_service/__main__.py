@@ -10,6 +10,7 @@ import signal
 import sys
 
 from tts_service.api import make_server
+from tts_service.catalog import Catalog
 from tts_service.config import ConfigError, load_config
 from tts_service.engine import SherpaEngine, Synthesizer
 from tts_service.voices import Voices
@@ -36,7 +37,9 @@ def run_server(environ: dict[str, str]) -> int:
         return 2
     config.voices.mkdir(parents=True, exist_ok=True)
     try:
-        server = make_server(Voices(config.voices), Synthesizer(SherpaEngine()), config.host, config.port)
+        voices = Voices(config.voices)
+        server = make_server(voices, Synthesizer(SherpaEngine()), Catalog(config.github_api, voices), config.host,
+                             config.port)
     except OSError as error:
         print(f"{config.host}:{config.port}: адрес не занять: {error}", file=sys.stderr)
         return 1

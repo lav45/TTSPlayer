@@ -126,6 +126,32 @@ class VoicesTest(unittest.TestCase):
 
         self.assertEqual([unittest.mock.call(self.folder / "supertonic-3")], reader.call_args_list)
 
+    def test_folder_with_a_dot_name_is_not_a_voice_and_is_silent(self):
+        make_voice(self.folder, ".tmp-download")
+        make_voice(self.folder, "a")
+        voices = Voices(self.folder)
+        errors = io.StringIO()
+
+        with contextlib.redirect_stderr(errors):
+            self.assertEqual(["a"], [voice.id for voice in voices.list()])
+            self.assertIsNone(voices.find(".tmp-download"))
+
+        self.assertEqual("", errors.getvalue())
+
+    def test_exists_is_true_for_any_subfolder_with_a_voice_name(self):
+        make_voice(self.folder, "a")
+        (self.folder / "no-json").mkdir()
+        (self.folder / ".tmp-x").mkdir()
+        (self.folder / "README").write_text("")
+        voices = Voices(self.folder)
+
+        for voice_id in ("a", "no-json"):
+            with self.subTest(voice_id=voice_id):
+                self.assertTrue(voices.exists(voice_id))
+        for voice_id in ("missing", "README", ".tmp-x", "..", "", "a/b"):
+            with self.subTest(voice_id=voice_id):
+                self.assertFalse(voices.exists(voice_id))
+
 
 if __name__ == "__main__":
     unittest.main()

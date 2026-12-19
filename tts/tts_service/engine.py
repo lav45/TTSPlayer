@@ -111,6 +111,11 @@ class Synthesizer:
             normalize(path, TARGET_DBFS, PEAK_DBFS)
             return path.read_bytes()
 
+    def unload(self, voice_id: str) -> None:
+        """Выгружает модель голоса voice_id из памяти; не загружена — ничего."""
+        with self._lock:
+            self._models.pop(voice_id, None)
+
     def _generate(self, voice: Voice, text: str, speaker: int, lang: str) -> Audio:
         with self._lock:
             try:

@@ -18,13 +18,19 @@ class LoadConfigTest(unittest.TestCase):
     def test_empty_environment_gives_defaults(self):
         config = load_config({})
 
-        self.assertEqual(("0.0.0.0", 8738, "/voices"), (config.host, config.port, str(config.voices)))
+        self.assertEqual(("0.0.0.0", 8738, "/voices", "https://api.github.com"),
+                         (config.host, config.port, str(config.voices), config.github_api))
 
     def test_values_from_environment(self):
         config = load_config({"TTS_SERVICE_HOST": "127.0.0.1", "TTS_SERVICE_PORT": "9000",
                               "TTS_SERVICE_VOICES": "/tmp/v"})
 
         self.assertEqual(("127.0.0.1", 9000, "/tmp/v"), (config.host, config.port, str(config.voices)))
+
+    def test_github_api_from_environment_without_trailing_slash(self):
+        config = load_config({"TTS_SERVICE_GITHUB_API": "http://127.0.0.1:9/"})
+
+        self.assertEqual("http://127.0.0.1:9", config.github_api)
 
     def test_port_bounds_are_accepted(self):
         self.assertEqual(1, load_config({"TTS_SERVICE_PORT": "1"}).port)
@@ -39,7 +45,7 @@ class LoadConfigTest(unittest.TestCase):
                 self.assertTrue(str(caught.exception).startswith("TTS_SERVICE_PORT"), str(caught.exception))
 
     def test_empty_host_and_voices_name_the_variable(self):
-        for name in ("TTS_SERVICE_HOST", "TTS_SERVICE_VOICES"):
+        for name in ("TTS_SERVICE_HOST", "TTS_SERVICE_VOICES", "TTS_SERVICE_GITHUB_API"):
             with self.subTest(name=name):
                 with self.assertRaises(ConfigError) as caught:
                     load_config({name: ""})

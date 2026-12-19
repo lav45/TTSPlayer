@@ -6,9 +6,11 @@ from pathlib import Path
 HOST_ENV = "TTS_SERVICE_HOST"
 PORT_ENV = "TTS_SERVICE_PORT"
 VOICES_ENV = "TTS_SERVICE_VOICES"
+GITHUB_API_ENV = "TTS_SERVICE_GITHUB_API"
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8738
 DEFAULT_VOICES = "/voices"
+DEFAULT_GITHUB_API = "https://api.github.com"
 # Номер TCP-порта — 16 бит; порт 0 («любой свободный») не допускается
 MAX_PORT = 65535
 
@@ -23,6 +25,8 @@ class Config:
     port: int
     # папка голосов: подпапка с tts.json и voice.bin — голос
     voices: Path
+    # адрес API GitHub, из которого берётся каталог голосов; в тестах — заглушка
+    github_api: str
 
 
 def load_config(environ: dict[str, str]) -> Config:
@@ -31,6 +35,7 @@ def load_config(environ: dict[str, str]) -> Config:
         host=read_text(environ, HOST_ENV, DEFAULT_HOST),
         port=read_number(environ, PORT_ENV, DEFAULT_PORT, MAX_PORT),
         voices=Path(read_text(environ, VOICES_ENV, DEFAULT_VOICES)),
+        github_api=read_text(environ, GITHUB_API_ENV, DEFAULT_GITHUB_API).rstrip("/"),
     )
 
 

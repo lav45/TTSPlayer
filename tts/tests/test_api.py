@@ -1,54 +1,22 @@
 import contextlib
-import http.client
 import io
 import json
-import tempfile
-import threading
 import unittest
 import wave
-from pathlib import Path
 
-from tests.engines import RATE, FakeEngine
+from tests.engines import RATE
+from tests.service import ServiceTestCase
 from tests.voices import make_voice
-from tts_service.api import make_server
-from tts_service.engine import Synthesizer
-from tts_service.voices import Voices
-
-TIMEOUT = 20
 
 
-class ApiTest(unittest.TestCase):
+class ApiTest(ServiceTestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.folder = Path(directory.name)
+        super().setUp()
         make_voice(self.folder, "supertonic-3", speakers=10)
-        self.engine = FakeEngine()
-        server = make_server(Voices(self.folder), Synthesizer(self.engine), "127.0.0.1", 0)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(thread.join, TIMEOUT)
-        self.addCleanup(server.shutdown)
-        self.port = server.server_address[1]
-
-    def request(self, method, path, body=None):
-        """(статус, заголовки, тело) ответа; body — объект JSON или bytes."""
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=TIMEOUT)
-        self.addCleanup(connection.close)
-        data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode()
-        connection.request(method, path, body=data)
-        response = connection.getresponse()
-        return response.status, response.headers, response.read()
 
     def synthesize(self, **fields):
         request = {"text": "Привет.", "voice": "supertonic-3", "speaker": 3, "speed": 2.0, "lang": "ru", **fields}
         return self.request("POST", "/synthesize", {name: value for name, value in request.items() if value is not ...})
-
-    def assertError(self, status, word, response):
-        self.assertEqual(status, response[0], response[2])
-        self.assertEqual("application/json; charset=utf-8", response[1]["Content-Type"])
-        self.assertIn(word, json.loads(response[2])["error"])
 
     def test_voices_lists_voice_folders_with_speakers_and_langs(self):
         status, headers, body = self.request("GET", "/voices")
