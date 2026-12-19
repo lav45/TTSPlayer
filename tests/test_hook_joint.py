@@ -1,5 +1,4 @@
 import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
-import contextlib
 import json
 import os
 import shutil
@@ -8,18 +7,14 @@ import tempfile
 import threading
 import time
 import unittest
-import urllib.error
-import urllib.parse
-import urllib.request
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 
+from tests.server_joint import SERVER_URL, SKIP_REASON, WATCHDOG, delete_session, wait_for_server
 from tts_player.sse_client import EventStream, ServerEvent
 
-SERVER_URL = os.environ.get("TTS_SERVER_URL")
 PROJECTS_DIR = os.environ.get("CLAUDE_PROJECTS_DIR")
-WATCHDOG = 15.0
 ROOT = Path(__file__).resolve().parent.parent
 HOOK = ROOT / "bin" / "claude-code-hook"
 FIXTURES = ROOT / "server" / "tests" / "fixtures"
@@ -29,8 +24,6 @@ QUESTION_TOOL_USE_ID = "toolu_q1"
 QUESTION_TEXT = "Какое место оставить? Варианты: cli.py, config.py."
 INTERMEDIATE_TEXT = "Смотрю файлы, где читается конфиг."
 REPLY_TEXT = "Готово: конфиг читается только в config.py."
-
-SKIP_REASON = "TTS_SERVER_URL не задан: нужен сервер К1/К3 (compose, см. docs/wiki/testing/running-tests.md)"
 
 
 class Collector:
@@ -79,7 +72,7 @@ class HookJointTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         if not PROJECTS_DIR:
             raise RuntimeError("CLAUDE_PROJECTS_DIR не задан: каталог transcript, смонтированный в контейнер")
-        cls.wait_for_server()
+        wait_for_server()
         # скрипт читает адрес из .env рядом с настоящим файлом: копия с собственным .env, живой bin/.env не нужен
         scratch = tempfile.TemporaryDirectory()
         cls.addClassCleanup(scratch.cleanup)
@@ -88,24 +81,9 @@ class HookJointTest(unittest.TestCase):
         (Path(scratch.name) / ".env").write_text(f"TTS_SERVER_URL={SERVER_URL}\n")
         cls.state_dir = scratch.name
 
-    @staticmethod
-    def wait_for_server() -> None:
-        """Контейнер только что поднят: ждать, пока сервер начнёт отвечать (на незнакомый путь — 404)."""
-        deadline = time.monotonic() + WATCHDOG
-        while True:
-            try:
-                urllib.request.urlopen(SERVER_URL + "/", timeout=WATCHDOG).close()
-                return
-            except urllib.error.HTTPError:
-                return
-            except OSError:
-                if time.monotonic() > deadline:
-                    raise
-                time.sleep(0.1)
-
     def setUp(self) -> None:
         self.session_id = f"hook-joint-{uuid.uuid4().hex}"
-        self.addCleanup(self.delete_session)
+        self.addCleanup(delete_session, self.session_id)
         project = Path(PROJECTS_DIR) / f"project-{uuid.uuid4().hex}"
         project.mkdir()
         self.transcript = project / f"{self.session_id}.jsonl"
@@ -113,13 +91,6 @@ class HookJointTest(unittest.TestCase):
         self.collector = Collector(SERVER_URL)
         self.collector.start()
         self.addCleanup(self.collector.close)
-
-    def delete_session(self) -> None:
-        # сбой уборки не должен заслонить сбой самого теста
-        with contextlib.suppress(OSError):
-            request = urllib.request.Request(
-                f"{SERVER_URL}/sessions/{urllib.parse.quote(self.session_id, safe='')}", method="DELETE")
-            urllib.request.urlopen(request, timeout=WATCHDOG).close()
 
     def append_transcript(self, fixture: str) -> None:
         with self.transcript.open("a") as file:

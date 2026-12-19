@@ -1,24 +1,17 @@
 import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
-import contextlib
 import json
-import os
 import threading
 import unittest
-import urllib.error
 import urllib.parse
 import urllib.request
 import time
 import uuid
 from collections.abc import Callable
 
+from tests.server_joint import SERVER_URL, SKIP_REASON, WATCHDOG, delete_session, wait_for_server
 from tts_player.sse_client import EventStream, ServerEvent
 
-SERVER_URL = os.environ.get("TTS_SERVER_URL")
-WATCHDOG = 10.0
 FOREIGN_EPOCH = "foreign-epoch"
-
-
-SKIP_REASON = "TTS_SERVER_URL не задан: нужен сервер К2/К3 (compose, см. docs/wiki/testing/running-tests.md)"
 
 
 @unittest.skipUnless(SERVER_URL, SKIP_REASON)
@@ -27,27 +20,11 @@ class SseJointTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        """Контейнер только что поднят: ждать, пока сервер начнёт отвечать (на незнакомый путь — 404)."""
-        deadline = time.monotonic() + WATCHDOG
-        while True:
-            try:
-                urllib.request.urlopen(SERVER_URL + "/", timeout=WATCHDOG).close()
-                return
-            except urllib.error.HTTPError:
-                return
-            except OSError:
-                if time.monotonic() > deadline:
-                    raise
-                time.sleep(0.1)
+        wait_for_server()
 
     def setUp(self) -> None:
         self.session_id = f"joint-{uuid.uuid4().hex}"
-        self.addCleanup(self.delete_session)
-
-    def delete_session(self) -> None:
-        # сбой уборки не должен заслонить сбой самого теста
-        with contextlib.suppress(OSError):
-            self.request("DELETE", f"/sessions/{urllib.parse.quote(self.session_id, safe='')}")
+        self.addCleanup(delete_session, self.session_id)
 
     def request(self, method: str, path: str, body: dict | None = None) -> int:
         data = None if body is None else json.dumps(body).encode()
