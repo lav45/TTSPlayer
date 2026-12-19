@@ -50,6 +50,7 @@
 - Чтение SSE в клиенте: свой код на stdlib (`http.client`, разбор `id`/`event`/`data`/`retry`) — вместо httpx-sse и
   подобных пакетов; потому что клиент на системном Python с PyGObject, и `install.sh` не ставит pip-пакетов
   (2026-12-19).
+- **Approved:** 2026-12-19
 - Decided by me: сервер на `POST /claude-code/{event}` отвечает 202 сразу, transcript дочитывает в фоне — сейчас хук
   `pre-tool-use` сам ждёт transcript до 10 с (`wait_for_tool_use`); хук не должен держать Claude Code.
 - Decided by me: хук всегда выходит с 0, сбой — строкой в журнал хука — иначе Claude Code показывал бы ошибку на каждом
