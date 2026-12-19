@@ -56,6 +56,15 @@ class OpenSessionTest(ApiTestCase):
         self.assertEqual(["session.opened"], [event.type for event in events])
         self.assertEqual(("s1", "/proj", "opencode"), tuple(events[0].data[key] for key in ("session_id", "cwd", "harness")))
 
+    def test_closed_session_is_opened_again_with_201(self):
+        self.request("POST", "/sessions", self.BODY)
+        self.request("DELETE", "/sessions/s1")
+
+        status, _, _ = self.request("POST", "/sessions", self.BODY)
+
+        self.assertEqual(201, status)
+        self.assertEqual(["session.opened", "session.closed", "session.opened"], self.types())
+
     def test_repeat_is_200_and_writes_no_event(self):
         self.request("POST", "/sessions", self.BODY)
 
@@ -100,7 +109,7 @@ class CloseSessionTest(ApiTestCase):
         status, answer, _ = self.request("DELETE", "/sessions/s1")
 
         self.assertEqual((204, None), (status, answer))
-        self.assertEqual(["session.opened", "session.closed"], self.types())
+        self.assertEqual(["session.opened", "message.created", "session.closed"], self.types())
 
     def test_unknown_session_is_204_without_event(self):
         status, _, _ = self.request("DELETE", "/sessions/nope")
@@ -143,7 +152,9 @@ class AddMessageTest(ApiTestCase):
         events = self.store.events_after(0)
         self.assertEqual("message.created", events[-1].type)
         self.assertEqual({"id": events[-1].data["id"]}, answer)
-        self.assertEqual(("привет", "reply"), (events[-1].data["text"], events[-1].data["kind"]))
+        self.assertEqual("reply", events[-1].data["kind"])
+        self.assertNotIn("text", events[-1].data)
+        self.assertEqual("привет", self.store.message("s1", answer["id"])["text"])
 
     def test_every_kind_is_accepted(self):
         for kind in ("reply", "intermediate", "question"):

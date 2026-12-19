@@ -8,6 +8,8 @@ import argparse
 import os
 import signal
 import sys
+import threading
+from datetime import datetime, timedelta, timezone
 
 from tts_server.api import make_server
 from tts_server.claude_code import ClaudeCode
@@ -16,14 +18,47 @@ from tts_server.inbox import Inbox
 from tts_server.store import Store
 
 NAME = "tts_server"
+# Как часто serve чистит хранилище по сроку, с
+PURGE_INTERVAL = 3600
+
+
+class RetentionPurge:
+    """Чистка хранилища по сроку (Store.purge) раз в interval секунд в своём потоке; сбой — строка в stderr, следующая
+    чистка — в срок."""
+
+    def __init__(self, store: Store, retention: timedelta, interval: float) -> None:
+        self._store = store
+        self._retention = retention
+        self._interval = interval
+        self._stopping = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="purge", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Ждёт конца начатой чистки; новых нет."""
+        self._stopping.set()
+        if self._thread.is_alive():
+            self._thread.join()
+
+    def purge(self) -> None:
+        self._store.purge(datetime.now(timezone.utc), self._retention)
+
+    def _run(self) -> None:
+        while not self._stopping.wait(self._interval):
+            try:
+                self.purge()
+            except Exception as error:
+                print(f"purge: чистка по сроку не удалась: {error!r}", file=sys.stderr, flush=True)
 
 
 def serve(_args: argparse.Namespace) -> int:
     """Сервер К1, К2 и К3 в этом процессе; SIGTERM, как и SIGINT, — штатная остановка с кодом 0, в том числе во время
-    старта.
+    старта. Хранилище чистится по сроку при старте, до первой строки вывода, и раз в PURGE_INTERVAL.
 
     Остановка закрывает сервер (`with server`): открытые потоки событий кончаются до закрытия хранилища; затем
-    останавливается разборщик хуков, неразобранные записи остаются во входящей таблице.
+    останавливаются чистка по сроку и разборщик хуков, неразобранные записи остаются во входящей таблице.
     """
     # SIGTERM прерывает старт, печать и serve_forever исключением в главном потоке, как SIGINT
     signal.signal(signal.SIGTERM, signal.default_int_handler)
@@ -42,7 +77,9 @@ def run_server() -> int:
     config.data.mkdir(parents=True, exist_ok=True)
     store = Store(config.database)
     inbox = Inbox(store, ClaudeCode(store).handle)
+    purge = RetentionPurge(store, config.retention, PURGE_INTERVAL)
     try:
+        purge.purge()
         try:
             server = make_server(store, inbox, config.host, config.port)
         except OSError as error:
@@ -50,9 +87,11 @@ def run_server() -> int:
             return 1
         with server:
             inbox.start()
+            purge.start()
             print(f"http://{config.host}:{server.server_address[1]}/", flush=True)
             server.serve_forever()
     finally:
+        purge.stop()
         inbox.stop()
         store.close()
     return 0

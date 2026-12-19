@@ -8,6 +8,9 @@ services:
       TTS_SERVER_HOST: 0.0.0.0
       TTS_SERVER_PORT: "8737"
       TTS_SERVER_DATA: /data
+      # из server/.env; без них — значения по умолчанию сервера
+      TTS_SERVER_RETENTION_DAYS:
+      TTS_SERVER_PAGE_LIMIT:
     volumes:
       - ${XDG_DATA_HOME:-${HOME}/.local/share}/tts/server:/data
       # transcript Claude Code: сервер читает его по тому же пути, что и хозяин (в хуках — абсолютный путь файла)

@@ -33,7 +33,7 @@ TOOL_USE_WAIT = 10.0
 TOOL_USE_POLL = 0.05
 TOOL_USE_TAIL = 65536  # байт с конца transcript, где строка могла лечь до начала ожидания
 # Сессии, закрытые записью end: фоновые повторы хука доносят записи сессии и после её end — они отбрасываются, иначе
-# add_message открыл бы сессию заново (без cwd, harness unknown). Отметку снимает start той же сессии.
+# add_message открыл бы закрытую сессию заново. Отметку снимает start той же сессии.
 ENDED_SCHEMA = "CREATE TABLE IF NOT EXISTS claude_code_ended (session_id TEXT PRIMARY KEY)"
 
 

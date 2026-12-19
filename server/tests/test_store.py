@@ -1,9 +1,9 @@
-import json
 import sqlite3
 import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from tts_server.store import Store
@@ -38,6 +38,17 @@ class OpenSessionTest(StoreTestCase):
             events[0].data,
         )
 
+    def test_closed_session_is_opened_again_with_new_fields(self):
+        self.store.open_session("s1", "/old", "opencode")
+        self.store.close_session("s1")
+
+        reopened = self.store.open_session("s1", "/new", "claude-code")
+
+        self.assertTrue(reopened)
+        last = self.events()[-1]
+        self.assertEqual(("session.opened", "/new", "claude-code"), (last.type, last.data["cwd"], last.data["harness"]))
+        self.assertFalse(self.store.open_session("s1", "/new", "claude-code"))
+
     def test_repeat_returns_false_and_writes_no_event(self):
         self.store.open_session("s1", "/proj", "opencode")
 
@@ -57,8 +68,12 @@ class AddMessageTest(StoreTestCase):
         self.assertEqual(["session.opened", "message.created"], [event.type for event in events])
         self.assertEqual(events[1].n, number)
         self.assertEqual(
-            {"id": number, "session_id": "s1", "kind": "reply", "text": "привет", "at": events[1].at},
+            {"id": number, "session_id": "s1", "kind": "reply", "at": events[1].at},
             events[1].data,
+        )
+        self.assertEqual(
+            {"id": number, "session_id": "s1", "kind": "reply", "text": "привет", "at": events[1].at},
+            self.store.message("s1", number),
         )
 
     def test_numbers_grow_by_one_with_every_event(self):
@@ -69,6 +84,18 @@ class AddMessageTest(StoreTestCase):
 
         self.assertEqual([1, 2, 3], [event.n for event in self.events()])
         self.assertEqual((2, 3), (first, second))
+
+    def test_closed_session_is_opened_again_with_its_fields_first(self):
+        self.store.open_session("s1", "/proj", "opencode")
+        self.store.close_session("s1")
+
+        number = self.store.add_message("s1", "reply", "снова")
+
+        events = self.events()
+        self.assertEqual(["session.opened", "session.closed", "session.opened", "message.created"],
+                         [event.type for event in events])
+        self.assertEqual(("/proj", "opencode"), (events[2].data["cwd"], events[2].data["harness"]))
+        self.assertEqual(events[3].n, number)
 
     def test_unknown_session_is_opened_without_cwd_first(self):
         number = self.store.add_message("s9", "question", "вопрос")
@@ -81,47 +108,24 @@ class AddMessageTest(StoreTestCase):
 
 
 class CloseSessionTest(StoreTestCase):
-    def test_writes_event_and_removes_session_with_its_messages(self):
+    def test_writes_closed_event_and_keeps_messages_with_their_events(self):
         self.store.open_session("s1", "/proj", "opencode")
-        self.store.add_message("s1", "reply", "раз")
-        self.store.open_session("s2", "/other", "opencode")
-        self.store.add_message("s2", "reply", "два")
-
-        self.store.close_session("s1")
-
-        last = self.events()[-1]
-        self.assertEqual(("session.closed", {"session_id": "s1"}), (last.type, last.data))
-        self.assertEqual([("s2",)], self.rows("SELECT session_id FROM sessions"))
-        self.assertEqual([("s2",)], self.rows("SELECT session_id FROM messages"))
-
-    def test_messages_of_closed_session_leave_the_journal_others_stay(self):
-        self.store.open_session("s1", "/proj", "opencode")
-        self.store.add_message("s1", "reply", "секрет")
-        self.store.open_session("s2", "/other", "opencode")
-        self.store.add_message("s2", "reply", "два")
+        number = self.store.add_message("s1", "reply", "раз")
 
         self.store.close_session("s1")
 
         events = self.events()
-        self.assertEqual(
-            ["session.opened", "session.opened", "message.created", "session.closed"],
-            [event.type for event in events],
-        )
-        self.assertEqual(["s2"], [event.data["session_id"] for event in events if event.type == "message.created"])
-        self.assertNotIn("секрет", json.dumps([event.data for event in events], ensure_ascii=False))
+        self.assertEqual(["session.opened", "message.created", "session.closed"], [event.type for event in events])
+        self.assertEqual({"session_id": "s1"}, events[-1].data)
+        self.assertEqual("раз", self.store.message("s1", number)["text"])
 
-    def test_numbers_keep_growing_after_the_last_events_are_deleted(self):
+    def test_second_close_writes_no_event(self):
         self.store.open_session("s1", "/proj", "opencode")
-        last = self.store.add_message("s1", "reply", "раз")
         self.store.close_session("s1")
 
-        self.store.open_session("s1", "/proj", "opencode")
-        number = self.store.add_message("s1", "reply", "два")
+        self.store.close_session("s1")
 
-        self.assertGreater(number, last)
-        numbers = [event.n for event in self.events()]
-        self.assertEqual(sorted(set(numbers)), numbers)
-        self.assertEqual(numbers[-1], number)
+        self.assertEqual(["session.opened", "session.closed"], [event.type for event in self.events()])
 
     def test_unknown_session_writes_no_event(self):
         self.store.close_session("nope")
@@ -170,26 +174,20 @@ class StateTest(StoreTestCase):
     def test_empty_store_has_no_events_and_zero_last_number(self):
         self.assertEqual(([], 0), self.store.state())
 
-    def test_open_sessions_with_latest_opened_and_their_messages_in_order(self):
+    def test_opened_events_of_active_sessions_only_in_order(self):
+        """Сообщения сессий в состояние не входят: клиент берёт их постранично (К6)."""
         self.store.open_session("s1", "/p", "claude-code")
         self.store.add_message("s1", "reply", "раз")
         self.store.open_session("s2", "/q", "opencode")
-        self.store.add_message("s1", "reply", "два")
         self.store.select_session("s2")
         self.store.open_session("s3", "/gone", "opencode")
-        self.store.add_message("s3", "reply", "секрет")
         self.store.close_session("s3")
 
         events, last = self.store.state()
 
-        self.assertEqual(
-            [("session.opened", "s1"), ("session.opened", "s2"), ("message.created", "s1"), ("message.created", "s1")],
-            sorted(((event.type, event.data["session_id"]) for event in events), key=lambda pair: pair[0] != "session.opened"),
-        )
-        self.assertEqual([event.n for event in events], sorted(event.n for event in events))
-        opened = {event.data["session_id"]: event.data for event in events if event.type == "session.opened"}
-        self.assertEqual(("/p", "claude-code"), (opened["s1"]["cwd"], opened["s1"]["harness"]))
-        self.assertEqual(["раз", "два"], [event.data["text"] for event in events if event.type == "message.created"])
+        self.assertEqual([("session.opened", "s1"), ("session.opened", "s2")],
+                         [(event.type, event.data["session_id"]) for event in events])
+        self.assertEqual(("/p", "claude-code"), (events[0].data["cwd"], events[0].data["harness"]))
         self.assertEqual(self.events()[-1].n, last)
 
     def test_numbers_increase_through_the_whole_list(self):
@@ -220,6 +218,143 @@ class StateTest(StoreTestCase):
 
         self.assertEqual(1, len(events))
         self.assertEqual(2, last)
+
+
+class ActiveSessionsTest(StoreTestCase):
+    def test_active_sessions_by_opening_time_with_their_latest_fields(self):
+        self.store.open_session("s1", "/old", "opencode")
+        self.store.open_session("s2", "/q", "opencode")
+        self.store.open_session("s3", "/gone", "opencode")
+        self.store.close_session("s3")
+        self.store.close_session("s1")
+        self.store.open_session("s1", "/new", "claude-code")
+
+        sessions = self.store.active_sessions()
+
+        opened = {event.data["session_id"]: event.at for event in self.events() if event.type == "session.opened"}
+        self.assertEqual(
+            [{"session_id": "s2", "cwd": "/q", "harness": "opencode", "at": opened["s2"]},
+             {"session_id": "s1", "cwd": "/new", "harness": "claude-code", "at": opened["s1"]}],
+            sessions,
+        )
+
+    def test_empty_store_has_no_active_sessions(self):
+        self.assertEqual([], self.store.active_sessions())
+
+
+class MessageTest(StoreTestCase):
+    def test_number_of_another_session_gives_none(self):
+        number = self.store.add_message("s1", "reply", "раз")
+        self.store.open_session("s2", "/q", "opencode")
+
+        self.assertIsNone(self.store.message("s2", number))
+        self.assertIsNone(self.store.message("s1", number + 100))
+
+
+class PageTest(StoreTestCase):
+    def fill(self, count, session_id="s1"):
+        return [self.store.add_message(session_id, "reply", f"сообщение {index}") for index in range(count)]
+
+    def ids(self, page):
+        return [item["id"] for item in page["data"]]
+
+    def test_without_iterator_gives_newest_in_ascending_order(self):
+        numbers = self.fill(25)
+
+        page = self.store.page("s1", None, 10)
+
+        self.assertEqual(numbers[15:], self.ids(page))
+        self.assertEqual((str(numbers[-1]), f"-{numbers[15]}", False), (page["iterator"], page["prevIterator"], page["done"]))
+        events = {event.n: event for event in self.events()}
+        self.assertEqual({"id": numbers[15], "kind": "reply", "at": events[numbers[15]].at}, page["data"][0])
+
+    def test_minus_iterator_steps_back_until_done(self):
+        numbers = self.fill(25)
+        first = self.store.page("s1", None, 10)
+
+        second = self.store.page("s1", first["prevIterator"], 10)
+        third = self.store.page("s1", second["prevIterator"], 10)
+
+        self.assertEqual((numbers[5:15], False), (self.ids(second), second["done"]))
+        self.assertEqual((numbers[:5], True), (self.ids(third), third["done"]))
+
+    def test_iterator_steps_forward_until_done(self):
+        numbers = self.fill(25)
+        older = self.store.page("s1", f"-{numbers[15]}", 10)
+
+        newer = self.store.page("s1", older["iterator"], 10)
+
+        self.assertEqual((numbers[15:], True), (self.ids(newer), newer["done"]))
+
+    def test_nothing_further_gives_empty_page_without_iterators(self):
+        numbers = self.fill(3)
+
+        page = self.store.page("s1", str(numbers[-1]), 10)
+
+        self.assertEqual({"data": [], "iterator": None, "prevIterator": None, "done": True}, page)
+
+    def test_only_messages_of_the_session(self):
+        own = self.fill(2)
+        self.fill(2, "s2")
+
+        self.assertEqual(own, self.ids(self.store.page("s1", None, 10)))
+
+    def test_closed_session_is_paged_and_unknown_gives_none(self):
+        numbers = self.fill(2)
+        self.store.close_session("s1")
+
+        self.assertEqual(numbers, self.ids(self.store.page("s1", None, 10)))
+        self.assertIsNone(self.store.page("nope", None, 10))
+
+
+class PurgeTest(StoreTestCase):
+    NOW = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+    RETENTION = timedelta(days=30)
+
+    def message_at(self, session_id, moment):
+        """Сообщение со временем moment (часовой пояс — свой у каждого: сравнивается время, а не строка)."""
+        number = self.store.add_message(session_id, "reply", "текст")
+        with self.store.transaction() as db:
+            db.execute("UPDATE messages SET at = ? WHERE id = ?", (moment.isoformat(), number))
+        return number
+
+    def test_removes_message_older_than_retention_with_its_event_and_keeps_younger(self):
+        old = self.message_at("s1", (self.NOW - self.RETENTION - timedelta(hours=1)).astimezone(timezone(timedelta(hours=-7))))
+        young = self.message_at("s1", (self.NOW - self.RETENTION + timedelta(hours=1)).astimezone(timezone(timedelta(hours=5))))
+
+        removed = self.store.purge(self.NOW, self.RETENTION)
+
+        self.assertEqual(1, removed)
+        self.assertIsNone(self.store.message("s1", old))
+        self.assertIsNotNone(self.store.message("s1", young))
+        self.assertEqual([young], [event.n for event in self.events() if event.type == "message.created"])
+
+    def test_closed_session_left_without_messages_disappears_active_stays(self):
+        self.message_at("gone", self.NOW - self.RETENTION * 2)
+        self.store.close_session("gone")
+        self.message_at("active", self.NOW - self.RETENTION * 2)
+
+        self.store.purge(self.NOW, self.RETENTION)
+
+        self.assertIsNone(self.store.page("gone", None, 10))
+        self.assertEqual(["active"], [session["session_id"] for session in self.store.active_sessions()])
+        self.assertEqual([("active",)], self.rows("SELECT session_id FROM sessions"))
+
+    def test_closed_session_with_young_message_stays(self):
+        young = self.message_at("s1", self.NOW)
+        self.store.close_session("s1")
+
+        self.store.purge(self.NOW, self.RETENTION)
+
+        self.assertEqual([young], [item["id"] for item in self.store.page("s1", None, 10)["data"]])
+
+    def test_numbers_keep_growing_after_the_last_events_are_deleted(self):
+        last = self.message_at("s1", self.NOW - self.RETENTION * 2)
+        self.store.purge(self.NOW, self.RETENTION)
+
+        number = self.store.add_message("s1", "reply", "два")
+
+        self.assertGreater(number, last)
 
 
 class LastNumberTest(StoreTestCase):
@@ -307,6 +442,27 @@ class PersistenceTest(StoreTestCase):
 
         self.assertNotEqual(self.store.epoch, other.epoch)
 
+    def test_file_written_before_closed_mark_keeps_its_data_and_sessions_stay_active(self):
+        self.store.close()
+        old = self.path.with_name("old.db")
+        with sqlite3.connect(old) as db:
+            db.executescript("""
+                CREATE TABLE sessions (session_id TEXT PRIMARY KEY, cwd TEXT, harness TEXT NOT NULL);
+                CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, kind TEXT NOT NULL,
+                                       text TEXT NOT NULL, at TEXT NOT NULL);
+                INSERT INTO sessions VALUES ('s1', '/proj', 'opencode');
+                INSERT INTO messages VALUES (2, 's1', 'reply', 'раз', '2026-12-19T10:00:00+01:00');
+            """)
+        db.close()
+
+        self.store = Store(old)
+        self.addCleanup(self.store.close)
+
+        self.assertEqual("раз", self.store.message("s1", 2)["text"])
+        self.assertFalse(self.store.open_session("s1", "/proj", "opencode"))
+        self.store.close_session("s1")
+        self.assertEqual("session.closed", self.events()[-1].type)
+
     def test_sessions_messages_and_events_survive_reopening(self):
         self.store.open_session("s1", "/proj", "opencode")
         number = self.store.add_message("s1", "reply", "раз")
@@ -319,7 +475,7 @@ class PersistenceTest(StoreTestCase):
         self.assertEqual(number + 1, self.store.add_message("s1", "reply", "два"))
 
 
-class TransactionTest(StoreTestCase):
+class TransactionIsolationTest(StoreTestCase):
     def test_reader_does_not_see_event_of_a_transaction_that_rolls_back(self):
         inserted = threading.Event()
         release = threading.Event()

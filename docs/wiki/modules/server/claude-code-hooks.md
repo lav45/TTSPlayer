@@ -11,7 +11,7 @@ sources:
   - resource: ../../../../server/tests/test_claude_code.py
   - resource: ../../../../server/tests/test_transcript.py
   - resource: ../../../../server/tests/fixtures
-verified: 2026-12-19T12:42:15Z
+verified: 2026-12-19T12:56:50Z
 ---
 
 # Сервер: приём хуков Claude Code К1
@@ -85,21 +85,21 @@ systemctl --user restart tts-server.service
 помечается упавшей).
 
 Записи сессии после её `end` отбрасываются: фоновые повторы хука ([доставка](../../integrations/claude-code-hook.md))
-могут донести `stop` или `post-tool-use` позже `end` той же сессии, и `add_message` открыл бы её заново — без `cwd`, с
-harness `unknown`. `end` в той же транзакции, что `close_session`, отмечает сессию в таблице `claude_code_ended`; запись
-`prompt`, `stop`, `post-tool-use`, `pre-tool-use` отмеченной сессии проверяется в транзакции разборщика и ничего не
-пишет. Отметку снимает `start` той же сессии (`claude --resume`). Отметки не удаляются: строка на закрытую сессию.
+могут донести `stop` или `post-tool-use` позже `end` той же сессии, и `add_message` открыл бы закрытую сессию заново.
+`end` в той же транзакции, что `close_session`, отмечает сессию в таблице `claude_code_ended`; запись `prompt`, `stop`,
+`post-tool-use`, `pre-tool-use` отмеченной сессии проверяется в транзакции разборщика и ничего не пишет. Отметку снимает
+`start` той же сессии (`claude --resume`). Отметки не удаляются: строка на закрытую сессию.
 
-| event                              | Запись в хранилище                                                                                                                                                        |
-|------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `start`                            | снимает отметку `end`; `open_session(session_id, cwd, "claude-code")` → `session.opened`                                                                                  |
-| `end`                              | `forget` (места сессии в transcript), `close_session` → `session.closed` и отметка `end`                                                                                  |
-| `prompt`                           | `select_session` → `session.selected`, только если `is_typed`                                                                                                             |
-| `stop` с `last_assistant_message`  | `note_reply`; повтор хода — ничего; иначе `new_text` → `intermediate` (если есть), затем ответ → `reply`. Пустой или из пробелов — ничего                                 |
-| `stop` без поля                    | `new_reply`: текст до ответа → `intermediate`, ответ → `reply`                                                                                                            |
-| `post-tool-use`                    | `tool_name` `AskUserQuestion` (человек ответил на вопрос) — `select_session` → `session.selected`; затем `new_text` → `intermediate`; нет текста — без сообщения          |
-| `pre-tool-use` `AskUserQuestion`   | ждёт строку `tool_use_id` в transcript до `TOOL_USE_WAIT` (10 с; остановка — `Stopped`), затем `new_text` и `questions_text(tool_input)` через пустую строку → `question` |
-| `pre-tool-use` другого инструмента | ничего                                                                                                                                                                    |
+| event                              | Запись в хранилище                                                                                                                                                         |
+|------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `start`                            | снимает отметку `end`; `open_session(session_id, cwd, "claude-code")` → `session.opened`, в том числе для закрытой `end` сессии (`claude --resume`): её сообщения на месте |
+| `end`                              | `forget` (места сессии в transcript), `close_session` → `session.closed` (сессия отмечена закрытой, сообщения хранятся до конца срока) и отметка `end`                     |
+| `prompt`                           | `select_session` → `session.selected`, только если `is_typed`                                                                                                              |
+| `stop` с `last_assistant_message`  | `note_reply`; повтор хода — ничего; иначе `new_text` → `intermediate` (если есть), затем ответ → `reply`. Пустой или из пробелов — ничего                                  |
+| `stop` без поля                    | `new_reply`: текст до ответа → `intermediate`, ответ → `reply`                                                                                                             |
+| `post-tool-use`                    | `tool_name` `AskUserQuestion` (человек ответил на вопрос) — `select_session` → `session.selected`; затем `new_text` → `intermediate`; нет текста — без сообщения           |
+| `pre-tool-use` `AskUserQuestion`   | ждёт строку `tool_use_id` в transcript до `TOOL_USE_WAIT` (10 с; остановка — `Stopped`), затем `new_text` и `questions_text(tool_input)` через пустую строку → `question`  |
+| `pre-tool-use` другого инструмента | ничего                                                                                                                                                                     |
 
 `questions_text` — «Вопрос? Варианты: А, Б.» для каждого вопроса подряд; правило и `wait_for_tool_use` перенесены из
 `tts_player/hook_command.py`.
@@ -145,9 +145,10 @@ harness `unknown`. `end` в той же транзакции, что `close_sess
 
 `server/tests/test_claude_code.py` — `POST /claude-code/{event}` на сервере в процессе теста с запущенным разборщиком
 (разбор ждётся по событиям хранилища; конец записей сессии — по `session.selected` введённого запроса после них; записи
-после `end` до нового `start` не пишут ничего) и правила `is_typed`, `questions_text`, `wait_for_tool_use`;
-`test_transcript.py` — `TranscriptReader` на transcript, собранном из образцов `tests/fixtures/*.jsonl` (строки в форме
-Claude Code: запрос, текст и `tool_use`, скрытое рассуждение со сводкой, вопрос, ответ из одного и двух блоков);
-`test_inbox.py` — порядок разбора, упавшие и прерванные записи, сбой базы при записи итога на `Inbox` с обработчиком
-теста и процесс `serve` (запись после SIGKILL и SIGTERM разбирается при следующем запуске). Запуск — как у всех тестов
-сервера ([сервер](../server.md#тесты)).
+после `end` до нового `start` не пишут ничего; `start` после `end` открывает сессию снова с прежними сообщениями; текст
+сообщения — через `Store.message`) и правила `is_typed`, `questions_text`, `wait_for_tool_use`; `test_transcript.py` —
+`TranscriptReader` на transcript, собранном из образцов `tests/fixtures/*.jsonl` (строки в форме Claude Code: запрос,
+текст и `tool_use`, скрытое рассуждение со сводкой, вопрос, ответ из одного и двух блоков); `test_inbox.py` — порядок
+разбора, упавшие и прерванные записи, сбой базы при записи итога на `Inbox` с обработчиком теста и процесс `serve`
+(запись после SIGKILL и SIGTERM разбирается при следующем запуске). Запуск — как у всех тестов сервера
+([сервер](../server.md#тесты)).

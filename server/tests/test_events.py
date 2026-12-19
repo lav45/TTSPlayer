@@ -76,11 +76,11 @@ class StreamStartTest(EventsTestCase):
         self.assertIsNone(response.headers["Content-Length"])
         self.assertEqual(b"retry: 3000\n", response.readline())
 
-    def test_without_cursor_gives_open_sessions_and_their_messages(self):
+    def test_without_cursor_gives_active_sessions_only(self):
+        """Сообщения в текущее состояние не входят: клиент берёт их постранично (К6)."""
         self.store.open_session("s1", "/p", "claude-code")
-        self.store.add_message("s1", "reply", "привет\nмир")
+        self.store.add_message("s1", "reply", "привет")
         self.store.open_session("s2", "/q", "opencode")
-        self.store.add_message("s2", "reply", "уйдёт")
         self.store.close_session("s2")
         self.store.select_session("s1")
         response = self.open_stream()
@@ -88,8 +88,8 @@ class StreamStartTest(EventsTestCase):
 
         blocks = self.read_until_ping(response)
 
-        opened, created = self.journal("session.opened")[0], self.journal("message.created")[0]
-        self.assertEqual([self.block(opened), self.block(created), self.cursor_block()], blocks)
+        opened = self.journal("session.opened")[0]
+        self.assertEqual([self.block(opened), self.cursor_block()], blocks)
 
     def test_cursor_after_state_replays_nothing_older_on_reconnect(self):
         self.store.open_session("s1", "/p", "claude-code")
@@ -148,6 +148,7 @@ class LiveTest(EventsTestCase):
         self.assertEqual(201, status)
         self.assertEqual([self.block(event) for event in self.store.events_after(0)], blocks)
         self.assertEqual(f"id: {self.store.epoch}:{answer['id']}", blocks[1][0])
+        self.assertNotIn("text", json.loads(blocks[1][2].removeprefix("data: ")))
 
     def test_ping_comes_when_nothing_happens(self):
         response = self.open_live()
@@ -261,14 +262,16 @@ class StopTest(EventsTestCase):
         self.assertEqual(b"", response.readline())
 
     def test_server_close_ends_stream_of_client_that_never_reads(self):
-        self.store.open_session("s1", "/p", "opencode")
+        # текста в событиях нет: размер событию даёт длинный session_id
+        session_id = "x" * 1_000_000
+        self.store.open_session(session_id, "/p", "opencode")
         stalled = socket.create_connection(self.server.server_address)
         self.addCleanup(stalled.close)
         stalled.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
         stalled.sendall(b"GET /events HTTP/1.1\r\nHost: x\r\n\r\n")
         # больше, чем вместят буферы сокетов: запись потока событий встаёт
         for _ in range(16):
-            self.store.add_message("s1", "reply", "x" * 1_000_000)
+            self.store.add_message(session_id, "reply", "x")
         time.sleep(0.5)
         self.server.shutdown()
         closing = threading.Thread(target=self.server.server_close, daemon=True)

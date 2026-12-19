@@ -1,4 +1,6 @@
+import contextlib
 import http.client
+import io
 import os
 import signal
 import socket
@@ -7,10 +9,14 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
+from datetime import timedelta
 from pathlib import Path
 
 import tts_server
+from tts_server.__main__ import RetentionPurge
 from tts_server.config import ConfigError, load_config
+from tts_server.store import Store
 
 
 class LoadConfigTest(unittest.TestCase):
@@ -18,6 +24,25 @@ class LoadConfigTest(unittest.TestCase):
         config = load_config({})
 
         self.assertEqual(("0.0.0.0", 8737, "/data"), (config.host, config.port, str(config.data)))
+        self.assertEqual((timedelta(days=30), 10), (config.retention, config.page_limit))
+
+    def test_retention_and_page_limit_from_environment(self):
+        config = load_config({"TTS_SERVER_RETENTION_DAYS": "7", "TTS_SERVER_PAGE_LIMIT": "250"})
+
+        self.assertEqual((timedelta(days=7), 250), (config.retention, config.page_limit))
+
+    def test_bad_retention_and_page_limit_name_the_variable(self):
+        cases = {
+            "TTS_SERVER_RETENTION_DAYS": ("0", "-1", "abc", "", "1.5", " 7", str(timedelta.max.days + 1), "9" * 1000),
+            "TTS_SERVER_PAGE_LIMIT": ("0", "251", "abc", "", "+5"),
+        }
+        for name, values in cases.items():
+            for value in values:
+                with self.subTest(name=name, value=value):
+                    with self.assertRaises(ConfigError) as caught:
+                        load_config({name: value})
+
+                    self.assertTrue(str(caught.exception).startswith(name), str(caught.exception))
 
     def test_values_from_environment(self):
         config = load_config({"TTS_SERVER_HOST": "127.0.0.1", "TTS_SERVER_PORT": "9000", "TTS_SERVER_DATA": "/tmp/x"})
@@ -43,6 +68,55 @@ class LoadConfigTest(unittest.TestCase):
                     load_config({name: ""})
 
                 self.assertTrue(str(caught.exception).startswith(name), str(caught.exception))
+
+
+def store_with_old_message(path):
+    """Хранилище в path с одним сообщением старше любого срока; (хранилище, номер сообщения)."""
+    store = Store(path)
+    number = store.add_message("s1", "reply", "старое")
+    with store.transaction() as db:
+        db.execute("UPDATE messages SET at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (number,))
+    return store, number
+
+
+class RetentionPurgeTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store, self.number = store_with_old_message(Path(directory.name) / "server.db")
+        self.addCleanup(self.store.close)
+
+    def wait_until_purged(self):
+        deadline = time.monotonic() + 5
+        while self.store.message("s1", self.number) is not None:
+            if time.monotonic() > deadline:
+                self.fail("старое сообщение не удалено за 5 с")
+            time.sleep(0.02)
+
+    def test_purges_every_interval_until_stopped(self):
+        purge = RetentionPurge(self.store, timedelta(days=30), interval=0.05)
+        purge.start()
+        self.addCleanup(purge.stop)
+
+        self.wait_until_purged()
+
+    def test_failed_purge_is_reported_and_next_interval_purges_again(self):
+        failures = [RuntimeError("база занята")]
+        purge_store = self.store.purge
+
+        def flaky(*args):
+            if failures:
+                raise failures.pop()
+            return purge_store(*args)
+
+        errors = io.StringIO()
+        with unittest.mock.patch.object(self.store, "purge", flaky), contextlib.redirect_stderr(errors):
+            purge = RetentionPurge(self.store, timedelta(days=30), interval=0.05)
+            purge.start()
+            self.addCleanup(purge.stop)
+            self.wait_until_purged()
+
+        self.assertIn("база занята", errors.getvalue())
 
 
 class ServeTest(unittest.TestCase):
@@ -76,15 +150,17 @@ class ServeTest(unittest.TestCase):
             probe.bind(("127.0.0.1", 0))
             return probe.getsockname()[1]
 
-    def test_bad_port_exits_2_and_names_the_variable(self):
-        for value in ("0", "70000", "abc"):
-            with self.subTest(value=value):
-                process = self.start(TTS_SERVER_PORT=value)
+    def test_bad_environment_exits_2_and_names_the_variable(self):
+        cases = (("TTS_SERVER_PORT", "0"), ("TTS_SERVER_PORT", "70000"), ("TTS_SERVER_PORT", "abc"),
+                 ("TTS_SERVER_RETENTION_DAYS", "0"), ("TTS_SERVER_PAGE_LIMIT", "251"))
+        for name, value in cases:
+            with self.subTest(name=name, value=value):
+                process = self.start(**{name: value})
 
                 _, stderr = process.communicate(timeout=self.TIMEOUT)
 
                 self.assertEqual(2, process.returncode)
-                self.assertTrue(stderr.splitlines()[0].startswith("TTS_SERVER_PORT"), stderr)
+                self.assertTrue(stderr.splitlines()[0].startswith(name), stderr)
 
     def test_prints_address_first_serves_and_stops_on_sigterm(self):
         port = self.free_port()
@@ -118,6 +194,17 @@ class ServeTest(unittest.TestCase):
 
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual((0, ""), (process.returncode, stderr))
+
+    def test_purges_by_retention_before_serving(self):
+        store, number = store_with_old_message(self.data / "server.db")
+        store.close()
+        process = self.start(TTS_SERVER_HOST="127.0.0.1", TTS_SERVER_PORT=str(self.free_port()))
+
+        process.stdout.readline()
+
+        store = Store(self.data / "server.db")
+        self.addCleanup(store.close)
+        self.assertIsNone(store.message("s1", number))
 
     def test_busy_port_exits_1_and_names_the_address(self):
         with socket.socket() as busy:

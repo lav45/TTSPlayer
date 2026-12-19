@@ -6,9 +6,9 @@ import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, TypedDict
 
 type Kind = Literal["reply", "intermediate", "question"]
 
@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
     cwd        TEXT,
-    harness    TEXT NOT NULL
+    harness    TEXT NOT NULL,
+    closed     INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS messages (
     id         INTEGER PRIMARY KEY,
@@ -32,6 +33,7 @@ CREATE TABLE IF NOT EXISTS messages (
     text       TEXT NOT NULL,
     at         TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS messages_by_session ON messages (session_id, id);
 CREATE TABLE IF NOT EXISTS events (
     n    INTEGER PRIMARY KEY,
     type TEXT NOT NULL,
@@ -48,6 +50,16 @@ class Event(NamedTuple):
     at: str
 
 
+class Page(TypedDict):
+    """Страница сообщений сессии по К6: элементы без текста по возрастанию id; iterator — id последнего (шаг вперёд),
+    prevIterator — минус id первого (шаг назад), пустая страница — оба None; done — в сторону запроса больше нет."""
+
+    data: list[dict]
+    iterator: str | None
+    prevIterator: str | None
+    done: bool
+
+
 class Store:
     def __init__(self, path: Path) -> None:
         # Маршруты сервера и разборщик хуков зовут хранилище из потоков; операции идут по одной (_lock). Блокировка
@@ -60,6 +72,7 @@ class Store:
         self._changed = threading.Condition(self._lock)
         self._woken = False
         self._db.executescript(SCHEMA)
+        self._migrate()
         self.epoch = self._read_or_create_epoch()
 
     def close(self) -> None:
@@ -71,34 +84,94 @@ class Store:
             return self._open_session(session_id, cwd, harness)
 
     def add_message(self, session_id: str, kind: Kind, text: str) -> int:
+        """Номер сообщения; незнакомая сессия открывается без cwd, закрытая — снова, со своими cwd и harness."""
         with self.transaction():
-            self._open_session(session_id, None, UNKNOWN_HARNESS)
+            known = self._db.execute("SELECT cwd, harness FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+            cwd, harness = known or (None, UNKNOWN_HARNESS)
+            self._open_session(session_id, cwd, harness)
             number = self._next_number()
             at = _now()
             self._db.execute(
                 "INSERT INTO messages (id, session_id, kind, text, at) VALUES (?, ?, ?, ?, ?)",
                 (number, session_id, kind, text, at),
             )
-            data = {"id": number, "session_id": session_id, "kind": kind, "text": text, "at": at}
+            # текст — только по номеру (message): в журнале и потоке событий его нет
+            data = {"id": number, "session_id": session_id, "kind": kind, "at": at}
             self._record(number, "message.created", data, at)
             return number
 
     def close_session(self, session_id: str) -> None:
+        """Активная сессия отмечается закрытой; её сообщения хранятся до конца срока (purge)."""
         with self.transaction():
-            if not self._is_known(session_id):
-                return
-            self._db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
-            # текст сообщения уходит и из журнала; номер события не переиспользуется (_next_number)
-            self._db.execute(
-                "DELETE FROM events WHERE type = 'message.created' AND json_extract(data, '$.session_id') = ?",
-                (session_id,),
+            closing = self._db.execute(
+                "UPDATE sessions SET closed = 1 WHERE session_id = ? AND NOT closed", (session_id,)
             )
-            self._db.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
-            self._record(self._next_number(), "session.closed", {"session_id": session_id}, _now())
+            if closing.rowcount:
+                self._record(self._next_number(), "session.closed", {"session_id": session_id}, _now())
+
+    def purge(self, now: datetime, retention: timedelta) -> int:
+        """Удаляет сообщения старше retention на момент now вместе с их message.created и закрытые сессии, в которых
+        сообщений не осталось; число удалённых сообщений. Номера удалённых событий не переиспользуются (_next_number)."""
+        # время сообщения — с его часовым поясом: сравнивает julianday, а не строки
+        expired = "julianday(at) < julianday(?) - ?"
+        bound = (now.isoformat(), retention / timedelta(days=1))
+        with self.transaction():
+            # номер сообщения — номер его message.created
+            self._db.execute(
+                f"DELETE FROM events WHERE type = 'message.created' AND n IN (SELECT id FROM messages WHERE {expired})",
+                bound,
+            )
+            removed = self._db.execute(f"DELETE FROM messages WHERE {expired}", bound).rowcount
+            self._db.execute(
+                """
+                DELETE FROM sessions
+                WHERE closed AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.session_id)
+                """
+            )
+            return removed
+
+    def page(self, session_id: str, iterator: str | None, limit: int) -> Page | None:
+        """Сообщения сессии постранично (К6): без iterator — самые новые limit; "<id>" — новее id; "-<id>" — старее id.
+        Нет сессии — None; закрытая листается до конца срока хранения."""
+        newer = iterator is not None and not iterator.startswith("-")
+        if iterator is None:
+            condition, bound = "", ()
+        elif newer:
+            condition, bound = "AND id > ?", (int(iterator),)
+        else:
+            condition, bound = "AND id < ?", (int(iterator.removeprefix("-")),)
+        order = "ASC" if newer else "DESC"
+        with self._lock:
+            if self._db.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)).fetchone() is None:
+                return None
+            # на одну строку больше страницы: есть ли что-то дальше в сторону запроса
+            rows = self._db.execute(
+                f"SELECT id, kind, at FROM messages WHERE session_id = ? {condition} ORDER BY id {order} LIMIT ?",
+                (session_id, *bound, limit + 1),
+            ).fetchall()
+        items = sorted(({"id": number, "kind": kind, "at": at} for number, kind, at in rows[:limit]),
+                       key=lambda item: item["id"])
+        return Page(
+            data=items,
+            iterator=str(items[-1]["id"]) if items else None,
+            prevIterator=f"-{items[0]['id']}" if items else None,
+            done=len(rows) <= limit,
+        )
+
+    def message(self, session_id: str, message_id: int) -> dict | None:
+        """Сообщение с текстом; нет его в этой сессии (или срок хранения истёк) — None."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT id, session_id, kind, text, at FROM messages WHERE id = ? AND session_id = ?",
+                (message_id, session_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return dict(zip(("id", "session_id", "kind", "text", "at"), row))
 
     def select_session(self, session_id: str) -> bool:
         with self.transaction():
-            if not self._is_known(session_id):
+            if not self._is_active(session_id):
                 return False
             self._record(self._next_number(), "session.selected", {"session_id": session_id}, _now())
             return True
@@ -108,21 +181,29 @@ class Store:
             return self._events_after(n)
 
     def state(self) -> tuple[list[Event], int]:
-        """Текущее состояние для нового клиента и последний номер журнала на тот же момент."""
+        """Текущее состояние для нового клиента — последний session.opened каждой активной сессии — и последний номер
+        журнала на тот же момент. Сообщения сессий клиент берёт постранично (page)."""
         with self._lock:
-            rows = self._db.execute(
-                """
-                SELECT n, type, data, at FROM events
-                WHERE json_extract(data, '$.session_id') IN (SELECT session_id FROM sessions)
-                  AND (type = 'message.created'
-                       OR (type = 'session.opened'
-                           AND n IN (SELECT MAX(n) FROM events WHERE type = 'session.opened'
-                                     GROUP BY json_extract(data, '$.session_id'))))
-                ORDER BY n
-                """
-            ).fetchall()
+            events = self._active_opened()
             last = self._last_number()
-        return _events(rows), last
+        return events, last
+
+    def active_sessions(self) -> list[dict]:
+        """Активные сессии по времени открытия: {session_id, cwd, harness, at} их последнего session.opened."""
+        with self._lock:
+            return [event.data for event in self._active_opened()]
+
+    def _active_opened(self) -> list[Event]:
+        rows = self._db.execute(
+            """
+            SELECT n, type, data, at FROM events
+            WHERE n IN (SELECT MAX(n) FROM events WHERE type = 'session.opened'
+                        GROUP BY json_extract(data, '$.session_id'))
+              AND json_extract(data, '$.session_id') IN (SELECT session_id FROM sessions WHERE NOT closed)
+            ORDER BY n
+            """
+        ).fetchall()
+        return _events(rows)
 
     def last_number(self) -> int:
         """Последний номер журнала: номер последнего записанного события, журнал пуст — 0."""
@@ -149,10 +230,14 @@ class Store:
         return self._db.execute("SELECT 1 FROM events WHERE n > ?", (n,)).fetchone() is not None
 
     def _open_session(self, session_id: str, cwd: str | None, harness: str) -> bool:
-        if self._is_known(session_id):
+        """Новая или закрытая сессия становится активной с этими cwd и harness, session.opened; активная — False."""
+        if self._is_active(session_id):
             return False
         self._db.execute(
-            "INSERT INTO sessions (session_id, cwd, harness) VALUES (?, ?, ?)",
+            """
+            INSERT INTO sessions (session_id, cwd, harness, closed) VALUES (?, ?, ?, 0)
+            ON CONFLICT (session_id) DO UPDATE SET cwd = excluded.cwd, harness = excluded.harness, closed = 0
+            """,
             (session_id, cwd, harness),
         )
         at = _now()
@@ -160,8 +245,8 @@ class Store:
         self._record(self._next_number(), "session.opened", data, at)
         return True
 
-    def _is_known(self, session_id: str) -> bool:
-        row = self._db.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    def _is_active(self, session_id: str) -> bool:
+        row = self._db.execute("SELECT 1 FROM sessions WHERE session_id = ? AND NOT closed", (session_id,)).fetchone()
         return row is not None
 
     def _last_number(self) -> int:
@@ -182,6 +267,14 @@ class Store:
             "INSERT INTO events (n, type, data, at) VALUES (?, ?, ?, ?)",
             (number, event_type, json.dumps(data, ensure_ascii=False), at),
         )
+
+    def _migrate(self) -> None:
+        """Файл, записанный до отметки закрытия: колонка добавляется, его сессии — активные (закрытые тогда
+        удалялись)."""
+        with self.transaction():
+            columns = {row[1] for row in self._db.execute("PRAGMA table_info(sessions)")}
+            if "closed" not in columns:
+                self._db.execute("ALTER TABLE sessions ADD COLUMN closed INTEGER NOT NULL DEFAULT 0")
 
     def _read_or_create_epoch(self) -> str:
         with self.transaction():

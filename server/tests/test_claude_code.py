@@ -56,6 +56,33 @@ class EndTest(ClaudeCodeTestCase):
         self.assertEqual(202, status)
         self.assertEqual("s1", self.wait_for("session.closed").data["session_id"])
 
+    def test_end_keeps_history_and_next_start_opens_session_again(self):
+        """claude --resume: та же сессия после end снова активна, её сообщения на месте."""
+        self.hook("start", {"session_id": "s1", "cwd": "/proj"})
+        with contextlib.redirect_stderr(io.StringIO()):  # без transcript_path — строка в stderr
+            self.hook("stop", {"session_id": "s1", "last_assistant_message": "Готово."})
+            number = self.wait_for("message.created").data["id"]
+        self.hook("end", {"session_id": "s1"})
+        self.wait_for("session.closed")
+
+        self.hook("start", {"session_id": "s1", "cwd": "/proj"})
+        self.settle_opened(2)
+
+        self.assertEqual(["s1"], [session["session_id"] for session in self.store.active_sessions()])
+        self.assertEqual([number], [item["id"] for item in self.store.page("s1", None, 10)["data"]])
+        self.assertEqual("Готово.", self.store.message("s1", number)["text"])
+
+    def settle_opened(self, count):
+        """Ждёт count событий session.opened в журнале."""
+        position = 0
+        opened = 0
+        while opened < count:
+            events = self.store.wait_after(position, WAIT)
+            if not events:
+                raise AssertionError(f"нет {count} session.opened за {WAIT} с, журнал: {self.types()}")
+            opened += sum(event.type == "session.opened" for event in events)
+            position = events[-1].n
+
 
 class StopTest(ClaudeCodeTestCase):
     def test_stop_writes_reply_with_last_assistant_message(self):
@@ -68,7 +95,8 @@ class StopTest(ClaudeCodeTestCase):
 
         self.assertEqual(202, status)
         event = self.wait_for("message.created")
-        self.assertEqual(("s1", "reply", "Готово."), tuple(event.data[key] for key in ("session_id", "kind", "text")))
+        self.assertEqual(("s1", "reply"), (event.data["session_id"], event.data["kind"]))
+        self.assertEqual("Готово.", self.store.message("s1", event.data["id"])["text"])
 
     def test_empty_or_blank_reply_writes_no_message(self):
         self.hook("start", {"session_id": "s1", "cwd": "/proj"})
@@ -231,7 +259,7 @@ class TranscriptTestCase(ClaudeCodeTestCase):
             position = events[-1].n
 
     def messages(self):
-        return [(event.data["kind"], event.data["text"]) for event in self.store.events_after(0)
+        return [(event.data["kind"], self.store.message("s1", event.n)["text"]) for event in self.store.events_after(0)
                 if event.type == "message.created"]
 
 
@@ -267,7 +295,9 @@ class PostToolUseTest(TranscriptTestCase):
         self.tool_hook("post-tool-use")
         self.settle()
 
-        self.assertEqual([("intermediate", "Конфиг читается в двух местах.")], self.messages())
+        # сообщение прошлого хода хранится, новое — только из нового хода, без повтора прошлого
+        self.assertEqual([("intermediate", "Смотрю файлы, где читается конфиг."),
+                          ("intermediate", "Конфиг читается в двух местах.")], self.messages())
 
     def test_missing_transcript_gives_no_event_and_stderr_line(self):
         stderr = io.StringIO()
