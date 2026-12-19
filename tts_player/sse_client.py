@@ -12,9 +12,10 @@ import re
 import socket
 import threading
 import time
-import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+
+from tts_player.server_address import parse_server_address
 
 log = logging.getLogger(__name__)
 
@@ -105,16 +106,11 @@ class EventStream:
     """Поток К3 одного сервера: GET {url}/events, курсор last_event_id, пауза retry_ms между подключениями."""
 
     def __init__(self, url: str, last_event_id: str | None = None, *, read_timeout: float = READ_TIMEOUT) -> None:
-        parts = urllib.parse.urlsplit(url)
-        # путь сервера — всегда /events: путь, запрос или фрагмент в адресе потерялись бы молча
-        if parts.scheme != "http" or not parts.hostname or parts.path not in ("", "/") or parts.query or parts.fragment:
-            raise ValueError(f"адрес сервера: нужен http://хост:порт без пути, а не {url!r}")
+        self.host, self.port = parse_server_address(url)
         self.url = url
         self.last_event_id = last_event_id
         self.retry_ms = DEFAULT_RETRY_MS
         self.read_timeout = read_timeout
-        self.host = parts.hostname
-        self.port = parts.port or http.client.HTTP_PORT
         self.failing = False
 
     def follow(self, stop: threading.Event) -> Iterator[ServerEvent]:

@@ -30,6 +30,8 @@ okf_version: "0.2.1"
   MPRIS-пауза и захват медиакнопок.
 * [Диктовка и ворота звука](modules/dictation.md) - DictationWatch следит за записью через pactl, DictationGate
   закрывает звук на время диктовки.
+* [Клиент К6: сессии и сообщения сервера](modules/server-api.md) - ServerApi читает у сервера активные сессии, страницы
+  сообщений и текст сообщения; ServerError; общий разбор адреса.
 * [Клиент потока событий К3](modules/sse-client.md) - EventStream читает GET /events сервера: события ServerEvent,
   курсор Last-Event-ID, переподключение.
 * [Настройки и служебные модули](modules/settings-and-runtime.md) - PlayerSettings, SettingsError, runtime_dir,

@@ -5,15 +5,16 @@ description: "EventStream читает GET /events сервера: событи�
 sources:
   - resource: ../../../tts_player/sse_client.py
   - resource: ../../../tests/test_sse_client.py
-verified: 2026-12-19T11:12:04Z
+verified: 2026-12-19T13:08:55Z
 ---
 
 # Клиент потока событий К3
 
 `sse_client.py` — читающая сторона [потока К3 сервера](server.md):
 `EventStream(url, last_event_id=None, *, read_timeout=45.0)` читает `GET {url}/events` (только `http://хост:порт` — без
-пути, запроса и фрагмента, иначе `ValueError`: путь потока всегда `/events`), стандартная библиотека (`http.client`).
-Кэш и окно клиента — следующие срезы; модуль только отдаёт события.
+пути, запроса и фрагмента, иначе `ValueError`: путь потока всегда `/events`; разбор адреса общий с [клиентом
+К6](server-api.md)), стандартная библиотека (`http.client`). Кэш и окно клиента — следующие срезы; модуль только отдаёт
+события.
 
 ## follow
 
