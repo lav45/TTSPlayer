@@ -1,19 +1,20 @@
 ---
 type: Testing
 title: "Запуск тестов и общие заглушки"
-description: "Команда запуска, окружение GIO без GVfs, общие заглушки источника серверов, API плеера и MPRIS"
+description: "Команда запуска, окружение GIO без GVfs, общие заглушки источника серверов и MPRIS, свободный порт"
 sources:
   - resource: ../../../tests/__init__.py
   - resource: ../../../tests/test_tests_env.py
   - resource: ../../../tests/fake_feed.py
-  - resource: ../../../tests/fake_player_api.py
+  - resource: ../../../tests/ports.py
+  - resource: ../../../tests/install_scripts.py
   - resource: ../../../tests/mpris_fake.py
   - resource: ../../../tests/server_joint.py
   - resource: ../../../tests/test_sse_joint.py
   - resource: ../../../tests/test_hook_joint.py
   - resource: ../../../tests/test_paging_joint.py
   - resource: ../../../tests/test_tts_joint.py
-verified: 2026-12-19T17:33:56Z
+verified: 2026-12-19T18:05:17Z
 ---
 
 # Запуск тестов и общие заглушки
@@ -41,12 +42,10 @@ python3 -m unittest discover -s tests
   (`Player(feed=FakeFeed)`). Запоминает `older`, `forget_older` (`forgotten`), `set_servers`, `stop`, файл курсоров;
   `fetch_text` ждёт `deliver()` теста — ответ текстом из `texts` по (сервер, сессия, номер), нет его — `None`.
   Используют `test_player`, `test_text_speaker`.
-- `fake_player_api.py` — `FakePlayerApi`: настоящий `ApiServer` над настоящим списком сессий (`Sessions` во временном
-  файле, сессии старого входа — под условным сервером `api`, `ApiSessions`) и `SentenceStore` во временном каталоге.
-  Задачи, предложения и вызовы плеера (`add`, `remove`, `clear`, `select`) запоминаются; вызовы идут прямо в потоке
-  сервера, без цикла GLib. `start()` слушает порт, `stop()` останавливает, `free_port()` даёт порт, который никто не
-  слушает (для «плеер не запущен»). Используют тесты клиентов API: `test_daemon_interception`, `test_player_hook`,
-  `test_session_command`, `test_sink_command`.
+- `ports.py` — `free_port()`: порт, который сейчас никто не слушает (сервер «не запущен» или адрес для своего процесса).
+  Используют `test_claude_code_hook`, `test_window_gui`.
+- `install_scripts.py` — копия клона и заглушки команд для тестов `install.sh` и `uninstall.sh`
+  ([install.sh](../install/install-script.md#тесты)).
 - `mpris_fake.py` — `FakeBus` (своя шина `Gio.TestDBus` на каждый тест; `address` — для `DBUS_SESSION_BUS_ADDRESS`
   процесса плеера) и `FakePlayer` (MPRIS-плеер `org.mpris.MediaPlayer2.<имя>`: отвечает на `Get(PlaybackStatus)`,
   `Pause`, `Play`, шлёт `PropertiesChanged`, пишет вызовы в `calls`). Режимы: `ANSWER`, `ERROR` (ошибка D-Bus), `SILENT`

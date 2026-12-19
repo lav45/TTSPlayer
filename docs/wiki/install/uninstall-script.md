@@ -1,47 +1,45 @@
 ---
 type: Install
 title: "Удаление: uninstall.sh"
-description: "uninstall.sh: что убирает, флаги --purge и --claude-tts, что остаётся"
+description: "uninstall.sh: роли server и client, флаг --purge, что остаётся"
 sources:
   - resource: ../../../uninstall.sh
   - resource: ../../../tests/test_install_server.py
-verified: 2026-12-19T12:42:15Z
+  - resource: ../../../tests/test_install_client.py
+verified: 2026-12-19T18:04:26Z
 ---
 
 # Удаление: uninstall.sh
 
-Запуск из клона: `./uninstall.sh [server] [--purge] [--claude-tts]`. Снимает то, что поставил
-[install.sh](install-script.md). Другие аргументы — ошибка; `-h`, `--help` — справка.
-
-## Шаги
-
-1. Хуки плеера убираются из `~/.claude/settings.json` (копия — `settings.json.bak-<дата>`); чужие хуки остаются.
-2. Из `~/.claude-tts/config.json` убирается `player_command` плеера: демон снова играет звук сам.
-3. Запущенный плеер останавливается (`kill`, ожидание до 5 с; не остановился — ошибка). Запущенный демон перезапускается
-   без плеера (при `--claude-tts` — останавливается).
-4. Ссылки `~/.local/bin/tts-player`, `~/.local/bin/tts-player-hook` и плагин OpenCode
-   `~/.config/opencode/plugins/tts-player` убираются, только если ведут в этот клон; чужой файл остаётся.
-5. Файл `.python` клона убирается.
+Запуск из клона: `./uninstall.sh <роль>… [--purge]`, роли `server` и `client`, можно обе. Снимает то, что поставил
+[install.sh](install-script.md) той же ролью. Без роли — ошибка с подсказкой ролей; другие аргументы — ошибка; `-h`,
+`--help` — справка. Сервис снимается, только если systemd видит юнит (`systemctl --user cat`): тогда
+`systemctl --user disable --now` (контейнер останавливается, ссылка юнита снимается), иначе скрипт пишет, что сервис не
+установлен. Ссылки убираются, только если ведут в этот клон; чужой файл остаётся.
 
 ## Роль server
 
-`./uninstall.sh server` вместо шагов выше снимает то, что поставил `install.sh server`: убирает из `settings.json`
-только хуки `claude-code-hook` (хуки плеера и чужие остаются); если юнит `tts-server.service` виден systemd
-(`systemctl --user cat`) — `systemctl --user disable --now` (контейнер останавливается, ссылка юнита снимается), иначе
-пишет, что сервис не установлен; убирает ссылки `~/.local/bin/tts-server-service` и плагин OpenCode, если они ведут в
-этот клон. `server/.env`, `bin/.env` хука, данные сервера и образ Docker остаются; с `--purge` убираются ещё
-`server/.env` и `bin/.env`. С `--claude-tts` — ошибка.
+Из `settings.json` убираются только хуки `claude-code-hook` (хуки прежнего плеера и чужие остаются); снимается сервис
+`tts-server`; убираются ссылки `~/.local/bin/tts-server-service` и плагин OpenCode. С `--purge` — ещё `server/.env` и
+`bin/.env` хука. Данные сервера и образ Docker остаются.
 
-## Флаги
+## Роль client
 
-- `--purge` — ещё настройки плеера (`$XDG_CONFIG_HOME/tts-player`, без переменной `~/.config/tts-player`) и каталоги
-  состояния сеанса `tts-player` и `tts-player-opencode` в каталоге выполнения.
-- `--claude-tts` — ещё claude-tts целиком: `claude-tts-install --uninstall`, `uv tool uninstall` для `claude-code-tts` и
-  `piper-tts` (если стоят), удаление `~/.claude-tts` (настройки, голоса, модель Supertonic).
+1. Хуки прежнего плеера `tts-player-hook` убираются из `~/.claude/settings.json` (копия — `settings.json.bak-<дата>`);
+   остальные хуки остаются.
+2. Запущенный плеер останавливается (`kill`, ожидание до 5 с; не остановился — ошибка).
+3. Снимается сервис `tts-service`.
+4. Ссылки `~/.local/bin/tts-player`, `tts-service-service` и `tts-player-hook` убираются.
+5. С `--purge` — ещё каталоги данных плеера: настройки (`$XDG_CONFIG_HOME/tts-player`, без переменной
+   `~/.config/tts-player`), состояние (`$XDG_STATE_HOME/tts-player`, без неё `~/.local/state/tts-player`), озвучка
+   (`$XDG_CACHE_HOME/tts-player`, без неё `~/.cache/tts-player`), каталоги сеанса `tts-player` и `tts-player-opencode` в
+   `$XDG_RUNTIME_DIR`; папка голосов (`TTS_VOICES_DIR` из `tts/.env`, без ключа или файла —
+   `${XDG_DATA_HOME:-~/.local/share}/tts/voices`) и `tts/.env`.
+6. Файл `.python` клона убирается.
+
+Без `--purge` настройки и данные плеера, папка голосов и `tts/.env` остаются.
 
 ## Что остаётся
 
-Системные пакеты, uv и сам клон; каталог клона скрипт называет в конце. Если claude-tts оставлен, скрипт напоминает:
-озвучки в Claude Code нет, пока его хуки не вписаны снова (`claude-tts-install --upgrade`).
-
-Повторный запуск безопасен: убранное пропускается.
+Образы Docker, системные пакеты и сам клон; каталог клона скрипт называет в конце. Повторный запуск безопасен: убранное
+пропускается.

@@ -179,8 +179,7 @@ class PromptTest(ClaudeCodeTestCase):
 
 
 class IsTypedTest(unittest.TestCase):
-    """Правило «текст ввёл человек» — перенесено из tts_player/hook_command.py вместе с тестами
-    (tests/test_player_hook.py, VoicedTest) без изменений правила."""
+    """Правило «текст ввёл человек» — перенесено из прежнего хука плеера вместе с тестами без изменений правила."""
 
     PAYLOAD = {"session_id": "u1", "transcript_path": "/t.jsonl"}
 
@@ -298,7 +297,7 @@ class PostToolUseTest(TranscriptTestCase):
         self.assertEqual([("intermediate", "Смотрю файлы, где читается конфиг.")], self.messages())
 
     def test_answer_to_question_selects_session(self):
-        """PostToolUse вопроса приходит после ответа человека (как voiced_event в tts_player/hook_command.py)."""
+        """PostToolUse вопроса приходит после ответа человека (как в прежнем хуке плеера)."""
         self.transcript.append("prompt", "question-text", "question-tool-use", "answer")
 
         self.tool_hook("post-tool-use", "AskUserQuestion")
@@ -415,7 +414,7 @@ class WaitForToolUseTest(unittest.TestCase):
 
 
 class QuestionsTextTest(unittest.TestCase):
-    """Перенесено из tts_player/hook_command.py без изменения правила."""
+    """Перенесено из прежнего хука плеера без изменения правила."""
 
     def test_questions_with_options_in_a_row(self):
         tool_input = {"questions": [

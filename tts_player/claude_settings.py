@@ -1,16 +1,15 @@
-"""Хуки плеера и сервера в ~/.claude/settings.json: `python3 -m tts_player.claude_settings <hook-command>`.
+"""Хуки Claude Code в ~/.claude/settings.json: `python3 -m tts_player.claude_settings <hook-command>`.
 
-Зовёт install.sh; `--remove [<имя хука>]` вместо <hook-command> (зовёт uninstall.sh) убирает только хуки с этим
-именем в команде (без имени — tts-player-hook плеера; `--remove claude-code-hook` — хуки роли server): запись,
-оставшаяся пустой, и событие без записей убираются целиком. <hook-command> — абсолютный путь к tts-player-hook
-(роль клиента) или bin/claude-code-hook (роль server): шесть событий и их аргументы у обоих одни. Для каждого события
-Claude Code (EVENTS) запись ставится одна; прежние записи озвучки убираются: свои
-(tts-player-hook, claude-code-hook), установщика claude-tts (speak-response.sh и другие его скрипты, `claude-tts
-speak --from-hook`, `claude-tts supersede --from-hook` — те же признаки, что у claude_code_tts
-install.TTS_HOOK_MARKERS) и гейт прежней установки плеера (tts-gate.sh). Хук в записи вместе с
-чужими хуками убирается из неё один; запись, оставшаяся пустой, убирается целиком. Чужие хуки и
-остальные ключи файла не меняются. Перед записью — копия settings.json.bak-<дата время>, если файл
-был; запись атомарная, права файла сохраняются. В stdout — что сделано.
+Зовёт install.sh server; <hook-command> — абсолютный путь к bin/claude-code-hook. `--remove [<имя хука>]` вместо
+<hook-command> убирает только хуки с этим именем в команде: `--remove claude-code-hook` (uninstall.sh server) — хуки
+сервера; без имени — хуки прежнего плеера tts-player-hook (уборка: install.sh client и uninstall.sh client). Запись,
+оставшаяся пустой, и событие без записей убираются целиком. Для каждого события Claude Code (EVENTS) запись ставится
+одна; прежние записи озвучки убираются: свои (claude-code-hook), прежнего плеера (tts-player-hook), установщика
+claude-tts (speak-response.sh и другие его скрипты, `claude-tts speak --from-hook`, `claude-tts supersede --from-hook`
+— те же признаки, что у claude_code_tts install.TTS_HOOK_MARKERS) и гейт прежней установки плеера (tts-gate.sh). Хук в
+записи вместе с чужими хуками убирается из неё один; запись, оставшаяся пустой, убирается целиком. Чужие хуки и
+остальные ключи файла не меняются. Перед записью — копия settings.json.bak-<дата время>, если файл был; запись
+атомарная, права файла сохраняются. В stdout — что сделано.
 """
 import json
 import os
@@ -20,7 +19,7 @@ import tempfile
 import time
 from pathlib import Path
 
-# событие Claude Code → (аргумент tts-player-hook, таймаут, async, matcher)
+# событие Claude Code → (аргумент claude-code-hook, таймаут, async, matcher)
 EVENTS: dict[str, tuple[str, int, bool, str | None]] = {
     "SessionStart": ("start", 5, False, None),
     "SessionEnd": ("end", 5, False, None),
@@ -31,7 +30,7 @@ EVENTS: dict[str, tuple[str, int, bool, str | None]] = {
     # async: чат не ждёт хук и не видит его ошибок; stdout tone-context в контекст не попадает
     "UserPromptSubmit": ("prompt", 5, True, "*"),
 }
-PLAYER_MARKER = "tts-player-hook"
+OLD_PLAYER_HOOK = "tts-player-hook"  # хук прежнего плеера: только уборка
 MARKERS = (
     "tts-player-hook", "claude-code-hook", "tts-gate.sh",
     "speak-response.sh", "speak-intermediate.sh", "play-sound.sh", "voice-context.sh",
@@ -44,7 +43,7 @@ def is_voice_hook(hook: object) -> bool:
     return isinstance(command, str) and any(marker in command for marker in MARKERS)
 
 
-def remove_hooks(settings: dict, marker: str = PLAYER_MARKER) -> dict:
+def remove_hooks(settings: dict, marker: str = OLD_PLAYER_HOOK) -> dict:
     """settings без хуков, в команде которых есть marker; исходный dict не меняется."""
     result = dict(settings)
     if not isinstance(result.get("hooks"), dict):
@@ -74,7 +73,7 @@ def has_marker(hook: object, marker: str) -> bool:
 
 
 def install_hooks(settings: dict, hook_command: str) -> dict:
-    """settings с записями плеера вместо прежних записей озвучки; исходный dict не меняется."""
+    """settings с записями hook_command вместо прежних записей озвучки; исходный dict не меняется."""
     result = dict(settings)
     hooks = dict(result.get("hooks") or {})
     for event, (argument, timeout, is_async, matcher) in EVENTS.items():
@@ -103,7 +102,7 @@ def main(args: list[str], settings_path: Path | None = None) -> int:
         print("usage: python3 -m tts_player.claude_settings <абсолютный путь к хуку>|--remove [<имя хука>]",
               file=sys.stderr)
         return 2
-    marker = args[1] if removing and len(args) == 2 else PLAYER_MARKER
+    marker = args[1] if removing and len(args) == 2 else OLD_PLAYER_HOOK
     # имя хука в сообщениях: убираемого или вписываемого
     name = marker if removing else Path(args[0]).name
     path = Path.home() / ".claude" / "settings.json" if settings_path is None else settings_path

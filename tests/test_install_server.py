@@ -1,7 +1,6 @@
 """install.sh server и uninstall.sh server: хуки claude-code-hook, сервис systemd, плагин OpenCode.
 
-Скрипты запускаются подпроцессом из копии клона во временном HOME; docker и systemctl — заглушки на PATH,
-которые пишут свои вызовы в calls.log. Настоящие settings.json, ~/.config/opencode и юниты systemd не задеваются."""
+Копия клона, временный HOME и заглушки — tests/install_scripts.py."""
 import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
 import json
 import os
@@ -11,74 +10,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+from tests.install_scripts import REPO, UNAME_STUB, InstallScriptCase, commands
+
 EVENTS = ["SessionStart", "SessionEnd", "Stop", "PostToolUse", "PreToolUse", "UserPromptSubmit"]
-STUB = """#!/usr/bin/env bash
-echo "$(basename "$0") $*" >> "$STUB_CALLS"
-"""
-SYSTEMCTL_STUB = STUB + """
-# `systemctl --user cat` — сервис установлен, если не задана STUB_UNIT_MISSING
-[ "${STUB_UNIT_MISSING-}" = 1 ] && [ "$2" = cat ] && exit 1
-exit 0
-"""
-UNAME_STUB = """#!/usr/bin/env bash
-echo Darwin
-"""
 
 
-def commands(settings: dict, event: str) -> list[str]:
-    return [h["command"] for e in settings["hooks"].get(event, []) for h in e["hooks"]]
-
-
-class InstallServerTest(unittest.TestCase):
+class InstallServerTest(InstallScriptCase):
     def setUp(self) -> None:
-        self.root = Path(tempfile.mkdtemp(prefix="install-server-test-"))
-        self.addCleanup(shutil.rmtree, self.root)
-        self.clone = self.root / "clone"
-        self.home = self.root / "home"
-        self.home.mkdir()
-        self.stubs = self.root / "stubs"
-        self.stubs.mkdir()
-        self.calls = self.root / "calls.log"
-        self.make_clone()
-        for name, text in (("docker", STUB), ("systemctl", SYSTEMCTL_STUB)):
-            self.add_stub(name, text)
-        self.settings = self.home / ".claude" / "settings.json"
+        super().setUp()
         self.hook = self.clone / "bin" / "claude-code-hook"
-
-    def make_clone(self) -> None:
-        for relative in ("install.sh", "uninstall.sh", "bin/claude-code-hook", "tts_player",
-                         "server/.env.example", "server/systemd", "integrations/opencode"):
-            source, target = REPO / relative, self.clone / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if source.is_dir():
-                shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
-            else:
-                shutil.copy2(source, target)
-
-    def add_stub(self, name: str, text: str) -> None:
-        stub = self.stubs / name
-        stub.write_text(text)
-        stub.chmod(0o755)
-
-    def path_without(self, *names: str) -> str:
-        """PATH без команд names: каталог со ссылками на все остальные команды PATH теста (первые по порядку)."""
-        directory = self.root / "path-without"
-        directory.mkdir()
-        for entry in (self.stubs, *os.environ["PATH"].split(os.pathsep)):
-            if not os.path.isdir(entry):
-                continue
-            for command in os.scandir(entry):
-                link = directory / command.name
-                if command.name not in names and not link.exists() and not link.is_symlink():
-                    link.symlink_to(command.path)
-        return str(directory)
-
-    def run_script(self, script: str, *args: str, **env: str) -> subprocess.CompletedProcess:
-        environment = {"HOME": str(self.home), "PATH": f"{self.stubs}:{os.environ['PATH']}",
-                       "STUB_CALLS": str(self.calls), **env}
-        return subprocess.run([str(self.clone / script), *args], env=environment, stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=60)
 
     def install(self, **env: str) -> subprocess.CompletedProcess:
         done = self.run_script("install.sh", "server", **env)
@@ -89,16 +29,6 @@ class InstallServerTest(unittest.TestCase):
         done = self.run_script("uninstall.sh", "server", *args, **env)
         self.assertEqual(0, done.returncode, done.stderr)
         return done
-
-    def calls_log(self) -> list[str]:
-        return self.calls.read_text().splitlines() if self.calls.exists() else []
-
-    def write_settings(self, settings: dict) -> None:
-        self.settings.parent.mkdir(parents=True)
-        self.settings.write_text(json.dumps(settings))
-
-    def read_settings(self) -> dict:
-        return json.loads(self.settings.read_text())
 
     def test_writes_six_server_hooks_and_keeps_foreign_ones(self) -> None:
         self.write_settings({"model": "opus", "hooks": {
@@ -200,13 +130,6 @@ class InstallServerTest(unittest.TestCase):
                 self.assertFalse((self.clone / "server" / ".env").exists())
                 self.assertEqual([], self.calls_log())
 
-    def test_claude_tts_source_is_refused_for_server(self) -> None:
-        done = self.run_script("install.sh", "server", "--claude-tts-source", "git+https://example.invalid/x")
-        self.assertEqual(1, done.returncode)
-        self.assertIn("--claude-tts-source", done.stderr)
-        self.assertFalse(self.settings.exists())
-        self.assertEqual([], self.calls_log())
-
     def test_unknown_role_is_refused(self) -> None:
         done = self.run_script("install.sh", "bogus")
         self.assertEqual(1, done.returncode)
@@ -241,11 +164,6 @@ class InstallServerTest(unittest.TestCase):
             {"type": "command", "command": "/h/tts-player-hook stop"}]}]}})
         self.uninstall()
         self.assertEqual(["/h/tts-player-hook stop"], commands(self.read_settings(), "Stop"))
-
-    def test_uninstall_refuses_claude_tts_flag_for_server(self) -> None:
-        done = self.run_script("uninstall.sh", "server", "--claude-tts")
-        self.assertEqual(1, done.returncode)
-        self.assertIn("--claude-tts", done.stderr)
 
 
 class ComposeTranscriptVolumeTest(unittest.TestCase):

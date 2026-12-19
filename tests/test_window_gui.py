@@ -8,24 +8,19 @@ import tests  # noqa: F401 — окружение тестов (tests/__init__.p
 import os
 import select
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from tests.ports import free_port
+
 ROOT = Path(__file__).resolve().parent.parent
 BROADWAYD = shutil.which("broadwayd")
 DISPLAY_NUMBER = 7
 START_WAIT = 5.0
 RUN_WAIT = 60.0
-
-
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 @unittest.skipUnless(BROADWAYD, "нет broadwayd (пакет libgtk-3-bin): GUI-тесты окна не запускаются")

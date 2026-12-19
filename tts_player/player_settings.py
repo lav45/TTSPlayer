@@ -13,7 +13,7 @@ audio_cache_days; решение плана К7: 500 и 30, 200 и 7).
  "lang": <строка>, "speed": <число 0.5-4.0>, "servers": ["http://<хост>:<порт>", …],
  "text_cache_count": <целое ≥ 1>, "text_cache_days": <целое ≥ 1>,
  "audio_cache_count": <целое ≥ 1>, "audio_cache_days": <целое ≥ 1>}.
-Голос по умолчанию — персона supertonic-3, которую ставил install.sh (claude_tts_config);
+Голос по умолчанию — supertonic-3 (его скачивает install.sh client), говорящий 3, русский, скорость 1.7;
 первый запуск без голоса в файле берёт его из активной персоны claude-tts (import_voice).
 Лишние ключи игнорируются (и dictation_gap_ms прежних версий: поле «Продолжать после диктовки
 через» убрано — диктовка ставит озвучку на паузу, продолжает ▶; и listen_host, listen_port: адрес и порт
@@ -27,7 +27,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from tts_player import atomic_json
-from tts_player.claude_tts_config import SUPERTONIC, SUPERTONIC_PERSONA
 from tts_player.model import SpeechVoice
 from tts_player.server_address import parse_server_address
 from tts_player.settings_error import SettingsError
@@ -46,10 +45,10 @@ class Prefs:
     pause_others: bool = True
     gap_ms: int = 3000
     tts_url: str = "http://127.0.0.1:8738"  # TTS сервис на хосте (tts/.env)
-    voice: str = SUPERTONIC
-    speaker: int = SUPERTONIC_PERSONA["speaker_sherpa"]
-    lang: str = "ru"  # персона SUPERTONIC — русский
-    speed: float = SUPERTONIC_PERSONA["speed"]
+    voice: str = "supertonic-3"  # голос, который скачивает install.sh client
+    speaker: int = 3
+    lang: str = "ru"
+    speed: float = 1.7
     servers: tuple[str, ...] = ("http://127.0.0.1:8737",)  # сервер на этой машине (server/.env)
     text_cache_count: int = 500
     text_cache_days: int = 30

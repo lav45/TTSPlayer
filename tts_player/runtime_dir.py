@@ -6,7 +6,7 @@ runtime_dir — Linux: $XDG_RUNTIME_DIR (/run/user/<uid>). В macOS этой п�
 живёт с процессом: замок экземпляра, журнал, свой текст. state_home — $XDG_STATE_HOME (иначе
 ~/.local/state): сессии, сообщения, курсоры серверов, прослушанное; cache_home — $XDG_CACHE_HOME
 (иначе ~/.cache): озвучка (store/). Плеер кладёт всё в подкаталог APP_DIR. Только стандартная
-библиотека: модуль импортируют хук и приёмник звука, которые зовут на каждом событии.
+библиотека: модуль импортируют install.sh и uninstall.sh (без gi).
 """
 import os
 import platform
@@ -46,5 +46,5 @@ def _xdg_home(environ: Mapping[str, str], variable: str, fallback: str) -> Path:
 
 
 def player_log_path(runtime: Path) -> Path:
-    """Вывод плеера: дописывают запуск из хука и плеер, ушедший в фон из терминала."""
+    """Вывод плеера: дописывают перезапуск из install.sh и плеер, ушедший в фон из терминала."""
     return runtime / APP_DIR / "player.log"

@@ -1,7 +1,7 @@
 /**
  * Плагин OpenCode: ответы OpenCode уходят на сервер TTS по К2 (сессии и сообщения), как ответы Claude Code.
  *
- * Claude Code зовёт `tts-player-hook stop|post-tool-use` на события хуков. У OpenCode таких хуков нет, зато есть поток
+ * Claude Code зовёт `bin/claude-code-hook stop|post-tool-use` на события хуков. У OpenCode таких хуков нет, зато есть поток
  * событий сервера: на каждое завершение шага (`session.step.ended`) здесь берётся текст ответа ассистента из
  * `ctx.session.context` и уходит на сервер: POST /sessions/{id}/messages с kind "reply". Сервер может быть и на другой
  * машине: адрес задаёт переменная TTS_SERVER_URL (http://host:port), без неё — http://127.0.0.1:8737.

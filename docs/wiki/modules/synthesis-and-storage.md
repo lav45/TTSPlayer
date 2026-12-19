@@ -12,7 +12,7 @@ sources:
   - resource: ../../../tests/test_sentence_splitter.py
   - resource: ../../../tests/test_text_speaker.py
   - resource: ../../../tests/test_saved_messages.py
-verified: 2026-12-19T17:33:50Z
+verified: 2026-12-19T18:05:17Z
 ---
 
 # Синтез, деление на предложения и хранение

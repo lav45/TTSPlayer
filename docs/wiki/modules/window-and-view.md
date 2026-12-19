@@ -6,7 +6,7 @@ sources:
   - resource: ../../../tts_player/window.py
   - resource: ../../../tts_player/view.py
   - resource: ../../../tts_player/__main__.py
-verified: 2026-12-19T17:43:25Z
+verified: 2026-12-19T18:05:17Z
 ---
 
 # Окно, представление и запуск
@@ -14,8 +14,7 @@ verified: 2026-12-19T17:43:25Z
 ## Запуск
 
 `__main__.py` разбирает аргументы (`--audio-sink`, `--tts-config-dir`, `--settings-file`, `--no-gui`, `--show`,
-`--tray`, `--foreground`) и собирает процесс. `session ...` в первом аргументе уходит в
-[session_command](player-api.md).
+`--tray`, `--foreground`) и собирает процесс.
 
 Порядок: каталог состояния ([runtime_dir](settings-and-runtime.md)); запуск из терминала без `--foreground` — в фон
 ([Background](settings-and-runtime.md)); единственный экземпляр (`Instance`); проверка графической сессии (без неё выход

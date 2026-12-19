@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 UNKNOWN_TASK = "unknown"
-"""id задачи, когда отправитель предложения не назвал её (POST /sentence, контракт (13))."""
+"""id задачи в имени файла предложения, когда его нет (имя без id задачи, SentenceStore)."""
 
 
 @dataclass(frozen=True)
@@ -24,7 +24,7 @@ class SpeechVoice:
 class Sentence:
     """Предложение, уже перенесённое в store/.
 
-    task_id — id задачи синтеза из имени файла (Synthesizer; POST /sentence) или UNKNOWN_TASK;
+    task_id — id задачи синтеза из имени файла (Synthesizer) или UNKNOWN_TASK;
     token — проход синтеза: повторный проход одной задачи получает новый token.
     """
     recv_ns: int
@@ -88,18 +88,3 @@ class Message:
     pieces: dict[str, int] = field(default_factory=dict)
     failed: set[int] = field(default_factory=set)
 
-
-@dataclass(frozen=True)
-class HookTask:
-    """Задача озвучки, пришедшая через API (POST /speak: `claude-tts speak` хука, плагин OpenCode,
-    любой клиент; контракт (11)).
-
-    fields — вся задача как есть: из неё берут остальное (голос, метод скорости и т.д.)."""
-    id: str
-    timestamp: float
-    session_id: str
-    project: str
-    text: str
-    persona: str
-    speed: float
-    fields: dict

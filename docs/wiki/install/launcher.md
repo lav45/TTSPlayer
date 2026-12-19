@@ -1,24 +1,17 @@
 ---
 type: Install
 title: "Запуск плеера: bin/tts-player"
-description: "bin/tts-player: скрипт запуска плеера, подкоманды session и sink, выбор Python"
+description: "bin/tts-player: скрипт запуска плеера, выбор Python"
 sources:
   - resource: ../../../bin/tts-player
-verified: 2026-12-18T23:58:29Z
+verified: 2026-12-19T18:04:26Z
 ---
 
 # Запуск плеера: bin/tts-player
 
 Bash-скрипт, работающий из любого каталога и через символическую ссылку (`~/.local/bin/tts-player`, её делает
-[install.sh](install-script.md)). Корень проекта определяется по `readlink -f` самого скрипта и добавляется в
-`PYTHONPATH`.
+[install.sh client](install-script.md#роль-client)). Корень проекта определяется по `readlink -f` самого скрипта и
+добавляется в `PYTHONPATH`.
 
-Python берётся из файла `.python` в корне (его пишет install.sh); без файла — `python3` из PATH.
-
-Первый аргумент выбирает режим:
-
-- `session ...` — `python -m tts_player.session_command`. Зовётся на каждом хуке, поэтому модуль лёгкий, без gi и
-  плеера.
-- `sink ...` — `python -m tts_player.sink_command`. Его зовёт демон claude-tts на каждое предложение (`player_command`);
-  тоже без gi и плеера.
-- иначе — `python -m tts_player <аргументы>`: сам плеер (например, `--tray`).
+Python берётся из файла `.python` в корне (его пишет install.sh); без файла — `python3` из PATH. Все аргументы уходят
+плееру: `python -m tts_player <аргументы>` (например, `--tray`; разбор — в [__main__](../modules/window-and-view.md)).

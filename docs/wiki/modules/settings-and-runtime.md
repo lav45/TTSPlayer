@@ -9,7 +9,7 @@ sources:
   - resource: ../../../tts_player/instance.py
   - resource: ../../../tts_player/background.py
   - resource: ../../../tts_player/atomic_json.py
-verified: 2026-12-19T17:43:25Z
+verified: 2026-12-19T18:05:17Z
 ---
 
 # Настройки и служебные модули
@@ -25,8 +25,9 @@ verified: 2026-12-19T17:43:25Z
 - `gap_ms` = 3000, целое 0–10000 — тишина до и после речи;
 - `tts_url` = `http://127.0.0.1:8738` — адрес [TTS сервиса](tts-service.md), `http://хост:порт`, читается при старте;
 - `voice` = `supertonic-3`, `speaker` = 3 (целое ≥ 0), `lang` = `ru`, `speed` = 1.7 (0.5–4.0) — голос озвучки,
-  `speech_voice` собирает их в `SpeechVoice`; значения по умолчанию — персона, которую ставил `install.sh`
-  ([claude-code-tts](../integrations/claude-code-tts.md));
+  `speech_voice` собирает их в `SpeechVoice`; значения по умолчанию — голос `supertonic-3`, который скачивает
+  [install.sh client](../install/install-script.md#роль-client); первый запуск переносит голос [персоны
+  claude-tts](../integrations/claude-code-tts.md);
 - `servers` = `["http://127.0.0.1:8737"]` — адреса серверов сообщений, каждый `http://хост:порт`, список может быть
   пуст; плеер передаёт их [источнику серверов](server-feed.md) при старте и в `apply_prefs`;
 - `text_cache_count` = 500 и `text_cache_days` = 30, `audio_cache_count` = 200 и `audio_cache_days` = 7 — сколько
@@ -45,11 +46,11 @@ claude-tts (`persona_voice`) записываются в файл. Экран н
 ## Каталоги
 
 `runtime_dir()` (`runtime_dir.py`) возвращает `$XDG_RUNTIME_DIR`; на macOS без него — `$TMPDIR`; иначе `None`. Там — то,
-что живёт с процессом: `player.lock`, `player.log` (`player_log_path`: сюда дописывает запуск из хука и плеер, ушедший в
-фон), `text/` своего текста. `state_home()` — `$XDG_STATE_HOME` (пустой или нет — `~/.local/state`): плеер держит в
-`tts-player/` `sessions.json`, `messages.json`, `cursors.json`. `cache_home()` — `$XDG_CACHE_HOME` (иначе `~/.cache`):
-`tts-player/store/` с озвучкой. Постоянные каталоги переживают перезагрузку. Модуль использует только стандартную
-библиотеку: его импортируют хук и приёмник звука.
+что живёт с процессом: `player.lock`, `player.log` (`player_log_path`: сюда дописывает перезапуск из install.sh и плеер,
+ушедший в фон), `text/` своего текста. `state_home()` — `$XDG_STATE_HOME` (пустой или нет — `~/.local/state`): плеер
+держит в `tts-player/` `sessions.json`, `messages.json`, `cursors.json`. `cache_home()` — `$XDG_CACHE_HOME` (иначе
+`~/.cache`): `tts-player/store/` с озвучкой. Постоянные каталоги переживают перезагрузку. Модуль использует только
+стандартную библиотеку: его импортируют install.sh и uninstall.sh.
 
 ## Instance
 

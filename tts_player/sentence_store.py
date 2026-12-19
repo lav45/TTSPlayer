@@ -1,5 +1,4 @@
-"""Каталог предложений плеера store/: WAV, синтезированные TTS сервисом (Synthesizer) или
-присланные через API (POST /sentence).
+"""Каталог предложений плеера store/: WAV, синтезированные TTS сервисом (Synthesizer).
 
 Имя файла — <recv_ns>_<task_id>_<имя WAV> (контракт (13)); recv_ns — time.time_ns() приёма,
 порядок имён совпадает с порядком приёма. Имя прежнего вида, без <task_id>_ (файл, сохранённый
@@ -44,11 +43,11 @@ def parse_sentence(path: Path) -> Sentence | None:
 class SentenceStore:
     """store/ принадлежит запущенному плееру: start() удаляет остатки прошлого запуска, кроме
     keep — файлов сообщений, сохранённых им при выходе (messages.json); put() кладёт
-    присланное предложение. put() зовут поток синтеза и поток сервера API: только запись файла."""
+    синтезированное предложение. put() зовёт поток синтеза: только запись файла."""
 
     def __init__(self, base: Path) -> None:
-        """base — каталог данных: у плеера $XDG_CACHE_HOME (runtime_dir.cache_home), у старого входа
-        (ApiServer) и тестов — свой; store/ — в его подкаталоге APP_DIR."""
+        """base — каталог данных: у плеера $XDG_CACHE_HOME (runtime_dir.cache_home), у тестов — свой;
+        store/ — в его подкаталоге APP_DIR."""
         self._store = Path(base) / APP_DIR / "store"
 
     @property

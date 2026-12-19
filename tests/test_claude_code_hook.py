@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-from tests.fake_player_api import free_port
+from tests.ports import free_port
 
 SCRIPT = Path(__file__).resolve().parent.parent / "bin" / "claude-code-hook"
 HOST = "127.0.0.1"

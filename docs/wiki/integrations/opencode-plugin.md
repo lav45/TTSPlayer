@@ -7,13 +7,13 @@ sources:
   - resource: ../../../integrations/opencode/tts-player/index.ts
   - resource: ../../../integrations/opencode/tts-player/player.ts
   - resource: ../../../integrations/opencode/tts-player/tui.ts
-verified: 2026-12-19T10:33:18Z
+verified: 2026-12-19T18:05:17Z
 ---
 
 # Плагин OpenCode
 
 Каталог `integrations/opencode/tts-player` — плагин OpenCode, который озвучивает ответы ассистента так же, как хуки
-[Claude Code](claude-code-hooks.md). Ставится ссылкой в `~/.config/opencode/plugins/tts-player`. Состояние и журнал — в
+[Claude Code](claude-code-hook.md). Ставится ссылкой в `~/.config/opencode/plugins/tts-player`. Состояние и журнал — в
 `$XDG_RUNTIME_DIR/tts-player-opencode/` (`plugin.log`, `seen/`, `tabs-seen.json`).
 
 ## Адрес сервера

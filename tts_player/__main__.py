@@ -2,8 +2,6 @@
 
 Запуск: python3 -m tts_player [--audio-sink NAME] [--tts-config-dir DIR] [--settings-file FILE]
                               [--no-gui] [--show] [--tray] [--foreground]
-       python3 -m tts_player session add UUID CWD | remove UUID | clear UUID CWD | select UUID | has UUID
-                                  (подкоманда — в tts_player.session_command; has: выход 0 — сессия в списке)
 Каталоги — tts_player.runtime_dir: на время сеанса $XDG_RUNTIME_DIR (на macOS $TMPDIR) — замок,
 журнал, свой текст; сессии, сообщения, курсоры серверов и прослушанное — $XDG_STATE_HOME/tts-player
 (иначе ~/.local/state), озвучка — $XDG_CACHE_HOME/tts-player/store (иначе ~/.cache).
@@ -15,8 +13,8 @@
 (tts_player.text_speaker); нет графической сессии — выход 1. С --no-gui — GLib.MainLoop без Gtk
 и XApp (e2e).
 Запуск из терминала (stdin — терминал) без --foreground уходит в фон (tts_player.background):
-команда возвращает терминал, когда плеер готов, вывод дальше — в player.log. Хук и запуск с
-перенаправленным stdin уже отвязаны и в фон не уходят.
+команда возвращает терминал, когда плеер готов, вывод дальше — в player.log. Запуск с
+перенаправленным stdin (install.sh) уже отвязан и в фон не уходит.
 """
 import argparse
 import logging
@@ -51,7 +49,6 @@ from tts_player.sentence_splitter import SentenceSplitter  # noqa: E402
 from tts_player.sentence_store import SentenceStore  # noqa: E402
 from tts_player.server_feed import ServerFeed  # noqa: E402
 from tts_player.sessions import Sessions, sessions_path  # noqa: E402
-from tts_player import session_command  # noqa: E402
 from tts_player.synthesizer import Synthesizer  # noqa: E402
 from tts_player.text_speaker import TextSpeaker  # noqa: E402
 from tts_player.tts_client import TtsClient  # noqa: E402
@@ -70,8 +67,6 @@ def dictation_changed(gate: DictationGate) -> Callable[[bool], None]:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == ["session"]:
-        return session_command.main(argv[1:])
     parser = argparse.ArgumentParser(prog="tts_player")
     parser.add_argument("--audio-sink", default=None, help="элемент GStreamer для вывода звука")
     parser.add_argument("--tts-config-dir", default="~/.claude-tts",

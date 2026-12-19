@@ -11,7 +11,7 @@ sources:
   - resource: ../../../../server/tests/test_claude_code.py
   - resource: ../../../../server/tests/test_transcript.py
   - resource: ../../../../server/tests/fixtures
-verified: 2026-12-19T13:31:21Z
+verified: 2026-12-19T18:05:17Z
 ---
 
 # Сервер: приём хуков Claude Code К1

@@ -1,93 +1,110 @@
 ---
 type: Install
 title: "Установка и обновление: install.sh"
-description: "install.sh: шаги установки на Linux (apt) и macOS (Homebrew), флаги, повторный запуск"
+description: "install.sh: роли server и client, шаги каждой, запуск из канала, повторный запуск"
 sources:
   - resource: ../../../install.sh
   - resource: ../../../tests/test_install_server.py
-verified: 2026-12-19T12:42:15Z
+  - resource: ../../../tests/test_install_client.py
+  - resource: ../../../tests/install_scripts.py
+verified: 2026-12-19T18:04:26Z
 ---
 
 # Установка и обновление: install.sh
 
-Скрипт ставит и обновляет плеер на Linux (apt) и macOS (Homebrew). На других ОС выходит с ошибкой. Запуск — из клона:
-`./install.sh [server]`. Удаление — [uninstall.sh](uninstall-script.md); запуск плеера — [bin/tts-player](launcher.md).
+Скрипт ставит и обновляет части системы по ролям: `./install.sh <роль>…`, роли `server` и `client`, можно обе
+(`./install.sh server client` — сначала server, потом client). Удаление — [uninstall.sh](uninstall-script.md); запуск
+плеера — [bin/tts-player](launcher.md).
 
-## Роли
+## Роли и проверки
 
-- без роли — плеер на этой машине (шаги ниже; роль клиента);
-- `server` — сервер на этой машине, см. [«Роль server»](#роль-server).
+- `server` — сервер сообщений, хуки Claude Code и плагин OpenCode, см. [«Роль server»](#роль-server);
+- `client` — плеер и TTS сервис, см. [«Роль client»](#роль-client).
 
-Другой аргумент без `--` — ошибка.
+Без роли — ошибка (выход 1) с подсказкой ролей, ничего не делается: роли по умолчанию нет. Другой аргумент без `--` —
+ошибка. Только Linux: на другой ОС — ошибка. Нет `docker` или `systemctl` в PATH — ошибка до первого шага любой из
+названных ролей, ничего не записано; скрипт их не ставит.
 
 ## Флаги
 
-- `--claude-tts-source <источник uv>` — откуда ставить claude-tts; по умолчанию форк
-  `git+https://github.com/lav45/claude-code-tts@lav45`.
 - `--dir <каталог>` — куда клонировать репозиторий; только при запуске из канала, по умолчанию
   `~/.local/share/tts-player`.
 - `-h`, `--help` — справка.
 
-Любой другой аргумент — ошибка.
-
 ## Запуск из канала
 
-`curl -fsSL https://raw.githubusercontent.com/lav45/TTSReader/master/install.sh | bash -s -- <флаги>`. Если у скрипта
-нет файла, он клонирует `https://github.com/lav45/TTSReader.git` в каталог `--dir` (на Linux при отсутствии git ставит
-его через apt-get; на macOS просит `xcode-select --install`) или, если там уже клон, делает `git pull --ff-only`. Затем
-запускает `install.sh` из клона с теми же флагами. Непустой каталог, не являющийся клоном, — ошибка.
+`curl -fsSL https://raw.githubusercontent.com/lav45/TTSReader/master/install.sh | bash -s -- [--dir <каталог>] <роль>…`.
+Роль проверяется до клона. Если у скрипта нет файла, он клонирует `https://github.com/lav45/TTSReader.git` в каталог
+`--dir` (при отсутствии git ставит его через apt-get) или, если там уже клон, делает `git pull --ff-only`. Затем
+запускает `install.sh` из клона с теми же аргументами. Непустой каталог, не являющийся клоном, — ошибка.
 
-## Шаги
+## Контейнер сервисом systemd
 
-1. Системные пакеты. Linux: `python3-gi`, `gir1.2-gtk-3.0`, `gir1.2-gstreamer-1.0`, `gir1.2-gst-plugins-base-1.0`,
-   `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`, `ffmpeg`, `pulseaudio-utils`, `curl`, плюс необязательный
-   `gir1.2-xapp-1.0` (значок трея XApp; без него — Gtk.StatusIcon), если он есть в репозитории. Ставятся только
-   недостающие, через `sudo apt-get install -y`. Без apt-get скрипт лишь называет нужные пакеты. macOS: `pygobject3`,
-   `gtk+3`, `gstreamer`, `adwaita-icon-theme`, `ffmpeg` через `brew install`; без Homebrew — ошибка. Если ffmpeg нет в
-   PATH терминала, выводится предупреждение: демон не замедлит Supertonic через atempo.
-2. Python 3.10+ с PyGObject, GTK 3 и GStreamer. Его путь пишется в `.python` в корне клона; его читают
-   `bin/tts-player*`. Не нашёлся — ошибка.
-3. `uv` (ставится с astral.sh, если его нет) и `claude-tts` из источника: `uv tool install --force`.
-4. Установщик claude-tts: если `~/.claude-tts/config.json` нет —
-   `claude-tts-install --install --yes --no-daemon-restart`; затем всегда `claude-tts-install --enable-sherpa --yes`.
-5. Модель Supertonic 3 (~130 МБ) в `~/.claude-tts/sherpa-models/supertonic-3`. Уже есть `tts.json` и `voice.bin` —
-   пропуск. Иначе архив скачивается, сверяется SHA-256 (несовпадение — ошибка) и распаковывается.
-6. Ссылки `~/.local/bin/tts-player` и `~/.local/bin/tts-player-hook` на `bin/` клона.
-7. Настройки claude-tts (`tts_player.claude_tts_config`) и хуки Claude Code (`tts_player.claude_settings`, в
-   `~/.claude/settings.json`).
-8. Перезапуск: запущенный демон — `claude-tts daemon restart` (вывод в `~/.claude-tts/daemon-restart.log`); запущенный
-   плеер останавливается и стартует снова как `tts-player --tray` с журналом в `player.log` каталога состояния. Не
-   запущены — их поднимет хук SessionStart.
+Обе роли ставят свой контейнер одинаково (`make_env`, `install_unit`): `.env` каталога из `.env.example`, только если
+файла нет; образ из текущего кода клона (`systemd/<имя>-service build`, то есть `docker compose build`); ссылка
+`~/.local/bin/<имя>-service` на `systemd/<имя>-service` (её зовёт юнит); `systemctl --user link` юнита
+`systemd/<имя>.service`, `enable` и `restart`: запущенный сервис перезапускается на новом образе, остановленный —
+запускается.
 
-Если `~/.local/bin` нет в PATH, скрипт в конце просит выполнить `uv tool update-shell` и перезапустить терминал и Claude
-Code.
+Адрес контейнера для запросов с этой машины скрипт берёт из `.env` построчно, значения не исполняются (`env_value`):
+адрес и порт на хосте; нет ключа — значение по умолчанию из `ports` `compose.yaml`; `0.0.0.0` (все адреса хоста) —
+`127.0.0.1`.
 
 ## Роль server
 
-`./install.sh server` вместо шагов 1–8: системные пакеты, Python с PyGObject, uv и claude-tts не ставятся. Только Linux
-(на другой ОС — ошибка, ничего не записано). Нет `docker` или `systemctl` в PATH — ошибка до первого шага, ничего не
-записано; скрипт их не ставит. `--claude-tts-source` вместе с `server` — ошибка. Шаги:
-
-1. `server/.env` из `server/.env.example`, только если файла нет.
+1. `server/.env` из `server/.env.example`, если его нет.
 2. Адрес сервера для хука: `bin/.env` с `TTS_SERVER_URL=http://<адрес>:<порт>`, только если файла нет. Адрес и порт —
-   `TTS_SERVER_HOST` и `TTS_SERVER_PORT` из `server/.env` (нет ключа — `127.0.0.1` и `8737`, как в `ports`
-   `server/compose.yaml`); `0.0.0.0` (все адреса хоста) — `127.0.0.1`. Значения не исполняются
+   `TTS_SERVER_HOST` и `TTS_SERVER_PORT` из `server/.env` (без ключа — `127.0.0.1` и `8737`)
    ([хук](../integrations/claude-code-hook.md#адрес)).
-3. Образ сервера из текущего кода клона: `server/systemd/tts-server-service build` (`docker compose build`).
-4. Ссылка `~/.local/bin/tts-server-service` на `server/systemd/tts-server-service`; `systemctl --user link` юнита
-   `server/systemd/tts-server.service`, `systemctl --user enable` и `systemctl --user restart tts-server.service`:
-   запущенный сервис перезапускается на новом образе, остановленный — запускается.
-5. Хуки Claude Code: системный `python3 -m tts_player.claude_settings <клон>/bin/claude-code-hook` пишет в
-   `~/.claude/settings.json` шесть записей ([хуки](../integrations/claude-code-hooks.md)); хуки `tts-player-hook`
-   заменяются, чужие остаются.
-6. Плагин OpenCode: ссылка `~/.config/opencode/plugins/tts-player` на `integrations/opencode/tts-player`
+3. Образ и сервис `tts-server` (`server/`), см. выше.
+4. Хуки Claude Code: системный `python3 -m tts_player.claude_settings <клон>/bin/claude-code-hook` пишет в
+   `~/.claude/settings.json` шесть записей ([запись хуков](../integrations/claude-code-hook.md#запись-в-settingsjson));
+   хуки `tts-player-hook` прежнего плеера заменяются, чужие остаются.
+5. Плагин OpenCode: ссылка `~/.config/opencode/plugins/tts-player` на `integrations/opencode/tts-player`
    ([плагин](../integrations/opencode-plugin.md)); если там не ссылка, а настоящий файл или каталог, он остаётся.
 
-Transcript Claude Code сервер читает через том compose (см. [сервер](../modules/server.md)). Повторный запуск —
-обновление сервера: образ собирается заново и сервис перезапускается; хуки не дублируются, готовые `server/.env` и
+Transcript Claude Code сервер читает через том compose (см. [сервер](../modules/server.md)). Готовые `server/.env` и
 `bin/.env` не трогаются (порт в `server/.env` поменяли после установки — `bin/.env` правится вручную).
+
+## Роль client
+
+1. Системные пакеты через apt: `python3-gi`, `gir1.2-gtk-3.0`, `gir1.2-gstreamer-1.0`, `gir1.2-gst-plugins-base-1.0`,
+   `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`, `pulseaudio-utils` (`pactl` для
+   [диктовки](../modules/dictation.md)), `curl` (запрос каталога голосов), плюс необязательный `gir1.2-xapp-1.0` (значок
+   трея XApp; без него — Gtk.StatusIcon), если он есть в репозитории. Ставятся только недостающие (`dpkg -s`), через
+   `sudo apt-get install -y`. Без apt-get скрипт лишь называет нужные пакеты.
+2. Python 3.10+ с PyGObject, GTK 3 и GStreamer (`/usr/bin/python3`, затем `python3` из PATH). Его путь пишется в
+   `.python` в корне клона; его читает `bin/tts-player`. Не нашёлся — ошибка.
+3. `tts/.env` из `tts/.env.example`, если его нет. Папка голосов создаётся: `TTS_VOICES_DIR` из `tts/.env`, без ключа —
+   `${XDG_DATA_HOME:-~/.local/share}/tts/voices`, как в `volumes` `tts/compose.yaml`.
+4. Образ и сервис `tts-service` (`tts/`, [TTS сервис](../modules/tts-service.md)), см. выше.
+5. Первый голос. В папке есть голос (подпапка с `tts.json` и `voice.bin`) — пропуск. Иначе скрипт просит у TTS сервиса
+   (`TTS_SERVICE_HOST`, `TTS_SERVICE_PORT` из `tts/.env`, без ключа — `127.0.0.1`, `8738`) `GET /voices/catalog` (curl
+   повторяет запрос до 30 с, пока поднимается контейнер), берёт первый id, в котором есть `supertonic-3`, и скачивает
+   его `POST /voices/<id>` (~130 МБ, до 600 с). Сервис не ответил, в каталоге нет `supertonic-3` или скачивание не
+   удалось — установка идёт дальше со строкой «ВНИМАНИЕ: голос не скачан (<причина>)…»: голос скачивается в один щелчок
+   в плеере — настройки, «Голоса в каталоге», «Скачать» ([окно](../modules/window-and-view.md)).
+6. Ссылка `~/.local/bin/tts-player` на `bin/tts-player`. Ссылка `~/.local/bin/tts-player-hook`, ведущая в этот клон,
+   убирается: скрипта прежнего хука в клоне нет.
+7. Хуки прежнего плеера: `tts_player.claude_settings --remove` убирает из `~/.claude/settings.json` хуки
+   `tts-player-hook`; чужие хуки и хуки `claude-code-hook` остаются.
+8. Запущенный плеер (держит блокировку экземпляра в `$XDG_RUNTIME_DIR`) останавливается и стартует снова как
+   `tts-player --tray` с журналом в `player.log`; не запущен — скрипт называет команду запуска.
+
+claude-tts, его демон и форк роль не ставит и не зовёт.
 
 ## Повторный запуск
 
-Повторный запуск — обновление: каждый шаг сначала проверяет, сделан ли он. Сбой шага — сообщение и выход с кодом 1;
-сделанные шаги остаются, повторный запуск их пропускает.
+Повторный запуск — обновление: образы собираются заново и сервисы перезапускаются, хуки не дублируются, готовые `.env`
+не трогаются, скачанный голос не скачивается снова. Сбой шага — сообщение и выход с кодом 1; сделанные шаги остаются,
+повторный запуск их пропускает.
+
+## Тесты
+
+`tests/test_install_server.py` и `tests/test_install_client.py` запускают скрипты подпроцессом из копии клона во
+временном HOME (общее — `tests/install_scripts.py`: копия файлов `git ls-files` рабочего дерева, заглушки команд на PATH
+пишут вызовы в `calls.log`, окружение — только HOME, PATH и `STUB_CALLS`, без `XDG_RUNTIME_DIR` запущенный плеер не
+виден). Заглушки: `docker`, `systemctl` (`STUB_UNIT_MISSING=1` — юнит не установлен), у клиента ещё `dpkg` (пакета нет),
+`apt-cache`, `apt-get`, `sudo` (исполняет команду), `curl` (каталог с `supertonic` и `supertonic-3`; `STUB_CURL_FAIL=1`
+— сервис не отвечает) и `uv`, `claude-tts`, `claude-tts-install` — их вызовов быть не должно; `uname` для другой ОС.
+Python с PyGObject ищется настоящий.
