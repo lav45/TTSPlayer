@@ -31,7 +31,7 @@ from tts_player.model import Message  # noqa: E402
 from tts_player.player import PlayerState  # noqa: E402
 from tts_player.player_settings import Prefs  # noqa: E402
 from tts_player.sessions import Session  # noqa: E402
-from tts_player.tts_client import TtsError, Voice  # noqa: E402
+from tts_player.tts_client import CatalogVoice, TtsError, Voice  # noqa: E402
 from tts_player.view import play_pause_label, position_label  # noqa: E402
 from tts_player import window as window_module  # noqa: E402
 from tts_player.window import (EMPTY_RANGE_S, SESSION_LINK, TEXT_PADDING,  # noqa: E402
@@ -123,8 +123,15 @@ class FakeTts:
         self.voice_list = voices
         self.error: TtsError | None = None
         self.calls: list[str] = []
+        self.catalog_list: list[CatalogVoice] = []
+        self.catalog_error: TtsError | None = None
+        self.catalog_calls = 0
+        self.changes: list[tuple[str, str]] = []  # ("install" | "remove", id голоса)
+        self.change_error: TtsError | None = None
         self._released = threading.Event()
         self._answered = threading.Event()
+        self._catalog_answered = threading.Event()
+        self._change_released = threading.Event()
 
     def voices(self) -> list[Voice]:
         self.calls.append("voices")
@@ -134,17 +141,52 @@ class FakeTts:
             raise self.error
         return self.voice_list
 
+    def catalog(self) -> list[CatalogVoice]:
+        self.catalog_calls += 1
+        self._released.wait(5)
+        self._catalog_answered.set()
+        if self.catalog_error is not None:
+            raise self.catalog_error
+        return list(self.catalog_list)
+
+    def install(self, voice_id: str) -> None:
+        self.change("install", voice_id)
+        self.set_installed(voice_id, True)
+
+    def remove(self, voice_id: str) -> None:
+        self.change("remove", voice_id)
+        self.set_installed(voice_id, False)
+
+    def change(self, command: str, voice_id: str) -> None:
+        """Скачивание и удаление идут, пока тест не позовёт finish_change()."""
+        self.changes.append((command, voice_id))
+        self._change_released.wait(5)
+        if self.change_error is not None:
+            raise self.change_error
+
+    def set_installed(self, voice_id: str, installed: bool) -> None:
+        self.catalog_list = [replace(v, installed=installed) if v.id == voice_id else v
+                             for v in self.catalog_list]
+        self.voice_list = [v for v in self.voice_list if v.id != voice_id]
+        if installed:
+            self.voice_list.append(Voice(voice_id, 2, ["ru"]))
+
     def answer(self) -> None:
-        """Ответ на запрос голосов дошёл до окна (поток ответил, главный цикл его показал)."""
+        """Ответ на запросы голосов и каталога дошёл до окна (потоки ответили, главный цикл их
+        показал)."""
         self._released.set()
         self._answered.wait(5)
-        deadline = time.monotonic() + 0.2
-        while time.monotonic() < deadline:
-            flush()
-            time.sleep(0.01)
+        self._catalog_answered.wait(5)
+        settle()
+
+    def finish_change(self) -> None:
+        """Скачивание или удаление закончилось, его итог дошёл до окна."""
+        self._change_released.set()
+        settle()
 
     def release(self) -> None:
         self._released.set()
+        self._change_released.set()
 
 
 class FakePrefs:
@@ -225,6 +267,14 @@ def icon_name(button: Gtk.Button) -> str:
 def flush() -> None:
     while Gtk.events_pending():
         Gtk.main_iteration()
+
+
+def settle() -> None:
+    """Ответы фоновых потоков, пришедшие через GLib.idle_add, показаны."""
+    deadline = time.monotonic() + 0.2
+    while time.monotonic() < deadline:
+        flush()
+        time.sleep(0.01)
 
 
 class PlayerWindowTest(unittest.TestCase):
@@ -825,6 +875,144 @@ class SettingsScreenTest(unittest.TestCase):
         minimum, _natural = w.get_preferred_width()
         self.assertLessEqual(minimum, 420)
 
+    def test_speaker_and_language_come_from_chosen_voice(self) -> None:
+        w = self.window
+        self.tts.voice_list = [Voice("aria", 3, ["ru"]), Voice("bella", 5, ["ru", "en"])]
+        self.prefs.loaded = Prefs(tail=7, voice="aria", speaker=2, lang="ru")
+        w.settings_button.clicked()
+        self.assertEqual((["2"], "2", ["ru"], "ru"), self.speaker_and_lang())  # до ответа — из файла
+        self.tts.answer()
+        self.assertEqual((["0", "1", "2"], "2", ["ru"], "ru"), self.speaker_and_lang())
+        w.voice_combo.set_active_id("bella")
+        self.assertEqual((["0", "1", "2", "3", "4"], "2", ["ru", "en"], "ru"), self.speaker_and_lang())
+        w.lang_combo.set_active_id("en")
+        w.voice_combo.set_active_id("aria")
+        self.assertEqual((["0", "1", "2"], "2", ["ru"], "ru"), self.speaker_and_lang())
+
+    def speaker_and_lang(self) -> tuple[list[str], str, list[str], str]:
+        w = self.window
+        return ([row[0] for row in w.speaker_combo.get_model()], w.speaker_combo.get_active_id(),
+                [row[0] for row in w.lang_combo.get_model()], w.lang_combo.get_active_id())
+
+    def test_save_writes_chosen_voice_speaker_and_language(self) -> None:
+        w = self.window
+        self.tts.voice_list = [Voice("aria", 3, ["ru"]), Voice("bella", 5, ["ru", "en"])]
+        self.open_settings()
+        w.voice_combo.set_active_id("bella")
+        w.speaker_combo.set_active_id("4")
+        w.lang_combo.set_active_id("en")
+        w.save_button.clicked()
+        saved = self.prefs.calls[-1][1]
+        self.assertEqual(("bella", 4, "en"), (saved.voice, saved.speaker, saved.lang))
+
+    def test_voice_missing_from_service_takes_speaker_and_language_of_first(self) -> None:
+        self.tts.voice_list = [Voice("aria", 3, ["en", "ru"])]
+        self.prefs.loaded = Prefs(tail=7, voice="удалённый", speaker=7, lang="ko")
+        self.open_settings()
+        self.assertEqual((["0", "1", "2"], "0", ["en", "ru"], "en"), self.speaker_and_lang())
+
+    CATALOG = [CatalogVoice("aria", 128_774_318, True), CatalogVoice("bella", 2048, False)]
+
+    def catalog_view(self) -> list[tuple[str, str, bool]]:
+        """Строки каталога: (подпись, надпись кнопки, кнопка доступна)."""
+        view = []
+        for row in self.window.catalog_box.get_children():
+            label, button = row.get_child().get_children()
+            view.append((label.get_text(), button.get_label(), button.get_sensitive()))
+        return view
+
+    def catalog_button(self, voice_id: str) -> Gtk.Button:
+        index = [v.id for v in self.CATALOG].index(voice_id)
+        return self.window.catalog_box.get_children()[index].get_child().get_children()[1]
+
+    def test_catalog_lists_voices_with_size_and_action(self) -> None:
+        self.tts.catalog_list = list(self.CATALOG)
+        self.window.settings_button.clicked()
+        self.assertEqual([], self.catalog_view())  # до ответа каталога нет
+        self.tts.answer()
+        self.assertEqual([("aria · 123 МБ", "Удалить", True), ("bella · 2 КБ", "Скачать", True)],
+                         self.catalog_view())
+        self.assertEqual(1, self.tts.catalog_calls)
+
+    def test_download_runs_in_background_then_voice_is_in_list(self) -> None:
+        w = self.window
+        self.tts.catalog_list = list(self.CATALOG)
+        self.open_settings()
+        self.catalog_button("bella").clicked()  # возвращает, пока скачивание идёт
+        flush()
+        self.assertEqual([("install", "bella")], self.tts.changes)
+        self.assertEqual([("aria · 123 МБ", "Удалить", True), ("bella · 2 КБ", "Скачивается…", False)],
+                         self.catalog_view())
+        w.speed_spin.set_value(2.0)  # окно отзывается, пока идёт скачивание
+        self.assertEqual(2.0, w.speed_spin.get_value())
+        self.tts.finish_change()
+        self.assertEqual([("aria · 123 МБ", "Удалить", True), ("bella · 2 КБ", "Удалить", True)],
+                         self.catalog_view())
+        self.assertEqual(["aria", "supertonic-3", "bella"],
+                         [row[0] for row in w.voice_combo.get_model()])
+        self.assertEqual("supertonic-3", w.voice_combo.get_active_id())
+        self.assertEqual("Голос «bella» скачан", w.settings_status.get_text())
+        self.assertEqual({"success"}, css_classes(w.settings_status))
+
+    def test_download_failure_shows_reason_and_returns_button(self) -> None:
+        self.tts.catalog_list = list(self.CATALOG)
+        self.open_settings()
+        self.tts.change_error = TtsError("GitHub недоступен")
+        self.catalog_button("bella").clicked()
+        self.tts.finish_change()
+        self.assertEqual("Голос «bella» не скачан: GitHub недоступен",
+                         self.window.settings_status.get_text())
+        self.assertEqual({"error"}, css_classes(self.window.settings_status))
+        self.assertEqual(("Скачать", True), self.catalog_view()[1][1:])
+
+    def test_remove_asks_confirmation_then_removes_in_background(self) -> None:
+        w = self.window
+        self.tts.catalog_list = list(self.CATALOG)
+        self.tts.voice_list = [Voice("aria", 2, ["ru"]), Voice("cora", 2, ["ru"])]
+        self.open_settings()
+        self.catalog_button("aria").clicked()
+        dialog = w.remove_dialog
+        self.addCleanup(dialog.destroy)
+        self.assertEqual("Удалить голос «aria»?", dialog.get_property("text"))
+        self.assertEqual([], self.tts.changes)
+        dialog.get_widget_for_response(Gtk.ResponseType.ACCEPT).clicked()
+        self.assertIsNone(w.remove_dialog)
+        self.tts.finish_change()
+        self.assertEqual([("remove", "aria")], self.tts.changes)
+        self.assertEqual(["cora"], [row[0] for row in w.voice_combo.get_model()])
+        self.assertEqual(("Скачать", True), self.catalog_view()[0][1:])
+
+    def test_remove_cancelled_removes_nothing(self) -> None:
+        self.tts.catalog_list = list(self.CATALOG)
+        self.open_settings()
+        self.catalog_button("aria").clicked()
+        dialog = self.window.remove_dialog
+        self.addCleanup(dialog.destroy)
+        self.assertTrue(dialog.get_widget_for_response(Gtk.ResponseType.CANCEL).has_default())
+        dialog.get_widget_for_response(Gtk.ResponseType.CANCEL).clicked()
+        self.tts.finish_change()
+        self.assertEqual([], self.tts.changes)
+
+    def test_catalog_error_shows_reason_and_rest_works(self) -> None:
+        w = self.window
+        self.tts.catalog_error = TtsError("GitHub: 502")
+        self.open_settings()
+        self.assertEqual("Каталог голосов не получен: GitHub: 502", w.settings_status.get_text())
+        self.assertEqual({"error"}, css_classes(w.settings_status))
+        self.assertEqual([], self.catalog_view())
+        self.assertEqual(["aria", "supertonic-3"], [row[0] for row in w.voice_combo.get_model()])
+        w.save_button.clicked()
+        self.assertEqual("Настройки сохранены", w.settings_status.get_text())
+
+    def test_long_catalog_voice_id_does_not_widen_window(self) -> None:
+        w = self.window
+        self.tts.catalog_list = [CatalogVoice("очень-длинный-id-голоса-" * 10, 1, False)]
+        self.open_settings()
+        w.show_all()
+        flush()
+        minimum, _natural = w.get_preferred_width()
+        self.assertLessEqual(minimum, 420)
+
     def test_reopen_reloads_without_duplicating_voices(self) -> None:
         w = self.window
         w.settings_button.clicked()
@@ -1023,10 +1211,10 @@ class SettingsScreenTest(unittest.TestCase):
                 widget.forall(collect)
 
         collect(self.window.stack.get_child_by_name("settings"))
-        self.assertEqual({"Настройки", "Голос", "Скорость", "Хвост очереди",
+        self.assertEqual({"Настройки", "Голос", "Говорящий", "Язык", "Скорость", "Хвост очереди",
                           "Ставить другие плееры на паузу",
                           "Пауза до и после речи, мс", "Адрес API плеера",
-                          "Порт API плеера", "Сохранить"},
+                          "Порт API плеера", "Сохранить", "Голоса в каталоге"},
                          {text for text in labels if text})
 
     def wait_ms(self, ms: int) -> None:

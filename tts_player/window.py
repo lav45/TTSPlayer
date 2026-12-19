@@ -18,16 +18,16 @@ except (ValueError, ImportError):
     XApp = None
 
 from tts_player.media_keys import MediaKeys  # noqa: E402
-from tts_player.model import Message  # noqa: E402
+from tts_player.model import Message, SpeechVoice  # noqa: E402
 from tts_player.player import PlayerState  # noqa: E402
 from tts_player.player_settings import PlayerSettings, Prefs  # noqa: E402
 from tts_player.settings_error import SettingsError  # noqa: E402
 from tts_player.synthesizer import pick_voice  # noqa: E402
 from tts_player.text_speaker import (MARKED_STATUSES, SOUNDING_STATUSES,  # noqa: E402
                                      TextSpeaker, TextState)
-from tts_player.tts_client import TtsClient, TtsError, Voice  # noqa: E402
-from tts_player.view import (MessageRow, SessionRow, dragged_rows, drop_gap, gap_row,  # noqa: E402
-                             play_pause_enabled, play_pause_label, position_label,
+from tts_player.tts_client import CatalogVoice, TtsClient, TtsError, Voice  # noqa: E402
+from tts_player.view import (CatalogRow, MessageRow, SessionRow, catalog_rows,  # noqa: E402
+                             dragged_rows, drop_gap, gap_row, play_pause_enabled, play_pause_label, position_label,
                              stop_enabled, text_play_enabled,
                              text_play_pause_label, text_position_label, tree_rows)
 
@@ -51,6 +51,17 @@ TEXT_SCREEN_TITLE = "Озвучка текста"  # заголовок экра
 SAVED_TEXT = "Настройки сохранены"
 VOICE_MISSING_TEXT = "Голоса «{chosen}» нет в TTS сервисе — звучит «{voice}»"
 VOICES_FAILED_TEXT = "Голоса TTS сервиса не получены: {error}"
+CATALOG_TITLE = "Голоса в каталоге"
+CATALOG_FAILED_TEXT = "Каталог голосов не получен: {error}"
+CATALOG_ROW_TEXT = "{id} · {size}"
+DOWNLOADING_ACTION = "Скачивается…"
+REMOVING_ACTION = "Удаляется…"
+VOICE_DOWNLOADED_TEXT = "Голос «{id}» скачан"
+VOICE_REMOVED_TEXT = "Голос «{id}» удалён"
+DOWNLOAD_FAILED_TEXT = "Голос «{id}» не скачан: {error}"
+REMOVE_FAILED_TEXT = "Голос «{id}» не удалён: {error}"
+REMOVE_VOICE_QUESTION = "Удалить голос «{id}»?"
+REMOVE_VOICE_DETAIL = "Голос будет удалён из TTS сервиса; скачать его можно будет заново."
 STATUS_SUCCESS = "success"
 STATUS_ERROR = "error"
 STATUS_BAR = "bar"  # полоса во всю ширину окна у нижнего края
@@ -151,9 +162,11 @@ class PlayerWindow(Gtk.Window):
     (Player.move_session); ползунок позиции; строка сбоя синтеза (PlayerState.error); ряд со
     временем слева, ⏹, play/pause и ⏩ автовоспроизведения справа (⏩ — крайняя справа):
     нажатая ⏩ открывает новые сессии и сессию, где вводят текст; отжатая — нет.
-    "settings": хвост очереди, голос TTS сервиса и скорость (PlayerSettings); голоса — из
-    TtsClient.voices в фоне, голоса настроек нет — выбран первый доступный и строка об этом
-    (pick_voice, им же звучит синтез); «Сохранить» пишет их и остаётся на экране, итог — в
+    "settings": хвост очереди, голос TTS сервиса, говорящий, язык и скорость (PlayerSettings);
+    голоса — из TtsClient.voices в фоне, говорящие и языки — из выбранного голоса, голоса
+    настроек нет — выбран первый доступный и строка об этом (pick_voice, им же звучит синтез);
+    ниже список каталога (TtsClient.catalog) с размером и кнопкой «Скачать» или «Удалить» (после
+    подтверждения), оба — в фоне; «Сохранить» пишет настройки и остаётся на экране, итог — в
     блоке внизу; стрелка назад возвращает без записи. Пауза других плееров и её тишина (pause_others_available)
     показаны, только если механизм есть: MPRIS по D-Bus. "text": свой текст (TextSpeaker) — поле ввода, ползунок, ошибка,
     время и play/pause; переход на экран — как в другую сессию: главный плеер на паузе и сам
@@ -178,6 +191,7 @@ class PlayerWindow(Gtk.Window):
     SPEED_STEP = 0.1
     SPEED_DIGITS = 2  # 1.25 из настроек не округляется спином при потере фокуса
     GAP_STEP_MS = 100
+    CATALOG_MIN_HEIGHT = 120  # список каталога виден хотя бы в несколько строк
 
     def __init__(self, player, prefs: PlayerSettings, text_speaker: TextSpeaker,
                  tts: TtsClient, *, pause_others_available: bool = True,
@@ -191,7 +205,12 @@ class PlayerWindow(Gtk.Window):
         self._player = player
         self._prefs = prefs
         self._tts = tts
-        self._voices_request = 0  # номер последнего запроса голосов: старые ответы не показываются
+        # номер последнего запроса к TTS сервису по виду запроса: старые ответы не показываются
+        self._requests: dict[str, int] = {}
+        self._catalog: list[CatalogVoice] = []  # каталог последнего ответа
+        self._changing: dict[str, str] = {}  # голос -> надпись кнопки, пока он скачивается или удаляется
+        self._voices: list[Voice] = []  # голоса последнего ответа: говорящие и языки — из выбранного
+        self._filling = False  # списки заполняются кодом: выбор в них — не выбор пользователя
         self._text_speaker = text_speaker
         self._refresh_id = 0
         self._status_hide_id = 0
@@ -269,7 +288,7 @@ class PlayerWindow(Gtk.Window):
         self.stack.set_visible_child_name("main")
 
         self.connect("delete-event", self._on_delete)
-        self.connect("destroy", self._forget_voices_request)
+        self.connect("destroy", self._forget_requests)
         self.connect("show", self._on_show)
         self.connect("hide", self._on_hide)
         self.connect("key-press-event", self._on_key_press)
@@ -301,9 +320,13 @@ class PlayerWindow(Gtk.Window):
         «Сохранить», блок итога."""
         self.back_button = self._icon_button("go-previous-symbolic", "Назад", self._show_main)
         self.voice_combo = Gtk.ComboBoxText()
-        for renderer in self.voice_combo.get_cells():
-            # длинное имя голоса обрезается, а не растягивает окно
-            renderer.set_property("ellipsize", Pango.EllipsizeMode.END)
+        self.speaker_combo = Gtk.ComboBoxText()
+        self.lang_combo = Gtk.ComboBoxText()
+        for combo in (self.voice_combo, self.speaker_combo, self.lang_combo):
+            for renderer in combo.get_cells():
+                # длинное имя голоса обрезается, а не растягивает окно
+                renderer.set_property("ellipsize", Pango.EllipsizeMode.END)
+        self.voice_combo.connect("changed", self._on_voice_changed)
         self.speed_spin = Gtk.SpinButton.new_with_range(
             PlayerSettings.SPEED_MIN, PlayerSettings.SPEED_MAX, self.SPEED_STEP)
         self.speed_spin.set_digits(self.SPEED_DIGITS)
@@ -318,9 +341,9 @@ class PlayerWindow(Gtk.Window):
         self.listen_port_spin = Gtk.SpinButton.new_with_range(
             PlayerSettings.PORT_MIN, PlayerSettings.PORT_MAX, 1)
         self.listen_port_spin.set_digits(0)
-        # узкие: окно не шире, чем было (Gtk.Entry по умолчанию просит ~20 знаков)
+        # узкое: окно не шире, чем было (Gtk.Entry по умолчанию просит ~20 знаков). Порт — спин по
+        # диапазону: ширина ровно на 5 цифр, как у паузы, 65535 не обрезается
         self.listen_host_entry.set_width_chars(8)
-        self.listen_port_spin.set_width_chars(5)
         self.save_button = self._button("Сохранить", self._save_settings)
         self.settings_status = self._status_label()
         self.settings_status.get_style_context().add_class(STATUS_BAR)
@@ -330,23 +353,26 @@ class PlayerWindow(Gtk.Window):
         header.pack_start(Gtk.Label(label="Настройки", xalign=0.0), False, False, 0)
 
         fields = Gtk.Grid(row_spacing=6, column_spacing=12)
-        fields.attach(Gtk.Label(label="Голос", xalign=0.0), 0, 0, 1, 1)
-        fields.attach(self.voice_combo, 1, 0, 1, 1)
-        fields.attach(Gtk.Label(label="Скорость", xalign=0.0), 0, 1, 1, 1)
-        fields.attach(self.speed_spin, 1, 1, 1, 1)
-        fields.attach(Gtk.Label(label="Хвост очереди", xalign=0.0), 0, 2, 1, 1)
-        fields.attach(self.tail_spin, 1, 2, 1, 1)
+        rows: list[tuple[str, Gtk.Widget]] = [("Голос", self.voice_combo),
+                                              ("Говорящий", self.speaker_combo),
+                                              ("Язык", self.lang_combo),
+                                              ("Скорость", self.speed_spin),
+                                              ("Хвост очереди", self.tail_spin)]
         # скрытые поля не прикреплены, но значения из файла держат: «Сохранить» их не теряет
         if self._pause_others_available:
-            fields.attach(self.pause_others_check, 0, 3, 2, 1)
-            fields.attach(Gtk.Label(label="Пауза до и после речи, мс", xalign=0.0), 0, 4, 1, 1)
-            fields.attach(self.gap_spin, 1, 4, 1, 1)
+            rows += [("", self.pause_others_check),
+                     ("Пауза до и после речи, мс", self.gap_spin)]
         # HTTP API плеера (tts_player.api_server) — его единственный вход: адрес и порт
-        fields.attach(Gtk.Label(label="Адрес API плеера", xalign=0.0), 0, 5, 1, 1)
-        fields.attach(self.listen_host_entry, 1, 5, 1, 1)
-        fields.attach(Gtk.Label(label="Порт API плеера", xalign=0.0), 0, 6, 1, 1)
-        fields.attach(self.listen_port_spin, 1, 6, 1, 1)
-        self.voice_combo.set_hexpand(True)
+        rows += [("Адрес API плеера", self.listen_host_entry),
+                 ("Порт API плеера", self.listen_port_spin)]
+        for row, (label, widget) in enumerate(rows):
+            if label:
+                fields.attach(Gtk.Label(label=label, xalign=0.0), 0, row, 1, 1)
+                fields.attach(widget, 1, row, 1, 1)
+            else:  # флажок — во всю ширину
+                fields.attach(widget, 0, row, 2, 1)
+        for combo in (self.voice_combo, self.speaker_combo, self.lang_combo):
+            combo.set_hexpand(True)
 
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         actions.pack_end(self.save_button, False, False, 0)
@@ -354,6 +380,7 @@ class PlayerWindow(Gtk.Window):
         form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=SCREEN_MARGIN)
         form.pack_start(header, False, False, 0)
         form.pack_start(fields, False, False, 0)
+        form.pack_start(self._catalog_block(), True, True, 0)
         form.pack_end(actions, False, False, 0)  # «Сохранить» внизу справа, над блоком итога
 
         # блок итога вне отступа формы: полоса во всю ширину у нижнего края окна
@@ -361,6 +388,65 @@ class PlayerWindow(Gtk.Window):
         screen.pack_start(form, True, True, 0)
         screen.pack_end(self.settings_status, False, False, 0)
         return screen
+
+    def _catalog_block(self) -> Gtk.Box:
+        """Заголовок и список голосов каталога: у каждого размер и кнопка «Скачать» или «Удалить»."""
+        self.catalog_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        scrolled = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                      min_content_height=self.CATALOG_MIN_HEIGHT)
+        scrolled.add(self.catalog_box)
+        block = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        block.pack_start(Gtk.Label(label=CATALOG_TITLE, xalign=0.0), False, False, 0)
+        block.pack_start(scrolled, True, True, 0)
+        return block
+
+    def _show_catalog_rows(self) -> None:
+        """Список каталога заново из последнего ответа; у голоса, что скачивается или удаляется,
+        кнопка занята."""
+        for old in self.catalog_box.get_children():
+            old.destroy()
+        for row in catalog_rows(self._catalog):
+            self.catalog_box.add(self._catalog_row(row))
+        self.catalog_box.show_all()
+
+    def _catalog_row(self, row: CatalogRow) -> Gtk.Box:
+        # длинное имя голоса обрезается, а не растягивает окно
+        name = Gtk.Label(label=CATALOG_ROW_TEXT.format(id=row.id, size=row.size), xalign=0.0,
+                         ellipsize=Pango.EllipsizeMode.END)
+        busy = self._changing.get(row.id)
+        button = self._button(busy or row.action, lambda: self._on_catalog_action(row))
+        button.set_sensitive(busy is None)
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, margin=4)
+        box.pack_start(name, True, True, 0)
+        box.pack_end(button, False, False, 0)
+        return box
+
+    def _on_catalog_action(self, row: CatalogRow) -> None:
+        if row.installed:
+            self._confirm_removal(REMOVE_VOICE_QUESTION.format(id=row.id), REMOVE_VOICE_DETAIL,
+                                  lambda: self._change_voice(row.id, REMOVING_ACTION, self._tts.remove,
+                                                             VOICE_REMOVED_TEXT, REMOVE_FAILED_TEXT))
+        else:
+            self._change_voice(row.id, DOWNLOADING_ACTION, self._tts.install,
+                               VOICE_DOWNLOADED_TEXT, DOWNLOAD_FAILED_TEXT)
+
+    def _change_voice(self, voice_id: str, busy_label: str, command: Callable[[str], None],
+                      done_text: str, failed_text: str) -> None:
+        """Скачать или удалить голос в фоне: кнопка занята, окно живо; итог — в блоке внизу, затем
+        списки голосов и каталога заново."""
+        self._changing[voice_id] = busy_label
+        self._show_catalog_rows()
+
+        def show(result: None | TtsError) -> None:
+            del self._changing[voice_id]
+            if isinstance(result, TtsError):
+                self._show_status(failed_text.format(id=voice_id, error=result), STATUS_ERROR)
+            else:
+                self._show_status(done_text.format(id=voice_id), STATUS_SUCCESS)
+            self._request_voices(self._form_prefs())
+            self._request_catalog()
+
+        self._ask_service(f"change {voice_id}", lambda: command(voice_id), show)
 
     @staticmethod
     def _status_label() -> Gtk.Label:
@@ -522,58 +608,109 @@ class PlayerWindow(Gtk.Window):
         self.listen_host_entry.set_text(loaded_prefs.listen_host)
         self.listen_port_spin.set_value(loaded_prefs.listen_port)
         self.speed_spin.set_value(loaded_prefs.speed)
-        self._fill_voices([loaded_prefs.voice], loaded_prefs.voice)
+        self._voices = []
+        self._fill_combo(self.voice_combo, [loaded_prefs.voice], loaded_prefs.voice)
+        self._fill_combo(self.speaker_combo, [str(loaded_prefs.speaker)], str(loaded_prefs.speaker))
+        self._fill_combo(self.lang_combo, [loaded_prefs.lang], loaded_prefs.lang)
         self._request_voices(loaded_prefs)
+        self._catalog = []
+        self._show_catalog_rows()
+        self._request_catalog()
         self.stack.set_visible_child_name("settings")
 
-    def _fill_voices(self, ids: list[str], active: str) -> None:
-        self.voice_combo.remove_all()
-        for voice_id in ids:
-            self.voice_combo.append(voice_id, voice_id)
-        self.voice_combo.set_active_id(active)
+    def _fill_combo(self, combo: Gtk.ComboBoxText, ids: list[str], active: str) -> None:
+        self._filling = True
+        combo.remove_all()
+        for item in ids:
+            combo.append(item, item)
+        combo.set_active_id(active)
+        self._filling = False
 
-    def _request_voices(self, prefs: Prefs) -> None:
-        """TtsClient.voices в фоновом потоке, ответ — в _show_voices в главном цикле."""
-        self._voices_request += 1
-        request = self._voices_request
+    def _fill_speech(self, voice: Voice, speaker: int, lang: str) -> None:
+        """Говорящие и языки выбранного голоса; speaker и lang — выбранные в них."""
+        self._fill_combo(self.speaker_combo, [str(number) for number in range(voice.speakers)],
+                         str(speaker))
+        self._fill_combo(self.lang_combo, voice.langs, lang)
+
+    def _on_voice_changed(self, combo: Gtk.ComboBoxText) -> None:
+        """Другой голос в списке: говорящие и языки — его; выбранные остаются, пока они есть
+        у нового голоса, иначе — первые (pick_voice)."""
+        voice = next((v for v in self._voices if v.id == combo.get_active_id()), None)
+        if self._filling or voice is None:
+            return
+        current = SpeechVoice(voice.id, int(self.speaker_combo.get_active_id()),
+                              self.lang_combo.get_active_id(), self.speed_spin.get_value())
+        picked = pick_voice([voice], current)
+        self._fill_speech(voice, picked.speaker, picked.lang)
+
+    def _ask_service(self, kind: str, work: Callable[[], object],
+                     show: Callable[[object], None]) -> None:
+        """work() — в фоновом потоке; её итог (или TtsError) — в show в главном цикле, если окно не
+        уничтожено и запрос того же вида не задан заново."""
+        self._requests[kind] = request = self._requests.get(kind, 0) + 1
 
         def fetch() -> None:
             try:
-                result: list[Voice] | TtsError = self._tts.voices()
+                result = work()
             except TtsError as error:
                 result = error
-            GLib.idle_add(self._show_voices, request, prefs, result)
+            GLib.idle_add(self._deliver, kind, request, show, result)
 
-        threading.Thread(target=fetch, name="voices", daemon=True).start()
+        threading.Thread(target=fetch, name=kind, daemon=True).start()
 
-    def _forget_voices_request(self, _window) -> None:
-        """Окно уничтожено: ответ на ждущий запрос голосов не показывается."""
-        self._voices_request += 1
+    def _deliver(self, kind: str, request: int, show: Callable[[object], None], result) -> bool:
+        if request == self._requests[kind]:
+            show(result)
+        return GLib.SOURCE_REMOVE
 
-    def _show_voices(self, request: int, prefs: Prefs, result: list[Voice] | TtsError) -> bool:
+    def _forget_requests(self, _window) -> None:
+        """Окно уничтожено: ответы на ждущие запросы не показываются."""
+        for kind in self._requests:
+            self._requests[kind] += 1
+
+    def _request_voices(self, prefs: Prefs) -> None:
+        """TtsClient.voices в фоне, ответ — в _show_voices."""
+        self._ask_service("voices", self._tts.voices, lambda result: self._show_voices(prefs, result))
+
+    def _request_catalog(self) -> None:
+        self._ask_service("catalog", self._tts.catalog, self._show_catalog)
+
+    def _show_catalog(self, result: list[CatalogVoice] | TtsError) -> None:
+        """Каталог — в список; сбой — строка ошибки, остальное экрана работает."""
+        if isinstance(result, TtsError):
+            self._show_status(CATALOG_FAILED_TEXT.format(error=result), STATUS_ERROR)
+            return
+        self._catalog = result
+        self._show_catalog_rows()
+
+    def _form_prefs(self) -> Prefs:
+        """Настройки файла с голосом, говорящим и языком, что выбраны на экране сейчас."""
+        return replace(self._prefs.load(), voice=self.voice_combo.get_active_id(),
+                       speaker=int(self.speaker_combo.get_active_id()),
+                       lang=self.lang_combo.get_active_id())
+
+    def _show_voices(self, prefs: Prefs, result: list[Voice] | TtsError) -> None:
         """Голоса сервиса — в список; голоса настроек нет — выбран тот, которым звучит синтез
-        (pick_voice), и строка об этом. Сбой — строка ошибки, в списке остаётся голос настроек.
-        Ответ на прежний вход в настройки не показывается."""
-        if request != self._voices_request:
-            return GLib.SOURCE_REMOVE
+        (pick_voice), и строка об этом. Сбой — строка ошибки, в списке остаётся голос настроек."""
         try:
             if isinstance(result, TtsError):
                 raise result
             chosen = pick_voice(result, prefs.speech_voice)
         except TtsError as error:
             self._show_status(VOICES_FAILED_TEXT.format(error=error), STATUS_ERROR)
-            return GLib.SOURCE_REMOVE
-        self._fill_voices([voice.id for voice in result], chosen.voice)
+            return
+        self._voices = result
+        self._fill_combo(self.voice_combo, [voice.id for voice in result], chosen.voice)
+        self._fill_speech(next(v for v in result if v.id == chosen.voice), chosen.speaker, chosen.lang)
         if chosen.voice != prefs.voice:
             self._show_status(VOICE_MISSING_TEXT.format(chosen=prefs.voice, voice=chosen.voice),
                               STATUS_ERROR)
-        return GLib.SOURCE_REMOVE
 
     def _save_settings(self) -> None:
         """Хвост, флажок паузы, пауза до и после речи, адрес и порт приёма по сети, голос и
-        скорость — в файл плеера и в плеер (занятый порт — ошибка в блоке итога, настройки уже
-        записаны). Говорящий, язык и адрес TTS сервиса остаются из файла. Экран остаётся, итог
-        — в блоке внизу."""
+        скорость, говорящий и язык — в файл плеера и в плеер (занятый порт — ошибка в блоке итога,
+        настройки уже записаны). Адрес TTS сервиса остаётся из файла. Экран остаётся, итог — в
+        блоке внизу."""
         try:
             self.tail_spin.update()  # набранный текст без потери фокуса
             self.gap_spin.update()
@@ -587,6 +724,8 @@ class PlayerWindow(Gtk.Window):
                             listen_host=self.listen_host_entry.get_text().strip(),
                             listen_port=self.listen_port_spin.get_value_as_int(),
                             voice=self.voice_combo.get_active_id(),
+                            speaker=int(self.speaker_combo.get_active_id()),
+                            lang=self.lang_combo.get_active_id(),
                             # стрелка даёт 1.9000000000000001: округляем до знаков спина
                             speed=round(self.speed_spin.get_value(), self.SPEED_DIGITS))
             self._prefs.save(prefs)
@@ -881,27 +1020,31 @@ class PlayerWindow(Gtk.Window):
         return link
 
     def _confirm_remove(self, item: SessionRow) -> None:
-        """Окно «Удалить сессию …?» поверх плеера: «Удалить» — Player.remove_session, «Отмена»,
-        Esc и крестик — ничего. Не блокирует главный цикл: ответ приходит в response, окно
-        держится в remove_dialog, пока открыто. По умолчанию (Enter) — «Отмена»."""
+        self._confirm_removal(REMOVE_SESSION_QUESTION.format(title=item.title),
+                              REMOVE_SESSION_DETAIL, lambda: self._player.remove_session(item.id))
+
+    def _confirm_removal(self, question: str, detail: str, remove: Callable[[], None]) -> None:
+        """Окно «Удалить …?» поверх плеера: «Удалить» — remove, «Отмена», Esc и крестик — ничего.
+        Не блокирует главный цикл: ответ приходит в response, окно держится в remove_dialog, пока
+        открыто. По умолчанию (Enter) — «Отмена»."""
         dialog = Gtk.MessageDialog(transient_for=self, modal=True,
                                    message_type=Gtk.MessageType.QUESTION,
-                                   buttons=Gtk.ButtonsType.NONE,
-                                   text=REMOVE_SESSION_QUESTION.format(title=item.title))
-        dialog.format_secondary_text(REMOVE_SESSION_DETAIL)
+                                   buttons=Gtk.ButtonsType.NONE, text=question)
+        dialog.format_secondary_text(detail)
         dialog.add_button(REMOVE_SESSION_CANCEL, Gtk.ResponseType.CANCEL)
         accept = dialog.add_button(REMOVE_SESSION_ACCEPT, Gtk.ResponseType.ACCEPT)
         accept.get_style_context().add_class("destructive-action")
         dialog.set_default_response(Gtk.ResponseType.CANCEL)
-        dialog.connect("response", self._on_remove_response, item.id)
+        dialog.connect("response", self._on_remove_response, remove)
         self.remove_dialog = dialog
         dialog.show_all()
 
-    def _on_remove_response(self, dialog: Gtk.MessageDialog, response: int, session_id: str) -> None:
+    def _on_remove_response(self, dialog: Gtk.MessageDialog, response: int,
+                            remove: Callable[[], None]) -> None:
         self.remove_dialog = None
         dialog.destroy()
         if response == Gtk.ResponseType.ACCEPT:
-            self._player.remove_session(session_id)
+            remove()
 
     @staticmethod
     def _on_link_press(_box, event: Gdk.EventButton) -> bool:

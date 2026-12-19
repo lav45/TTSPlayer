@@ -6,10 +6,15 @@ from dataclasses import dataclass
 from tts_player.model import Message
 from tts_player.player import PlayerState
 from tts_player.text_speaker import SOUNDING_STATUSES, TextState
+from tts_player.tts_client import CatalogVoice
 
 NO_PROJECT = "—"
 TITLE_WORDS = 8
 CUT_MARK = "…"
+SIZE_UNITS = ("Б", "КБ", "МБ", "ГБ")
+SIZE_STEP = 1024
+DOWNLOAD_ACTION = "Скачать"
+REMOVE_ACTION = "Удалить"
 
 
 @dataclass(frozen=True)
@@ -134,6 +139,34 @@ def gap_row(items: list[SessionRow | MessageRow], gap: int) -> tuple[int, bool]:
     if gap < len(folders):
         return folders[gap], True
     return len(items) - 1, False
+
+
+@dataclass(frozen=True)
+class CatalogRow:
+    """Голос каталога на экране настроек."""
+    id: str
+    size: str  # "123 МБ"
+    installed: bool
+    action: str  # у установленного — удалить, у неустановленного — скачать
+
+
+def format_size(size: int) -> str:
+    """Размер в старшей единице до 1024: гигабайты — с десятой, остальное — целым."""
+    value = float(size)
+    unit = 0
+    while value >= SIZE_STEP and unit < len(SIZE_UNITS) - 1:
+        value /= SIZE_STEP
+        unit += 1
+    number = f"{value:.1f}" if SIZE_UNITS[unit] == "ГБ" else f"{value:.0f}"
+    return f"{number} {SIZE_UNITS[unit]}"
+
+
+def catalog_rows(catalog: list[CatalogVoice]) -> list[CatalogRow]:
+    return [
+        CatalogRow(voice.id, format_size(voice.bytes), voice.installed,
+                   REMOVE_ACTION if voice.installed else DOWNLOAD_ACTION)
+        for voice in catalog
+    ]
 
 
 def _clock(position_s: float, length_s: float) -> str:

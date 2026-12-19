@@ -7,7 +7,9 @@ from tts_player.model import Message, Sentence
 from tts_player.player import PlayerState
 from tts_player.sessions import Session
 from tts_player.text_speaker import TextState
-from tts_player.view import (MessageRow, SessionRow, dragged_rows, drop_gap, gap_row, play_pause_enabled,
+from tts_player.tts_client import CatalogVoice
+from tts_player.view import (CatalogRow, MessageRow, SessionRow, catalog_rows, dragged_rows, drop_gap,
+                             format_size, gap_row, play_pause_enabled,
                              play_pause_label, position_label, rows, session_rows,
                              stop_enabled, text_play_enabled,
                              text_play_pause_label, text_position_label, tree_rows)
@@ -193,6 +195,20 @@ class ControlsTest(unittest.TestCase):
         for status in ("playing", "paused", "stopped", "idle"):
             self.assertTrue(stop_enabled(state(status, m, messages=[m])), status)
         self.assertFalse(stop_enabled(state("idle", messages=[m])))
+
+
+class CatalogViewTest(unittest.TestCase):
+    """Каталог голосов на экране настроек: размер и действие у каждой строки."""
+
+    def test_size_in_largest_unit_below_1024(self):
+        for size, text in ((900, "900 Б"), (2048, "2 КБ"), (128_774_318, "123 МБ"),
+                           (1_610_612_736, "1.5 ГБ")):
+            self.assertEqual(text, format_size(size), size)
+
+    def test_row_action_installed_removes_missing_downloads(self):
+        catalog = [CatalogVoice("a", 128_774_318, False), CatalogVoice("b", 2048, True)]
+        self.assertEqual([CatalogRow("a", "123 МБ", False, "Скачать"),
+                          CatalogRow("b", "2 КБ", True, "Удалить")], catalog_rows(catalog))
 
 
 if __name__ == "__main__":

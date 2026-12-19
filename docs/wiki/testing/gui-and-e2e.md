@@ -6,7 +6,7 @@ sources:
   - resource: ../../../tests/test_window_gui.py
   - resource: ../../../tests/gui_window_cases.py
   - resource: ../../../tests/test_player_e2e.py
-verified: 2026-12-19T14:53:11Z
+verified: 2026-12-19T15:10:17Z
 ---
 
 # GUI-тесты окна и e2e плеера
@@ -15,12 +15,13 @@ verified: 2026-12-19T14:53:11Z
 
 ## Окно: gui_window_cases.py и test_window_gui.py
 
-`tests/gui_window_cases.py` — случаи окна плеера поверх подменённого контроллера (`FakePlayer`, `FakeTts` — голоса
-сервиса приходят по `answer()` теста, `FakePrefs`, `FakeTextSpeaker`, `FakeMediaKeys`). Классы: `PlayerWindowTest`,
-`SettingsScreenTest`, `TextScreenTest`, `HotkeysTest`, `TrayMenuTest`, `TrayClickTest`, `MissingMechanismsTest`,
-`TrayFallbackTest`. Имя не `test_*.py`, поэтому `discover` модуль не подбирает. Без `GDK_BACKEND=broadway` и без
-`TTS_PLAYER_GUI_TESTS=1` модуль пропускается (`SkipTest`); с `TTS_PLAYER_GUI_TESTS=1` случаи идут на настоящем дисплее,
-только вручную. Значок XApp в случаях не создаётся; запасной `Gtk.StatusIcon` — только в `TrayFallbackTest`.
+`tests/gui_window_cases.py` — случаи окна плеера поверх подменённого контроллера (`FakePlayer`, `FakeTts` — голоса и
+каталог сервиса приходят по `answer()` теста, скачивание и удаление идут до `finish_change()`, `FakePrefs`,
+`FakeTextSpeaker`, `FakeMediaKeys`). Классы: `PlayerWindowTest`, `SettingsScreenTest`, `TextScreenTest`, `HotkeysTest`,
+`TrayMenuTest`, `TrayClickTest`, `MissingMechanismsTest`, `TrayFallbackTest`. Имя не `test_*.py`, поэтому `discover`
+модуль не подбирает. Без `GDK_BACKEND=broadway` и без `TTS_PLAYER_GUI_TESTS=1` модуль пропускается (`SkipTest`); с
+`TTS_PLAYER_GUI_TESTS=1` случаи идут на настоящем дисплее, только вручную. Значок XApp в случаях не создаётся; запасной
+`Gtk.StatusIcon` — только в `TrayFallbackTest`.
 
 `tests/test_window_gui.py` (`WindowGuiTest`) запускает эти случаи:
 
