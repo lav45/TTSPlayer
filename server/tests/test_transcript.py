@@ -6,6 +6,7 @@ import io
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from tts_server.store import Store
@@ -92,6 +93,22 @@ class NewTextTest(TranscriptTestCase):
 
         with contextlib.closing(sqlite3.connect(self.database)) as db:
             self.assertEqual(0, db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0])
+
+    def test_purge_of_removed_session_forgets_its_places_only(self):
+        self.transcript.append("prompt", "intermediate")
+        store = self.reader._store
+        old = datetime.now(timezone.utc) - timedelta(days=60)
+        for session_id in ("s1", "kept"):
+            self.reader.new_text(session_id, str(self.transcript.path))
+            number = store.add_message(session_id, "reply", "текст")
+            with store.transaction() as db:
+                db.execute("UPDATE messages SET at = ? WHERE id = ?", (old.isoformat(), number))
+        store.close_session("s1")
+
+        store.purge(datetime.now(timezone.utc), timedelta(days=30))
+
+        with contextlib.closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual([("kept",)], db.execute("SELECT session_id FROM transcripts").fetchall())
 
     def test_place_survives_restart(self):
         """Перезапуск сервера с той же базой: прочитанное не повторяется, непрочитанное не теряется."""

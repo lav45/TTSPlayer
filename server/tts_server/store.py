@@ -4,7 +4,7 @@ import json
 import sqlite3
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -76,6 +76,8 @@ class Store:
         # Ждущие новых событий (wait_after); уведомляются после фиксации транзакции и по wake().
         self._changed = threading.Condition(self._lock)
         self._woken = False
+        # Таблицы других модулей по сессиям: чистятся вместе с удалённой сессией (on_sessions_removed)
+        self._forgetters: list[Callable[[sqlite3.Connection, list[str]], None]] = []
         self._db.executescript(SCHEMA)
         self._migrate()
         self.epoch = self._read_or_create_epoch()
@@ -114,9 +116,15 @@ class Store:
             if closing.rowcount:
                 self._record(self._next_number(), "session.closed", {"session_id": session_id}, _now())
 
+    def on_sessions_removed(self, forget: Callable[[sqlite3.Connection, list[str]], None]) -> None:
+        """Модуль со своей таблицей по сессиям: forget(db, session_ids) зовётся в транзакции purge с номерами сессий,
+        удаляемых из хранилища, и убирает их строки."""
+        self._forgetters.append(forget)
+
     def purge(self, now: datetime, retention: timedelta) -> int:
-        """Удаляет сообщения старше retention на момент now вместе с их message.created и закрытые сессии, в которых
-        сообщений не осталось; число удалённых сообщений. Номера удалённых событий не переиспользуются (_next_number)."""
+        """Удаляет сообщения старше retention на момент now вместе с их message.created, session.selected старше
+        retention и закрытые сессии, в которых сообщений не осталось, вместе с их событиями и строками модулей
+        (on_sessions_removed); число удалённых сообщений. Номера удалённых событий не переиспользуются (_next_number)."""
         # время сообщения — с его часовым поясом: сравнивает julianday, а не строки
         expired = "julianday(at) < julianday(?) - ?"
         bound = (now.isoformat(), retention / timedelta(days=1))
@@ -127,12 +135,25 @@ class Store:
                 bound,
             )
             removed = self._db.execute(f"DELETE FROM messages WHERE {expired}", bound).rowcount
-            self._db.execute(
-                """
-                DELETE FROM sessions
-                WHERE closed AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.session_id)
-                """
-            )
+            self._db.execute(f"DELETE FROM events WHERE type = 'session.selected' AND {expired}", bound)
+            gone = [
+                row[0]
+                for row in self._db.execute(
+                    """
+                    SELECT session_id FROM sessions
+                    WHERE closed AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.session_id)
+                    """
+                )
+            ]
+            if gone:
+                listed = json.dumps(gone)
+                self._db.execute(
+                    "DELETE FROM events WHERE json_extract(data, '$.session_id') IN (SELECT value FROM json_each(?))",
+                    (listed,),
+                )
+                for forget in self._forgetters:
+                    forget(self._db, gone)
+                self._db.execute("DELETE FROM sessions WHERE session_id IN (SELECT value FROM json_each(?))", (listed,))
             return removed
 
     def page(self, session_id: str, iterator: str | None, limit: int) -> Page | None:
@@ -275,8 +296,13 @@ class Store:
 
     def _migrate(self) -> None:
         """Файл, записанный до отметки закрытия: колонка добавляется, его сессии — активные (закрытые тогда
-        удалялись). Файл без номера и времени открытия: они берутся из последнего session.opened сессии."""
+        удалялись). Файл без номера и времени открытия: они берутся из последнего session.opened сессии. Журнал до К6
+        хранил текст в message.created: текст убирается, он отдаётся только по номеру сообщения."""
         with self.transaction():
+            self._db.execute(
+                "UPDATE events SET data = json_remove(data, '$.text') "
+                "WHERE type = 'message.created' AND json_type(data, '$.text') IS NOT NULL"
+            )
             columns = {row[1] for row in self._db.execute("PRAGMA table_info(sessions)")}
             if "closed" not in columns:
                 self._db.execute("ALTER TABLE sessions ADD COLUMN closed INTEGER NOT NULL DEFAULT 0")

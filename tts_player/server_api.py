@@ -1,11 +1,13 @@
 """Читающая сторона К6: активные сессии, сообщения сессии постранично и сообщение с текстом (GET к серверу).
 
-ServerApi.sessions, messages и message разбирают ответы сервера в датаклассы; нет сессии или сообщения (404) — None,
+ServerApi.sessions, messages и message разбирают ответы сервера в датаклассы: берутся известные поля (лишние
+игнорируются), тип каждого проверяется; нет сессии или сообщения (404) — None,
 любой другой сбой — ServerError с причиной. Только стандартная библиотека.
 """
 import contextlib
 import http.client
 import json
+import typing
 import urllib.parse
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -65,7 +67,7 @@ class ServerApi:
         if body is None:
             raise ServerError(f"сервер {self.url} ответил 404 на /sessions")
         with self.expect_shape():
-            return [SessionInfo(**item) for item in body]
+            return [self.build(SessionInfo, item) for item in body]
 
     def messages(self, session_id: str, iterator: str | None = None, limit: int | None = None) -> Page | None:
         query = {name: value for name, value in (("limit", limit), ("iterator", iterator)) if value is not None}
@@ -74,19 +76,41 @@ class ServerApi:
         if body is None:
             return None
         with self.expect_shape():
-            items = [MessageInfo(**item) for item in body["data"]]
-            return Page(items, body["iterator"], body["prevIterator"], body["done"])
+            data = body["data"]
+            if not isinstance(data, list):
+                raise TypeError(f"data: {data!r} не список")
+            return Page(
+                [self.build(MessageInfo, item) for item in data],
+                self.field(body, "iterator", str | None),
+                self.field(body, "prevIterator", str | None),
+                self.field(body, "done", bool),
+            )
 
     def message(self, session_id: str, message_id: int) -> Message | None:
         body = self.get(f"{self.session_path(session_id)}/messages/{message_id}")
         if body is None:
             return None
         with self.expect_shape():
-            return Message(**body)
+            return self.build(Message, body)
 
     @staticmethod
     def session_path(session_id: str) -> str:
         return f"/sessions/{urllib.parse.quote(session_id, safe='')}"
+
+    @classmethod
+    def build(cls, kind: type, item):
+        """kind из известных полей объекта item; лишние поля игнорируются."""
+        if not isinstance(item, dict):
+            raise TypeError(f"{kind.__name__}: {item!r} не объект")
+        return kind(**{name: cls.field(item, name, hint) for name, hint in typing.get_type_hints(kind).items()})
+
+    @staticmethod
+    def field(item, name: str, hint):
+        """Поле name объекта item; нет его или тип не hint — KeyError или TypeError. Число — не bool."""
+        value = item[name]
+        if not isinstance(value, hint) or (isinstance(value, bool) and hint is not bool):
+            raise TypeError(f"{name}: {value!r} не {hint}")
+        return value
 
     @contextlib.contextmanager
     def expect_shape(self) -> Iterator[None]:

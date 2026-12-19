@@ -11,6 +11,7 @@
 
 import hashlib
 import json
+import sqlite3
 import sys
 from typing import NamedTuple
 
@@ -84,6 +85,12 @@ class TranscriptReader:
         self._store = store
         with store.transaction() as db:
             db.execute(SCHEMA)
+        store.on_sessions_removed(self._forget_removed)
+
+    @staticmethod
+    def _forget_removed(db: sqlite3.Connection, session_ids: list[str]) -> None:
+        """Сессии удалены из хранилища: места их transcript не нужны."""
+        db.execute("DELETE FROM transcripts WHERE session_id IN (SELECT value FROM json_each(?))", (json.dumps(session_ids),))
 
     def new_text(self, session_id: str, transcript_path: str) -> str:
         """Текст ассистента после места прочитанного, кроме записанных ответов Stop; место сдвигается на конец

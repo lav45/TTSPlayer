@@ -9,12 +9,14 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from tests.test_api import ApiTestCase
 from tests.test_transcript import REPLY, Transcript
 from tts_server.claude_code import ClaudeCode, HookError, is_typed, questions_text, wait_for_tool_use
 from tts_server.inbox import Stopped
+from tts_server.store import Store
 
 # Сколько тест ждёт событие разбора, с
 WAIT = 5
@@ -36,6 +38,28 @@ class ClaudeCodeTestCase(ApiTestCase):
                 if event.type == event_type:
                     return event
             position = events[-1].n
+
+
+class PurgeTest(unittest.TestCase):
+    def test_purge_forgets_ended_mark_of_removed_session_only(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        database = Path(directory.name) / "server.db"
+        store = Store(database)
+        self.addCleanup(store.close)
+        ClaudeCode(store)
+        old = datetime.now(timezone.utc) - timedelta(days=60)
+        for session_id in ("gone", "kept"):
+            number = store.add_message(session_id, "reply", "текст")
+            with store.transaction() as db:
+                db.execute("INSERT INTO claude_code_ended (session_id) VALUES (?)", (session_id,))
+                db.execute("UPDATE messages SET at = ? WHERE id = ?", (old.isoformat(), number))
+        store.close_session("gone")
+
+        store.purge(datetime.now(timezone.utc), timedelta(days=30))
+
+        with contextlib.closing(sqlite3.connect(database)) as db:
+            self.assertEqual([("kept",)], db.execute("SELECT session_id FROM claude_code_ended").fetchall())
 
 
 class StartTest(ClaudeCodeTestCase):

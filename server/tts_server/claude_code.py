@@ -7,6 +7,7 @@
 
 import json
 import os
+import sqlite3
 import threading
 import time
 from functools import partial
@@ -49,6 +50,12 @@ class ClaudeCode:
         self._reader = TranscriptReader(store)
         with store.transaction() as db:
             db.execute(ENDED_SCHEMA)
+        store.on_sessions_removed(self._forget_ended)
+
+    @staticmethod
+    def _forget_ended(db: sqlite3.Connection, session_ids: list[str]) -> None:
+        """Сессии удалены из хранилища: их отметки «закрыта end» не нужны."""
+        db.execute("DELETE FROM claude_code_ended WHERE session_id IN (SELECT value FROM json_each(?))", (json.dumps(session_ids),))
 
     def handle(self, event: str, data: dict, stopping: threading.Event) -> Write | None:
         """Операция Store для записи хука или None — без событий; ожидание (is_typed, wait_for_tool_use) — здесь, до

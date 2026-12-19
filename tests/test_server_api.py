@@ -107,6 +107,60 @@ class MessageTest(ServerApiTestCase):
         self.assertIsNone(self.api.message("s1", 9))
 
 
+class ResponseFieldsTest(ServerApiTestCase):
+    """Ответ читается по известным полям: лишние сервер вправе добавить, поле не того типа — ошибка с его именем."""
+
+    SESSION = {"session_id": "a", "cwd": "/w", "harness": "claude-code", "at": "t"}
+    MESSAGE = {"id": 9, "session_id": "s1", "kind": "assistant", "text": "Привет", "at": "t"}
+
+    def test_extra_fields_are_ignored(self) -> None:
+        from tts_player.server_api import Message, MessageInfo, Page, SessionInfo
+        self.route("/sessions", [{**self.SESSION, "color": "red"}])
+        self.route("/sessions/s1/messages", {
+            "data": [{"id": 4, "kind": "assistant", "at": "t4", "size": 3}],
+            "iterator": "4", "prevIterator": "-4", "done": False, "total": 1,
+        })
+        self.route("/sessions/s1/messages/9", {**self.MESSAGE, "voice": "x"})
+        self.assertEqual(self.api.sessions(), [SessionInfo("a", "/w", "claude-code", "t")])
+        self.assertEqual(self.api.messages("s1"), Page([MessageInfo(4, "assistant", "t4")], "4", "-4", False))
+        self.assertEqual(self.api.message("s1", 9), Message(9, "s1", "assistant", "Привет", "t"))
+
+    def test_field_of_wrong_type_is_server_error_naming_the_field(self) -> None:
+        wrong = {
+            "/sessions": ([{**self.SESSION, "harness": 5}], "harness"),
+            "/sessions/s1/messages": ({**PAGE, "data": [{"id": "4", "kind": "assistant", "at": "t4"}]}, "id"),
+            "/sessions/s1/messages/9": ({**self.MESSAGE, "text": None}, "text"),
+        }
+        calls = {
+            "/sessions": self.api.sessions,
+            "/sessions/s1/messages": lambda: self.api.messages("s1"),
+            "/sessions/s1/messages/9": lambda: self.api.message("s1", 9),
+        }
+        for path, (body, name) in wrong.items():
+            self.route(path, body)
+            with self.subTest(path=path), self.assertRaisesRegex(ServerError, name):
+                calls[path]()
+
+    def test_page_fields_of_wrong_type_are_server_error(self) -> None:
+        for name, value in (("iterator", 5), ("prevIterator", 5), ("done", "yes"), ("data", {})):
+            self.route("/sessions/s1/messages", {**PAGE, name: value})
+            with self.subTest(name=name), self.assertRaisesRegex(ServerError, name):
+                self.api.messages("s1")
+
+    def test_boolean_is_not_a_message_number(self) -> None:
+        self.route("/sessions/s1/messages", {**PAGE, "data": [{"id": True, "kind": "assistant", "at": "t"}]})
+        with self.assertRaisesRegex(ServerError, "id"):
+            self.api.messages("s1")
+
+    def test_cwd_may_be_null_but_not_missing(self) -> None:
+        from tts_player.server_api import SessionInfo
+        self.route("/sessions", [{**self.SESSION, "cwd": None}])
+        self.assertEqual(self.api.sessions(), [SessionInfo("a", None, "claude-code", "t")])
+        self.route("/sessions", [{key: value for key, value in self.SESSION.items() if key != "cwd"}])
+        with self.assertRaisesRegex(ServerError, "cwd"):
+            self.api.sessions()
+
+
 class FailureTest(ServerApiTestCase):
     def test_error_status_is_server_error_with_status_and_reason(self) -> None:
         for status in (400, 500):

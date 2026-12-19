@@ -54,7 +54,7 @@ class RetentionPurge:
 
 
 def serve(_args: argparse.Namespace) -> int:
-    """Сервер К1, К2 и К3 в этом процессе над окружением процесса; чистка по сроку — раз в PURGE_INTERVAL."""
+    """Сервер К1, К2, К3 и К6 в этом процессе над окружением процесса; чистка по сроку — раз в PURGE_INTERVAL."""
     return serve_with(os.environ, PURGE_INTERVAL)
 
 
@@ -104,7 +104,7 @@ def run_server(environ: dict[str, str], purge_interval: float) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog=NAME, description="Сервер TTS: хуки Claude Code (К1), общий приём (К2) и поток событий (К3)")
+    parser = argparse.ArgumentParser(prog=NAME, description="Сервер TTS: хуки Claude Code (К1), общий приём (К2), поток событий (К3) и сессии с сообщениями постранично (К6)")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="слушать TTS_SERVER_HOST:TTS_SERVER_PORT, данные — в TTS_SERVER_DATA").set_defaults(handler=serve)
     try:

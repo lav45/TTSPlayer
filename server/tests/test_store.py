@@ -381,6 +381,50 @@ class PurgeTest(StoreTestCase):
         self.assertEqual(["active"], [session["session_id"] for session in self.store.active_sessions()])
         self.assertEqual([("active",)], self.rows("SELECT session_id FROM sessions"))
 
+    def test_removed_session_loses_its_journal_events_active_session_keeps_them(self):
+        self.message_at("gone", self.NOW - self.RETENTION * 2)
+        self.store.select_session("gone")
+        self.store.close_session("gone")
+        self.message_at("active", self.NOW - self.RETENTION * 2)
+
+        self.store.purge(self.NOW, self.RETENTION)
+
+        sessions = {event.data["session_id"] for event in self.events()}
+        self.assertEqual({"active"}, sessions)
+        self.assertEqual(["session.opened"], [event.type for event in self.events()])
+
+    def test_session_selected_older_than_retention_is_removed_younger_stays(self):
+        self.message_at("s1", self.NOW)
+        self.store.select_session("s1")
+        self.store.select_session("s1")
+        old, young = [event.n for event in self.events() if event.type == "session.selected"]
+        with self.store.transaction() as db:
+            db.execute("UPDATE events SET at = ? WHERE n = ?", ((self.NOW - self.RETENTION * 2).isoformat(), old))
+
+        self.store.purge(self.NOW, self.RETENTION)
+
+        self.assertEqual([young], [event.n for event in self.events() if event.type == "session.selected"])
+
+    def test_removed_sessions_are_passed_to_registered_forgetters_in_the_same_transaction(self):
+        calls = []
+        self.store.on_sessions_removed(lambda db, session_ids: calls.append((db, sorted(session_ids))))
+        self.message_at("gone", self.NOW - self.RETENTION * 2)
+        self.store.close_session("gone")
+        self.message_at("active", self.NOW - self.RETENTION * 2)
+
+        self.store.purge(self.NOW, self.RETENTION)
+
+        self.assertEqual([["gone"]], [session_ids for _, session_ids in calls])
+
+    def test_forgetters_are_not_called_when_no_session_is_removed(self):
+        calls = []
+        self.store.on_sessions_removed(lambda db, session_ids: calls.append(session_ids))
+        self.message_at("s1", self.NOW)
+
+        self.store.purge(self.NOW, self.RETENTION)
+
+        self.assertEqual([], calls)
+
     def test_expired_messages_are_found_by_index_not_by_scan(self):
         self.message_at("s1", self.NOW)
 
@@ -514,6 +558,23 @@ class PersistenceTest(StoreTestCase):
         self.assertFalse(self.store.open_session("s1", "/proj", "opencode"))
         self.store.close_session("s1")
         self.assertEqual("session.closed", self.events()[-1].type)
+
+    def test_message_created_written_with_text_loses_it_on_open(self):
+        """Журнал, записанный до К6, хранил текст в message.created: теперь текст — только по номеру сообщения."""
+        self.store.open_session("s1", "/proj", "opencode")
+        number = self.store.add_message("s1", "reply", "раз")
+        with self.store.transaction() as db:
+            db.execute(
+                "UPDATE events SET data = json_insert(data, '$.text', 'раз') WHERE type = 'message.created'"
+            )
+        self.assertIn("text", self.events()[-1].data)
+
+        self.reopen()
+
+        created = self.events()[-1]
+        self.assertEqual(("message.created", number), (created.type, created.data["id"]))
+        self.assertNotIn("text", created.data)
+        self.assertEqual("раз", self.store.message("s1", number)["text"])
 
     def test_sessions_messages_and_events_survive_reopening(self):
         self.store.open_session("s1", "/proj", "opencode")
