@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Хук Claude Code: claude-code-hook start|end|prompt|stop|pre-tool-use|post-tool-use, JSON хука — на stdin.
+# Отдаёт JSON серверу плеера (POST /claude-code/<событие>) фоновым curl с повторами и сразу выходит с кодом 0:
+# Claude Code не ждёт сервер. Сбой доставки и неверный вызов — строка в ${XDG_STATE_HOME:-~/.local/state}/tts/hook.log.
+# Адрес сервера — TTS_SERVER_URL из .env рядом с настоящим файлом скрипта (симлинк раскрывается), иначе DEFAULT_URL.
+set -euo pipefail
+
+readonly DEFAULT_URL=http://127.0.0.1:8737
+readonly EVENTS=" start end prompt stop pre-tool-use post-tool-use "
+readonly REQUEST_SECONDS=2
+readonly RETRIES=3
+
+event=${1-}
+
+log_line() {
+    local dir=${XDG_STATE_HOME:-$HOME/.local/state}/tts
+    mkdir -p "$dir"
+    printf '%s %s: %s\n' "$(date -Is)" "${event:-?}" "$1" >> "$dir/hook.log"
+}
+
+# TTS_SERVER_URL из .env; остальные ключи пропускаются, значения не исполняются.
+read_server_url() {
+    server_url=$DEFAULT_URL
+    local file line
+    file=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.env
+    [[ -f $file && -r $file ]] || return 0
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ $line == TTS_SERVER_URL=?* ]] && server_url=${line#TTS_SERVER_URL=}
+    done < "$file"
+}
+
+# Доставка в фоне: отдельный процесс без stdin, stdout и stderr хука; файл тела убирает он же.
+deliver() {
+    local reason status=0
+    reason=$(curl -sS --fail --max-time "$REQUEST_SECONDS" --retry "$RETRIES" --retry-connrefused -X POST \
+        "$server_url/claude-code/$event" -H 'Content-Type: application/json' --data-binary @"$body" 2>&1) || status=$?
+    rm -f "$body"
+    (( status == 0 )) || log_line "curl, код $status: ${reason//$'\n'/ }"
+}
+
+if [[ -z $event ]]; then
+    log_line "нет события в вызове"
+    exit 0
+fi
+if [[ $EVENTS != *" $event "* ]]; then
+    log_line "неизвестное событие"
+    exit 0
+fi
+
+read_server_url
+body=$(mktemp)
+cat > "$body"
+trap '' HUP
+deliver < /dev/null > /dev/null 2>&1 &
+exit 0

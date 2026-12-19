@@ -3,3 +3,4 @@ __pycache__/
 .claude/worktrees/
 .superpowers/
 server/.env
+bin/.env
