@@ -1,4 +1,5 @@
 import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
+import contextlib
 import json
 import os
 import threading
@@ -6,6 +7,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+import time
 import uuid
 from collections.abc import Callable
 
@@ -16,16 +18,36 @@ WATCHDOG = 10.0
 FOREIGN_EPOCH = "foreign-epoch"
 
 
-@unittest.skipUnless(SERVER_URL, "TTS_SERVER_URL не задан: нужен сервер К2/К3 (compose, см. docs/wiki/testing/running-tests.md)")
+SKIP_REASON = "TTS_SERVER_URL не задан: нужен сервер К2/К3 (compose, см. docs/wiki/testing/running-tests.md)"
+
+
+@unittest.skipUnless(SERVER_URL, SKIP_REASON)
 class SseJointTest(unittest.TestCase):
     """Модуль чтения К3 на хосте против настоящего сервера: сессии и сообщения уходят по К2, возвращаются по К3."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Контейнер только что поднят: ждать, пока сервер начнёт отвечать (на незнакомый путь — 404)."""
+        deadline = time.monotonic() + WATCHDOG
+        while True:
+            try:
+                urllib.request.urlopen(SERVER_URL + "/", timeout=WATCHDOG).close()
+                return
+            except urllib.error.HTTPError:
+                return
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.1)
 
     def setUp(self) -> None:
         self.session_id = f"joint-{uuid.uuid4().hex}"
         self.addCleanup(self.delete_session)
 
     def delete_session(self) -> None:
-        self.request("DELETE", f"/sessions/{urllib.parse.quote(self.session_id, safe='')}")
+        # сбой уборки не должен заслонить сбой самого теста
+        with contextlib.suppress(OSError):
+            self.request("DELETE", f"/sessions/{urllib.parse.quote(self.session_id, safe='')}")
 
     def request(self, method: str, path: str, body: dict | None = None) -> int:
         data = None if body is None else json.dumps(body).encode()
@@ -81,6 +103,44 @@ class SseJointTest(unittest.TestCase):
         events = self.ours(self.read_until(second, self.is_message("после курсора")))
 
         self.assertEqual([("message.created", "после курсора")], [(event.type, event.data["text"]) for event in events])
+
+    def test_cursor_after_state_does_not_replay_older_events(self) -> None:
+        self.open_session()
+        self.add_message("состояние")
+        self.request("POST", f"/sessions/{urllib.parse.quote(self.session_id, safe='')}/select")
+        first = EventStream(SERVER_URL)
+        cursor = self.cursor_after_state(first, self.is_message("состояние"))
+        self.add_message("после состояния")
+
+        second = EventStream(SERVER_URL, cursor)
+        events = self.ours(self.read_until(second, self.is_message("после состояния")))
+
+        texts = [(event.type, event.data["text"]) for event in events]
+        self.assertEqual([("message.created", "после состояния")], texts)
+
+    def cursor_after_state(self, stream: EventStream, last_of_state: Callable[[ServerEvent], bool]) -> str:
+        """Курсор потока после блока с одним id, которым сервер кончает состояние; событий после состояния нет."""
+        stop = threading.Event()
+        watchdog = threading.Timer(WATCHDOG, stop.set)
+        watchdog.start()
+        self.addCleanup(watchdog.cancel)
+        events: list[ServerEvent] = []
+
+        def read() -> None:
+            for event in stream.follow(stop):
+                events.append(event)
+
+        reader = threading.Thread(target=read)
+        reader.start()
+        self.addCleanup(reader.join, WATCHDOG)
+        self.addCleanup(stop.set)
+        while not stop.is_set() and not any(last_of_state(event) for event in events):
+            time.sleep(0.01)
+        last_id = next(event.id for event in events if last_of_state(event))
+        while not stop.is_set() and stream.last_event_id == last_id:
+            time.sleep(0.01)
+        self.assertNotEqual(last_id, stream.last_event_id, "блок с одним id после состояния не пришёл")
+        return stream.last_event_id
 
     def test_cursor_of_foreign_epoch_gives_reset_then_state(self) -> None:
         self.open_session()

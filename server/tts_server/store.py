@@ -117,8 +117,13 @@ class Store:
                 ORDER BY n
                 """
             ).fetchall()
-            last = self._db.execute("SELECT COALESCE(MAX(n), 0) FROM events").fetchone()[0]
+            last = self._last_number()
         return _events(rows), last
+
+    def last_number(self) -> int:
+        """Последний номер журнала: номер последнего записанного события, журнал пуст — 0."""
+        with self._lock:
+            return self._last_number()
 
     def wait_after(self, n: int, timeout: float) -> list[Event]:
         """События с номером больше `n`; их нет — ждёт новое до `timeout` секунд, не дождался — пустой список."""
@@ -155,13 +160,16 @@ class Store:
         row = self._db.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
         return row is not None
 
-    def _next_number(self) -> int:
+    def _last_number(self) -> int:
         # Счётчик в meta, а не MAX(n): удаление последних событий не возвращает их номера.
         # MAX(n) в максимуме — для журнала, записанного до счётчика.
         row = self._db.execute("SELECT value FROM meta WHERE key = 'last_n'").fetchone()
         last = int(row[0]) if row else 0
         newest = self._db.execute("SELECT COALESCE(MAX(n), 0) FROM events").fetchone()[0]
-        number = max(last, newest) + 1
+        return max(last, newest)
+
+    def _next_number(self) -> int:
+        number = self._last_number() + 1
         self._db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_n', ?)", (str(number),))
         return number
 

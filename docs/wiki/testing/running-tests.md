@@ -8,7 +8,7 @@ sources:
   - resource: ../../../tests/fake_player_api.py
   - resource: ../../../tests/mpris_fake.py
   - resource: ../../../tests/test_sse_joint.py
-verified: 2026-12-19T10:52:44Z
+verified: 2026-12-19T11:12:04Z
 ---
 
 # Запуск тестов и общие заглушки
@@ -48,14 +48,25 @@ python3 -m unittest discover -s tests
 
 `tests/test_sse_joint.py` — `EventStream` на хосте против настоящего сервера в compose: сессия и сообщение по К2
 (`urllib.request`) приходят по К3 как `session.opened` и `message.created`; второй поток с курсором первого получает
-только позднее; курсор чужой эпохи даёт `stream.reset`, затем состояние. Идентификаторы сессий уникальны на запуск, тест
-удаляет свои сессии (`DELETE /sessions/{sid}`). Без `TTS_SERVER_URL` все случаи пропускаются (`skipped`), поэтому
-`discover` его не требует. Запуск (порт 18737 — чтобы не занять 8737; данные compose — в `~/.local/share/tts/server`):
+только позднее; курсор после текущего состояния (блок с одним id) не возвращает `session.selected`, сделанный до
+подключения; курсор чужой эпохи даёт `stream.reset`, затем состояние. Перед случаями тест ждёт, пока сервер начнёт
+отвечать (до 10 с). Идентификаторы сессий уникальны на запуск, тест удаляет свои сессии (`DELETE /sessions/{sid}`; сбой
+уборки не заслоняет сбой теста). Без `TTS_SERVER_URL` все случаи пропускаются (`skipped`), поэтому `discover` его не
+требует.
+
+Запуск — отдельно от установленного сервера: свой проект compose (`tts-server-joint`), свой образ (`tts-server:joint`),
+порт 18737 вместо 8737 и данные во временном каталоге (`XDG_DATA_HOME`); после теста контейнер, сеть, образ и каталог
+убираются, код выхода — теста:
 
 ```bash
-cd server && TTS_SERVER_PORT=18737 docker compose up -d --build && cd .. \
-  && TTS_SERVER_URL=http://127.0.0.1:18737 python3 -m unittest tests.test_sse_joint; \
-  (cd server && TTS_SERVER_PORT=18737 docker compose down)
+(export COMPOSE_PROJECT_NAME=tts-server-joint TTS_SERVER_IMAGE=tts-server:joint TTS_SERVER_PORT=18737 \
+   XDG_DATA_HOME="$(mktemp -d)"
+ (cd server && docker compose up -d --build) \
+   && TTS_SERVER_URL=http://127.0.0.1:18737 python3 -m unittest tests.test_sse_joint
+ status=$?
+ (cd server && docker compose down --rmi all)
+ rm -rf "$XDG_DATA_HOME"
+ exit $status)
 ```
 
 Тесты окна и e2e плеера — на странице [GUI-тесты окна и e2e](gui-and-e2e.md).

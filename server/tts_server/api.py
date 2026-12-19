@@ -7,7 +7,7 @@ import threading
 from contextlib import contextmanager, suppress
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import get_args
+from typing import NamedTuple, get_args
 from urllib.parse import unquote, urlsplit
 
 from tts_server.store import Event, Kind, Store
@@ -31,6 +31,18 @@ class ApiError(Exception):
         self.status = status
         self.reason = reason
         self.headers = headers or {}
+
+
+class Start(NamedTuple):
+    """Начало потока событий по `Last-Event-ID`."""
+
+    events: list[Event]
+    # номер, после которого поток ждёт новые события
+    position: int
+    # events — текущее состояние: за ним блок с одним id, курсор клиента встаёт на position
+    state: bool
+    # перед состоянием — stream.reset: курсор клиента не годится
+    reset: bool
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -109,27 +121,32 @@ class Handler(BaseHTTPRequestHandler):
 
     def stream_events(self) -> None:
         with self.server.streaming(self.connection):
-            reset, events, position = self.replay(self.headers.get("Last-Event-ID"))
+            start = self.replay(self.headers.get("Last-Event-ID"))
             self.close_connection = True
             try:
-                self.write_stream(reset, events, position)
+                self.write_stream(start)
             except OSError:
                 pass  # клиент ушёл или остановка закрыла сокет: поток кончается, это не ошибка
             except Exception as error:
                 # ответ уже начат: второй ответ (500) в поток не пишется
                 self.log_error("%r", error)
 
-    def write_stream(self, reset: bool, events: list[Event], position: int) -> None:
+    def write_stream(self, start: Start) -> None:
         store = self.server.store
+        position = start.position
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", EVENT_STREAM)
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(f"retry: {RETRY_MS}\n\n".encode())
-        if reset:
+        if start.reset:
             self.wfile.write(b"event: stream.reset\ndata: {}\n\n")
-        self.write_events(events)
+        self.write_events(start.events)
+        if start.state:
+            # без data события нет, но по SSE id двигает курсор клиента: после обрыва он не получит событий старше
+            # состояния (session.selected в состояние не входят)
+            self.wfile.write(f"id: {store.epoch}:{position}\n\n".encode())
         while True:
             events = store.wait_after(position, self.server.ping_interval)
             if self.server.stopping:
@@ -140,21 +157,17 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.wfile.write(b": ping\n\n")
 
-    def replay(self, cursor: str | None) -> tuple[bool, list[Event], int]:
-        """Начало потока по `Last-Event-ID`: нужен ли сброс, события до ожидания и номер, после которого ждать новые.
-
-        Нет курсора — текущее состояние; курсор своей эпохи не дальше журнала — события после него; иначе — сброс и
-        текущее состояние.
-        """
+    def replay(self, cursor: str | None) -> Start:
+        """Нет курсора — текущее состояние; курсор своей эпохи не дальше журнала — события после него; иначе — сброс и
+        текущее состояние."""
         store = self.server.store
+        if cursor is not None:
+            number = cursor_number(cursor, store.epoch)
+            if number is not None and number <= store.last_number():
+                after = store.events_after(number)
+                return Start(after, after[-1].n if after else number, state=False, reset=False)
         events, last = store.state()
-        if cursor is None:
-            return False, events, last
-        number = cursor_number(cursor, store.epoch)
-        if number is None or number > last:
-            return True, events, last
-        after = store.events_after(number)
-        return False, after, after[-1].n if after else number
+        return Start(events, last, state=True, reset=cursor is not None)
 
     def write_events(self, events: list[Event]) -> None:
         epoch = self.server.store.epoch
@@ -195,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
         """Журнал запросов не ведётся; ошибки (`log_error`) идут в stderr."""
 
 
-# Таблица маршрутов К2: (путь, метод, обработчик); путь с несколькими методами — несколько строк
+# Таблица маршрутов К2 и К3: (путь, метод, обработчик); путь с несколькими методами — несколько строк
 ROUTES = (
     (re.compile(r"/sessions"), "POST", Handler.open_session),
     (re.compile(r"/sessions/([^/]+)"), "DELETE", Handler.close_session),

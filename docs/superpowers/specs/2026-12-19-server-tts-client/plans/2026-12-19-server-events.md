@@ -17,7 +17,7 @@
 `docker build --target test -t tts-server:test server && docker run --rm tts-server:test`; player-unit — модуль чтения
 SSE против заглушки сервера в процессе теста — `python3 -m unittest tests.test_sse_client`; sse-joint — модуль чтения на
 хосте против настоящего сервера в compose —
-`cd server && TTS_SERVER_PORT=18737 docker compose up -d --build && cd .. && TTS_SERVER_URL=http://127.0.0.1:18737 python3 -m unittest tests.test_sse_joint; (cd server && TTS_SERVER_PORT=18737 docker compose down)`
+`(export COMPOSE_PROJECT_NAME=tts-server-joint TTS_SERVER_IMAGE=tts-server:joint TTS_SERVER_PORT=18737 XDG_DATA_HOME="$(mktemp -d)"; (cd server && docker compose up -d --build) && TTS_SERVER_URL=http://127.0.0.1:18737 python3 -m unittest tests.test_sse_joint; status=$?; (cd server && docker compose down --rmi all); rm -rf "$XDG_DATA_HOME"; exit $status)`
 (без `TTS_SERVER_URL` тест пропускается).
 
 **Slice:** К3. Сервер → клиент: поток событий SSE — читает журнал событий, который заложил К2; без него клиенту нечего
@@ -268,7 +268,8 @@ class EventStream:
 **Steps:**
 
 - [ ] **Step 1: Write the joint test** — по критериям выше; идентификаторы сессий — уникальные на запуск.
-- [ ] **Step 2: Run against compose** — команда sse-joint; данные compose ветки — в каталоге по умолчанию
-  `~/.local/share/tts/server`; после проверки контейнер, образ и этот каталог убрать (их в ветке до среза не было).
+- [ ] **Step 2: Run against compose** — команда sse-joint: свой проект compose (`tts-server-joint`), свой образ
+  (`tts-server:joint`), порт 18737 и данные во временном каталоге — установленный сервер не задевается; контейнер, сеть,
+  образ и каталог команда убирает сама.
 - [ ] **Step 3: Wiki** — `docs/wiki/testing/running-tests.md`: тест стыка и его команда; поднять `verified`.
 - [ ] **Step 4: Commit** — файлы задачи, по путям.

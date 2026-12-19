@@ -74,6 +74,22 @@ def free_url() -> str:
         return f"http://127.0.0.1:{sock.getsockname()[1]}"
 
 
+def blackholed_url(test: unittest.TestCase) -> str:
+    """Адрес, подключение к которому висит: очередь входящих полна, ядро отбрасывает новые SYN."""
+    server = socket.socket()
+    test.addCleanup(server.close)
+    server.bind(("127.0.0.1", 0))
+    server.listen(0)
+    port = server.getsockname()[1]
+    for _ in range(8):
+        filler = socket.socket()
+        test.addCleanup(filler.close)
+        filler.setblocking(False)
+        filler.connect_ex(("127.0.0.1", port))
+    time.sleep(0.2)
+    return f"http://127.0.0.1:{port}"
+
+
 def frame(event_id: str | None, event_type: str, data: str) -> bytes:
     lines = [f"id: {event_id}"] if event_id is not None else []
     return ("\n".join([*lines, f"event: {event_type}", f"data: {data}"]) + "\n\n").encode()
@@ -218,6 +234,35 @@ class EventStreamTest(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertLess(time.monotonic() - started, 1.0)
 
+    def test_stop_ends_iteration_fast_while_connecting(self) -> None:
+        stream = EventStream(blackholed_url(self))
+        stop = threading.Event()
+        worker = threading.Thread(target=lambda: list(stream.follow(stop)))
+        worker.start()
+        time.sleep(0.3)
+
+        started = time.monotonic()
+        stop.set()
+        worker.join(WATCHDOG)
+
+        self.assertFalse(worker.is_alive())
+        self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_connect_longer_than_read_timeout_is_reported(self) -> None:
+        stream = EventStream(blackholed_url(self), read_timeout=0.3)
+        stream.retry_ms = 30000
+        stop = threading.Event()
+        worker = threading.Thread(target=lambda: list(stream.follow(stop)))
+        self.addCleanup(worker.join, WATCHDOG)
+        self.addCleanup(stop.set)
+
+        with self.assertLogs("tts_player.sse_client", level="WARNING") as logs:
+            worker.start()
+            time.sleep(0.8)
+
+        self.assertEqual(1, len(logs.records))
+        self.assertIn("TimeoutError", logs.output[0])
+
     def test_stop_ends_iteration_fast_while_waiting_for_data(self) -> None:
         stub = self.serve(Script([frame("e:1", "session.opened", "{}"), HOLD]))
         self.assert_stop_is_fast(stub)
@@ -253,6 +298,26 @@ class EventStreamTest(unittest.TestCase):
         self.assertEqual(["e:1", "e:2"], [event.id for event in events])
         self.assertEqual("e:1", stub.requests[1]["headers"]["Last-Event-ID"])
 
+    def test_repeated_silent_connections_are_reported_once(self) -> None:
+        silent = [Script([b"retry: 50\n\n", HOLD]) for _ in range(3)]
+        stub = self.serve(*silent, Script([frame("e:1", "session.opened", "{}")]))
+
+        with self.assertLogs("tts_player.sse_client", level="WARNING") as logs:
+            events = self.collect(EventStream(stub.url, read_timeout=0.3), 1)
+
+        self.assertEqual(["e:1"], [event.id for event in events])
+        self.assertEqual(1, len(logs.records))
+
+    def test_stream_closed_by_server_is_logged_at_info(self) -> None:
+        stub = self.serve(Script([b"retry: 50\n\n", frame("e:1", "session.opened", "{}")]),
+                          Script([frame("e:2", "session.closed", "{}")]))
+
+        with self.assertLogs("tts_player.sse_client", level="INFO") as logs:
+            self.collect(EventStream(stub.url), 2)
+
+        self.assertEqual(["INFO"], [record.levelname for record in logs.records])
+        self.assertIn("закрыл поток", logs.output[0])
+
     def test_ping_keeps_connection_within_read_timeout(self) -> None:
         stub = self.serve(Script([b": ping\n\n", 0.3, b": ping\n\n", 0.3, frame("e:1", "session.opened", "{}")]))
 
@@ -273,6 +338,16 @@ class EventStreamTest(unittest.TestCase):
         self.assertEqual("e:1", stub.requests[1]["headers"]["Last-Event-ID"])
         self.assertEqual("e:2", stream.last_event_id)
 
+    def test_block_with_only_id_moves_cursor_without_event(self) -> None:
+        stub = self.serve(Script([b"retry: 50\n\n", frame("e:1", "session.opened", "{}"), b"id: e:5\n\n"]),
+                          Script([frame("e:6", "session.closed", "{}")]))
+        stream = EventStream(stub.url)
+
+        events = self.collect(stream, 2)
+
+        self.assertEqual(["e:1", "e:6"], [event.id for event in events])
+        self.assertEqual("e:5", stub.requests[1]["headers"]["Last-Event-ID"])
+
     def test_crlf_and_split_chunks_are_parsed(self) -> None:
         stub = self.serve(Script([b"id: e:1\r\nevent: sess", 0.05, b"ion.opened\r\ndata: {\"a\": \"\xd0",
                                   0.05, b"\xbf\"}\r\n\r\n"]))
@@ -284,6 +359,14 @@ class EventStreamTest(unittest.TestCase):
     def test_non_http_url_is_refused(self) -> None:
         with self.assertRaises(ValueError):
             EventStream("https://example.com")
+
+    def test_url_with_path_is_refused(self) -> None:
+        for url in ("http://127.0.0.1:8737/prefix", "http://127.0.0.1:8737/prefix/", "http://127.0.0.1:8737/?a=1"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                EventStream(url)
+
+    def test_url_with_trailing_slash_is_accepted(self) -> None:
+        self.assertEqual(8737, EventStream("http://127.0.0.1:8737/").port)
 
 
 if __name__ == "__main__":

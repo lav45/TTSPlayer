@@ -28,6 +28,13 @@ class EventsTestCase(ApiTestCase):
         self.addCleanup(response.close)
         return response
 
+    def open_live(self):
+        """Поток без курсора, прочитанный до конца пустого состояния (retry и блок курсора): дальше — новые события."""
+        response = self.open_stream()
+        self.read_block(response)
+        self.assertEqual(self.cursor_block(), self.read_block(response))
+        return response
+
     def read_block(self, response):
         """Строки одного сообщения потока до пустой строки."""
         lines = []
@@ -48,6 +55,10 @@ class EventsTestCase(ApiTestCase):
         """Сообщение потока, которым сервер отдаёт событие журнала."""
         data = json.dumps(event.data, ensure_ascii=False)
         return [f"id: {self.store.epoch}:{event.n}", f"event: {event.type}", f"data: {data}"]
+
+    def cursor_block(self):
+        """Блок с одним id после текущего состояния: курсор клиента — последний номер журнала."""
+        return [f"id: {self.store.epoch}:{self.store.last_number()}"]
 
     def journal(self, *types):
         """События журнала заданных типов по порядку."""
@@ -78,7 +89,20 @@ class StreamStartTest(EventsTestCase):
         blocks = self.read_until_ping(response)
 
         opened, created = self.journal("session.opened")[0], self.journal("message.created")[0]
-        self.assertEqual([self.block(opened), self.block(created)], blocks)
+        self.assertEqual([self.block(opened), self.block(created), self.cursor_block()], blocks)
+
+    def test_cursor_after_state_replays_nothing_older_on_reconnect(self):
+        self.store.open_session("s1", "/p", "claude-code")
+        self.store.add_message("s1", "reply", "раз")
+        self.store.select_session("s1")
+        first = self.open_stream()
+        self.read_block(first)
+        cursor = self.read_until_ping(first)[-1][0].removeprefix("id: ")
+
+        second = self.open_stream(cursor)
+        self.read_block(second)
+
+        self.assertEqual([], self.read_until_ping(second))
 
     def test_client_gone_ends_stream_after_next_write_quietly(self):
         before = set(threading.enumerate())
@@ -104,6 +128,7 @@ class StreamStartTest(EventsTestCase):
         with unittest.mock.patch.object(self.store, "wait_after", broken), contextlib.redirect_stderr(errors):
             response = self.open_stream()
             self.read_block(response)
+            self.read_block(response)
             rest = response.read()
 
         self.assertEqual(b"", rest)
@@ -113,8 +138,7 @@ class StreamStartTest(EventsTestCase):
 class LiveTest(EventsTestCase):
     def test_posted_message_reaches_open_stream_within_a_second(self):
         self.server.ping_interval = 5
-        response = self.open_stream()
-        self.read_block(response)
+        response = self.open_live()
 
         started = time.monotonic()
         status, answer, _ = self.request("POST", "/sessions/s1/messages", {"text": "сейчас", "kind": "question"})
@@ -126,8 +150,7 @@ class LiveTest(EventsTestCase):
         self.assertEqual(f"id: {self.store.epoch}:{answer['id']}", blocks[1][0])
 
     def test_ping_comes_when_nothing_happens(self):
-        response = self.open_stream()
-        self.read_block(response)
+        response = self.open_live()
 
         self.assertEqual([": ping"], self.read_block(response))
 
@@ -213,7 +236,7 @@ class CursorTest(EventsTestCase):
 
                 blocks = self.read_until_ping(response)
 
-                self.assertEqual([["event: stream.reset", "data: {}"], *state], blocks)
+                self.assertEqual([["event: stream.reset", "data: {}"], *state, self.cursor_block()], blocks)
 
 
 class StopTest(EventsTestCase):
@@ -221,8 +244,7 @@ class StopTest(EventsTestCase):
 
     def test_server_close_ends_open_streams_at_once_and_quietly(self):
         before = set(threading.enumerate())
-        response = self.open_stream()
-        self.read_block(response)
+        response = self.open_live()
         streams = set(threading.enumerate()) - before
         errors = io.StringIO()
 

@@ -202,6 +202,18 @@ class StateTest(StoreTestCase):
         self.assertEqual(2, last)
 
 
+class LastNumberTest(StoreTestCase):
+    def test_empty_store_gives_zero(self):
+        self.assertEqual(0, self.store.last_number())
+
+    def test_is_number_of_the_last_event_written(self):
+        self.store.open_session("s1", "/proj", "opencode")
+        self.store.add_message("s1", "reply", "раз")
+        self.store.close_session("s1")
+
+        self.assertEqual(self.events()[-1].n, self.store.last_number())
+
+
 class WaitAfterTest(StoreTestCase):
     def after_delay(self, action, delay=0.2):
         timer = threading.Timer(delay, action)

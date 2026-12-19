@@ -11,6 +11,7 @@ import logging
 import re
 import socket
 import threading
+import time
 import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -21,6 +22,8 @@ EVENT_TYPES = ("session.opened", "message.created", "session.selected", "session
 DEFAULT_RETRY_MS = 3000  # пока сервер не прислал retry: — как в SSE по умолчанию у сервера (modules/server.md)
 READ_TIMEOUT = 45.0  # сервер пингует раз в 15 с (PING_INTERVAL): три пинга подряд пропущены — соединение мертво
 STOP_POLL = 0.1  # как часто соединение проверяет stop, пока читающий поток ждёт данных в сокете
+# подключение идёт попытками такой длины, между ними проверяется stop: потерянные пакеты не держат остановку
+CONNECT_ATTEMPT = 0.5
 READ_CHUNK = 8192
 EVENTS_PATH = "/events"
 LAST_EVENT_ID = "Last-Event-ID"
@@ -36,16 +39,17 @@ class ServerEvent:
 
 @dataclass(frozen=True)
 class _Frame:
-    """Событие потока как оно пришло: поля id и event, data — склеенные строки data:."""
+    """Событие потока как оно пришло: поля id и event, data — склеенные строки data:; у блока без data: — None."""
     id: str | None
     type: str
-    data: str
+    data: str | None
 
 
 class _FrameParser:
     """Разбор потока SSE по стандарту: строка с `:` в начале — комментарий, пустая строка завершает событие.
 
-    Событие без data: не отдаётся. retry: с целым числом миллисекунд зовёт on_retry.
+    Блок без data: событием не становится, но его id по стандарту двигает курсор: он отдаётся как _Frame с data None;
+    блок без data: и без id не отдаётся. retry: с целым числом миллисекунд зовёт on_retry.
     """
 
     def __init__(self, on_retry: Callable[[int], None]) -> None:
@@ -55,6 +59,8 @@ class _FrameParser:
         self.event_id: str | None = None
         self.event_type = ""
         self.data: list[str] = []
+        # пришёл пинг или блок события: соединение живое
+        self.heard = False
 
     def feed(self, chunk: bytes) -> Iterator[_Frame]:
         text = self.pending + self.decoder.decode(chunk)
@@ -70,6 +76,7 @@ class _FrameParser:
         if not line:
             return self.dispatch()
         if line.startswith(":"):
+            self.heard = True
             return None
         name, _, value = line.partition(":")
         value = value.removeprefix(" ")
@@ -84,7 +91,12 @@ class _FrameParser:
         return None
 
     def dispatch(self) -> _Frame | None:
-        frame = _Frame(self.event_id, self.event_type or "message", "\n".join(self.data)) if self.data else None
+        frame = None
+        if self.data:
+            frame = _Frame(self.event_id, self.event_type or "message", "\n".join(self.data))
+        elif self.event_id is not None:
+            frame = _Frame(self.event_id, self.event_type, None)
+        self.heard = self.heard or frame is not None
         self.event_id, self.event_type, self.data = None, "", []
         return frame
 
@@ -94,14 +106,15 @@ class EventStream:
 
     def __init__(self, url: str, last_event_id: str | None = None, *, read_timeout: float = READ_TIMEOUT) -> None:
         parts = urllib.parse.urlsplit(url)
-        if parts.scheme != "http" or not parts.hostname:
-            raise ValueError(f"адрес сервера: нужен http://хост:порт, а не {url!r}")
+        # путь сервера — всегда /events: путь, запрос или фрагмент в адресе потерялись бы молча
+        if parts.scheme != "http" or not parts.hostname or parts.path not in ("", "/") or parts.query or parts.fragment:
+            raise ValueError(f"адрес сервера: нужен http://хост:порт без пути, а не {url!r}")
         self.url = url
         self.last_event_id = last_event_id
         self.retry_ms = DEFAULT_RETRY_MS
         self.read_timeout = read_timeout
         self.host = parts.hostname
-        self.port = parts.port
+        self.port = parts.port or http.client.HTTP_PORT
         self.failing = False
 
     def follow(self, stop: threading.Event) -> Iterator[ServerEvent]:
@@ -114,8 +127,11 @@ class EventStream:
     def read_connection(self, stop: threading.Event) -> Iterator[ServerEvent]:
         connection = http.client.HTTPConnection(self.host, self.port, timeout=self.read_timeout)
         finished = threading.Event()
+        response = None
         try:
-            connection.connect()
+            connection.sock = self.connect(stop)
+            if connection.sock is None:
+                return
             # getresponse отдаёт сокет ответу и обнуляет connection.sock: охраннику нужен свой указатель на него
             guard = threading.Thread(target=shutdown_on_stop, args=(connection.sock, stop, finished), daemon=True)
             guard.start()
@@ -125,10 +141,12 @@ class EventStream:
             if response.status != 200:
                 self.report_failure(f"сервер {self.url} ответил {response.status} {response.reason}")
                 return
-            self.failing = False
             parser = _FrameParser(self.set_retry)
             while chunk := response.read1(READ_CHUNK):
                 for frame in parser.feed(chunk):
+                    if frame.data is None:
+                        self.last_event_id = frame.id
+                        continue
                     event = self.to_event(frame)
                     if event is None:
                         continue
@@ -137,12 +155,36 @@ class EventStream:
                     yield event
                     if stop.is_set():
                         return
+                if parser.heard:
+                    # неудачи подряд кончаются, когда сервер что-то прислал, а не на ответе 200: сервер, который
+                    # отвечает и молчит, иначе давал бы строку в журнале на каждое подключение
+                    self.failing = False
+            log.info("сервер %s закрыл поток событий", self.url)
         except (OSError, http.client.HTTPException) as error:
             if not stop.is_set():
                 self.report_failure(f"поток событий {self.url} прервался: {error!r}")
         finally:
             finished.set()
+            # ответ с Connection: close владеет сокетом: connection.close() его не закрывает, пока открыт ответ
+            if response is not None:
+                response.close()
             connection.close()
+
+    def connect(self, stop: threading.Event) -> socket.socket | None:
+        """Сокет к серверу; подключение дольше read_timeout — TimeoutError; stop выставлен раньше — None."""
+        deadline = time.monotonic() + self.read_timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"подключение дольше {self.read_timeout} с")
+            try:
+                sock = socket.create_connection((self.host, self.port), timeout=min(CONNECT_ATTEMPT, remaining))
+            except TimeoutError:
+                if stop.is_set():
+                    return None
+                continue
+            sock.settimeout(self.read_timeout)
+            return sock
 
     def set_retry(self, milliseconds: int) -> None:
         self.retry_ms = milliseconds
