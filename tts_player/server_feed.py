@@ -2,7 +2,8 @@
 
 ServerFeed держит по рабочему потоку на сервер: поток читает EventStream (К3) и зовёт FeedPort ядра через
 GLib.idle_add, чтобы ядро не знало о потоках. Курсор потока каждого сервера (Last-Event-ID) лежит в файле
-JSON между запусками. Только стандартная библиотека и GLib.
+JSON между запусками и сдвигается только в главном цикле, после вызова ядра с событием: недоставленное
+событие не теряется, а приходит снова после перезапуска. Только стандартная библиотека и GLib.
 """
 import json
 import logging
@@ -25,6 +26,7 @@ log = logging.getLogger(__name__)
 
 SYNC_RETRY_SECONDS = 3.0  # пауза между попытками GET /sessions, пока сервер не отвечает
 STOP_JOIN_SECONDS = 1.0  # на остановку всех потоков источника
+CURSOR_WRITE_INTERVAL = 1.0  # файл курсоров с fsync пишется не чаще раза в секунду, кроме курсора после состояния
 
 
 class FeedPort(Protocol):
@@ -51,12 +53,16 @@ def run_once(call: Callable, args: tuple) -> bool:
 
 
 class CursorStore:
-    """Курсоры потоков К3 по адресу сервера в файле JSON {адрес: Last-Event-ID}; каталог файла создаётся при записи."""
+    """Курсоры потоков К3 по адресу сервера в файле JSON {адрес: Last-Event-ID}; каталог файла создаётся при записи.
+
+    Работает в главном цикле GLib: запись отложена до CURSOR_WRITE_INTERVAL с прошлой, flush пишет сразу."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self.lock = threading.Lock()
         self.cursors = self.load()
+        self.dirty = False
+        self.written_at = float("-inf")
+        self.timer: int | None = None
 
     def load(self) -> dict[str, str]:
         try:
@@ -72,21 +78,38 @@ class CursorStore:
         return {url: cursor for url, cursor in cursors.items() if isinstance(cursor, str)}
 
     def get(self, url: str) -> str | None:
-        with self.lock:
-            return self.cursors.get(url)
+        return self.cursors.get(url)
 
-    def set(self, url: str, cursor: str) -> None:
-        with self.lock:
-            if self.cursors.get(url) != cursor:
-                self.cursors[url] = cursor
-                self.save()
+    def set(self, url: str, cursor: str, *, at_once: bool = False) -> None:
+        if self.cursors.get(url) != cursor:
+            self.cursors[url] = cursor
+            self.changed(at_once)
 
     def forget(self, url: str) -> None:
-        with self.lock:
-            if self.cursors.pop(url, None) is not None:
-                self.save()
+        if self.cursors.pop(url, None) is not None:
+            self.changed(False)
 
-    def save(self) -> None:
+    def changed(self, at_once: bool) -> None:
+        self.dirty = True
+        wait = self.written_at + CURSOR_WRITE_INTERVAL - time.monotonic()
+        if at_once or wait <= 0:
+            self.flush()
+        elif self.timer is None:
+            self.timer = GLib.timeout_add(int(wait * 1000) + 1, self.on_timer)
+
+    def on_timer(self) -> bool:
+        self.timer = None
+        self.flush()
+        return GLib.SOURCE_REMOVE
+
+    def flush(self) -> None:
+        if self.timer is not None:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        if not self.dirty:
+            return
+        self.dirty = False
+        self.written_at = time.monotonic()
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             write_json(self.path, self.cursors)
@@ -102,16 +125,28 @@ class OlderPages:
     loading: bool = False
 
 
+@dataclass(eq=False)
+class Fetch:
+    """Запрос текста сообщения: on_text зовётся ровно один раз."""
+    on_text: Callable[[str | None], None]
+    answered: bool = False
+
+
 class ServerLink:
     """Связь с одним сервером: рабочий поток читает К3, активные сессии берёт у К6 и зовёт порт ядра."""
 
-    def __init__(self, url: str, port: FeedPort, cursors: CursorStore) -> None:
+    def __init__(self, url: str, port: FeedPort, cursors: CursorStore, cursor: str | None) -> None:
         self.url = url
         self.port = port
         self.cursors = cursors
+        self.cursor = cursor  # с чем начинать поток: курсор прошлого запуска
         self.api = ServerApi(url)
         self.stop = threading.Event()
         self.known_sessions: set[str] = set()  # переданные ядру и не закрытые: состояние потока их не повторяет
+        # после GET /sessions до конца состояния потока: что вернул GET и что пришло в состоянии
+        self.listed: set[str] | None = None
+        self.state_sessions: set[str] = set()
+        self.fetches: set[Fetch] = set()  # запросы текста без ответа; трогает только главный цикл
         self.pages_lock = threading.Lock()
         self.older_pages: dict[str, OlderPages] = {}
         self.thread = threading.Thread(target=self.run, name=f"feed {url}", daemon=True)
@@ -120,19 +155,22 @@ class ServerLink:
         self.thread.start()
 
     def run(self) -> None:
-        stream = EventStream(self.url, self.cursors.get(self.url))
-        try:
-            if stream.last_event_id is None and not self.sync_sessions():
-                return
-            for event in stream.follow(self.stop):
-                self.handle(event)
-                self.remember(stream)
-        finally:
-            self.remember(stream)
+        stream = EventStream(self.url, self.cursor, on_cursor_block=self.end_of_state)
+        if self.cursor is None and not self.sync_sessions():
+            return
+        for event in stream.follow(self.stop):
+            self.handle(event)
+            if event.id is not None:  # событие пропущено или передано — курсор встаёт за ним после вызова ядра
+                self.post_cursor(event.id, at_once=False)
 
-    def remember(self, stream: EventStream) -> None:
-        if stream.last_event_id is not None:
-            self.cursors.set(self.url, stream.last_event_id)
+    def end_of_state(self, cursor: str) -> None:
+        """Блок с одним id кончает состояние потока: сессии, которых в нём нет, закрылись между GET и потоком."""
+        if self.listed is not None:
+            for session_id in sorted(self.listed - self.state_sessions):
+                self.known_sessions.discard(session_id)
+                self.post("session_closed", session_id)
+            self.listed = None
+        self.post_cursor(cursor, at_once=True)
 
     def sync_sessions(self) -> bool:
         """GET /sessions → session_opened по каждой; повторяет, пока сервер не ответит; False — остановили раньше."""
@@ -148,6 +186,8 @@ class ServerLink:
                     reported = True
                 if self.stop.wait(SYNC_RETRY_SECONDS):
                     return False
+        self.listed = {session.session_id for session in sessions}
+        self.state_sessions = set()
         for session in sessions:
             self.open_session(session)
         return True
@@ -172,7 +212,9 @@ class ServerLink:
             self.post("server_reset")
             self.sync_sessions()
         elif event.type == "session.opened":
-            self.open_session(ServerApi.build(SessionInfo, data))
+            session = ServerApi.build(SessionInfo, data)
+            self.state_sessions.add(session.session_id)
+            self.open_session(session)
         elif event.type == "session.closed":
             session_id = field(data, "session_id", str)
             self.known_sessions.discard(session_id)
@@ -216,16 +258,31 @@ class ServerLink:
             self.post("messages_listed", session_id, [] if page is None else page.items, pages.done)
 
     def fetch_text(self, session_id: str, message_id: int, on_text: Callable[[str | None], None]) -> None:
-        self.in_background(self.load_text, session_id, message_id, on_text)
+        fetch = Fetch(on_text)
+        self.fetches.add(fetch)
+        self.in_background(self.load_text, session_id, message_id, fetch)
 
-    def load_text(self, session_id: str, message_id: int, on_text: Callable[[str | None], None]) -> None:
+    def load_text(self, session_id: str, message_id: int, fetch: Fetch) -> None:
         try:
             message = self.api.message(session_id, message_id)
         except ServerError as error:
             log.warning("текст сообщения %s сессии %s сервера %s не получен: %s",
                         message_id, session_id, self.url, error)
             message = None
-        self.deliver_later(on_text, None if message is None else message.text)
+        GLib.idle_add(run_once, self.answer, (fetch, None if message is None else message.text))
+
+    def answer(self, fetch: Fetch, text: str | None) -> None:
+        """Ответ на запрос текста в главном цикле; остановленная связь отвечает None — ответ один."""
+        if not fetch.answered:
+            fetch.answered = True
+            self.fetches.discard(fetch)
+            fetch.on_text(None if self.stop.is_set() else text)
+
+    def cancel(self) -> None:
+        """Связь больше не зовёт ядро; запросы текста без ответа получают None."""
+        self.stop.set()
+        for fetch in list(self.fetches):
+            GLib.idle_add(run_once, self.answer, (fetch, None))
 
     @staticmethod
     def in_background(call: Callable, *args) -> None:
@@ -235,12 +292,16 @@ class ServerLink:
         """Вызов порта в главном цикле GLib; остановленная связь вызовов уже не делает."""
         self.deliver_later(getattr(self.port, method), self.url, *args)
 
-    def deliver_later(self, call: Callable, *args) -> None:
-        GLib.idle_add(self.deliver, call, args)
+    def post_cursor(self, cursor: str, *, at_once: bool) -> None:
+        """Курсор встаёт в главном цикле после вызовов ядра, поставленных раньше."""
+        self.deliver_later(self.cursors.set, self.url, cursor, at_once=at_once)
 
-    def deliver(self, call, args: tuple) -> bool:
+    def deliver_later(self, call: Callable, *args, **kwargs) -> None:
+        GLib.idle_add(self.deliver, call, args, kwargs)
+
+    def deliver(self, call: Callable, args: tuple, kwargs: dict) -> bool:
         if not self.stop.is_set():
-            call(*args)
+            call(*args, **kwargs)
         return GLib.SOURCE_REMOVE
 
 
@@ -261,12 +322,11 @@ class ServerFeed:
         for url in [url for url in self.links if url not in wanted]:
             self.drop(self.links.pop(url))
         for url in [url for url in wanted if url not in self.links]:
-            self.links[url] = ServerLink(url, self.port, self.cursors)
+            self.links[url] = ServerLink(url, self.port, self.cursors, self.cursors.get(url))
             self.links[url].start()
 
     def drop(self, link: ServerLink) -> None:
-        link.stop.set()
-        link.thread.join(STOP_JOIN_SECONDS)
+        link.cancel()
         self.cursors.forget(link.url)
         self.port.server_reset(link.url)
 
@@ -288,7 +348,8 @@ class ServerFeed:
 
     def stop(self) -> None:
         for link in self.links.values():
-            link.stop.set()
+            link.cancel()
         deadline = time.monotonic() + STOP_JOIN_SECONDS
         for link in self.links.values():
             link.thread.join(max(0.0, deadline - time.monotonic()))
+        self.cursors.flush()

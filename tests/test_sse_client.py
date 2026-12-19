@@ -121,6 +121,14 @@ class EventStreamTest(unittest.TestCase):
                 stop.set()
         return events
 
+    def test_block_with_only_id_moves_cursor_and_calls_on_cursor_block(self) -> None:
+        stub = self.serve(Script([b"id: e:5\n\n", b'id: e:6\nevent: session.selected\ndata: {"session_id": "a"}\n\n']))
+        blocks = []
+        stream = EventStream(stub.url, on_cursor_block=blocks.append)
+        events = self.collect(stream, 1)
+        self.assertEqual(["e:6"], [event.id for event in events])
+        self.assertEqual(["e:5"], blocks)
+
     def test_events_arrive_with_id_type_and_parsed_data_and_ping_is_skipped(self) -> None:
         stub = self.serve(Script([
             b"retry: 3000\n\n",

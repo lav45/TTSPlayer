@@ -103,15 +103,19 @@ class _FrameParser:
 
 
 class EventStream:
-    """Поток К3 одного сервера: GET {url}/events, курсор last_event_id, пауза retry_ms между подключениями."""
+    """Поток К3 одного сервера: GET {url}/events, курсор last_event_id, пауза retry_ms между подключениями.
 
-    def __init__(self, url: str, last_event_id: str | None = None, *, read_timeout: float = READ_TIMEOUT) -> None:
+    on_cursor_block(id) зовётся в читающем потоке на блок с одним id (сервер кончает им состояние), между событиями."""
+
+    def __init__(self, url: str, last_event_id: str | None = None, *, read_timeout: float = READ_TIMEOUT,
+                 on_cursor_block: Callable[[str], None] | None = None) -> None:
         self.host, self.port = parse_server_address(url)
         self.url = url
         self.last_event_id = last_event_id
         self.retry_ms = DEFAULT_RETRY_MS
         self.read_timeout = read_timeout
         self.failing = False
+        self.on_cursor_block = on_cursor_block  # блок с одним id: события нет, курсор встал — слушателю сказать об этом
 
     def follow(self, stop: threading.Event) -> Iterator[ServerEvent]:
         """События сервера, пока stop не выставлен; обрыв и недоступность сервера исключений не бросают."""
@@ -142,6 +146,8 @@ class EventStream:
                 for frame in parser.feed(chunk):
                     if frame.data is None:
                         self.last_event_id = frame.id
+                        if self.on_cursor_block is not None:
+                            self.on_cursor_block(frame.id)
                         continue
                     event = self.to_event(frame)
                     if event is None:
