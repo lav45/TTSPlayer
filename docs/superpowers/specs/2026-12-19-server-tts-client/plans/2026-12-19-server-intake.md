@@ -215,7 +215,9 @@ systemd/tts-server.service      # ExecStart=%h/.local/bin/tts-server-service sta
 
 **Steps:**
 
-- [ ] **Step 1: Dockerfile и .dockerignore** — стадии `app` и `test` по образцу `~/Programs/notify/Dockerfile`.
+- [ ] **Step 1: Dockerfile и .dockerignore** — стадии `app` и `test` по образцу `~/Programs/notify/Dockerfile`; `/app`
+  попадает в путь импорта через файл `.pth` в `site-packages` образа (режим `-I` не берёт ни cwd, ни `PYTHONPATH`, а
+  `.pth` из `site-packages` читает), чтобы `python3 -I -m tts_server serve` находил пакет.
 - [ ] **Step 2: compose и .env.example** — по контракту выше; `.env` — в `.gitignore`.
 - [ ] **Step 3: systemd** — unit и скрипт по образцу `~/Programs/notify/systemd/`.
 - [ ] **Step 4: Вики** — `docs/wiki/modules/server.md`: установка вручную (`cp .env.example .env`, ссылка на скрипт,
