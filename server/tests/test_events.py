@@ -3,8 +3,10 @@ import http.client
 import io
 import json
 import threading
+import socket
 import time
 import unittest
+import unittest.mock
 
 from tests.test_api import ApiTestCase
 
@@ -59,6 +61,7 @@ class StreamStartTest(EventsTestCase):
         self.assertEqual(200, response.status)
         self.assertEqual("text/event-stream; charset=utf-8", response.headers["Content-Type"])
         self.assertEqual("no-cache", response.headers["Cache-Control"])
+        self.assertEqual("close", response.headers["Connection"])
         self.assertIsNone(response.headers["Content-Length"])
         self.assertEqual(b"retry: 3000\n", response.readline())
 
@@ -77,7 +80,6 @@ class StreamStartTest(EventsTestCase):
         opened, created = self.journal("session.opened")[0], self.journal("message.created")[0]
         self.assertEqual([self.block(opened), self.block(created)], blocks)
 
-
     def test_client_gone_ends_stream_after_next_write_quietly(self):
         before = set(threading.enumerate())
         response = self.open_stream()
@@ -93,7 +95,19 @@ class StreamStartTest(EventsTestCase):
         self.assertEqual([], [thread for thread in streams if thread.is_alive()])
         self.assertEqual("", errors.getvalue())
 
+    def test_failure_after_start_is_logged_and_ends_stream_without_second_response(self):
+        def broken(*_args):
+            raise RuntimeError("сбой хранилища")
 
+        errors = io.StringIO()
+
+        with unittest.mock.patch.object(self.store, "wait_after", broken), contextlib.redirect_stderr(errors):
+            response = self.open_stream()
+            self.read_block(response)
+            rest = response.read()
+
+        self.assertEqual(b"", rest)
+        self.assertIn("сбой хранилища", errors.getvalue())
 
 
 class LiveTest(EventsTestCase):
@@ -223,6 +237,39 @@ class StopTest(EventsTestCase):
         self.assertEqual([], [thread for thread in streams if thread.is_alive()])
         self.assertEqual("", errors.getvalue())
         self.assertEqual(b"", response.readline())
+
+    def test_server_close_ends_stream_of_client_that_never_reads(self):
+        self.store.open_session("s1", "/p", "opencode")
+        stalled = socket.create_connection(self.server.server_address)
+        self.addCleanup(stalled.close)
+        stalled.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        stalled.sendall(b"GET /events HTTP/1.1\r\nHost: x\r\n\r\n")
+        # больше, чем вместят буферы сокетов: запись потока событий встаёт
+        for _ in range(16):
+            self.store.add_message("s1", "reply", "x" * 1_000_000)
+        time.sleep(0.5)
+        self.server.shutdown()
+        closing = threading.Thread(target=self.server.server_close, daemon=True)
+
+        closing.start()
+        closing.join(timeout=1)
+
+        stuck = closing.is_alive()
+        stalled.close()
+        closing.join()
+        self.assertFalse(stuck, "server_close ждёт поток, который пишет клиенту, не читающему поток")
+
+    def test_stream_requested_during_stop_does_not_touch_the_store(self):
+        self.server.stopping = True
+        self.store.close()
+        errors = io.StringIO()
+
+        with contextlib.redirect_stderr(errors):
+            status, answer, _ = self.request("GET", "/events")
+
+        self.assertEqual(503, status)
+        self.assertTrue(answer["error"])
+        self.assertEqual("", errors.getvalue())
 
 
 if __name__ == "__main__":

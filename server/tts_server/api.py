@@ -1,9 +1,10 @@
-"""Маршруты К2: приём сессий и сообщений. Операции — только через Store."""
+"""Маршруты К2 (приём сессий и сообщений) и К3 (поток событий `GET /events`). Операции — только через Store."""
 
 import json
 import re
+import socket
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import get_args
@@ -33,7 +34,7 @@ class ApiError(Exception):
 
 
 class Handler(BaseHTTPRequestHandler):
-    """Таблица маршрутов — `ROUTES` (ниже класса); `server.store` — хранилище, которое ставит `make_server`."""
+    """Таблица маршрутов — `ROUTES` (ниже класса); `server` — `EventServer`, его `store` — хранилище."""
 
     protocol_version = "HTTP/1.1"
     routes: tuple
@@ -107,19 +108,23 @@ class Handler(BaseHTTPRequestHandler):
         self.reply_json(HTTPStatus.CREATED, {"id": number})
 
     def stream_events(self) -> None:
-        with self.server.streaming():
+        with self.server.streaming(self.connection):
+            reset, events, position = self.replay(self.headers.get("Last-Event-ID"))
+            self.close_connection = True
             try:
-                self.write_stream()
-            except (BrokenPipeError, ConnectionResetError):
-                pass  # клиент ушёл: поток кончается, это не ошибка
+                self.write_stream(reset, events, position)
+            except OSError:
+                pass  # клиент ушёл или остановка закрыла сокет: поток кончается, это не ошибка
+            except Exception as error:
+                # ответ уже начат: второй ответ (500) в поток не пишется
+                self.log_error("%r", error)
 
-    def write_stream(self) -> None:
+    def write_stream(self, reset: bool, events: list[Event], position: int) -> None:
         store = self.server.store
-        reset, events, position = self.replay(self.headers.get("Last-Event-ID"))
-        self.close_connection = True
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", EVENT_STREAM)
         self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(f"retry: {RETRY_MS}\n\n".encode())
         if reset:
@@ -211,35 +216,45 @@ def string_field(fields: dict, name: str, *, empty: bool = True) -> str:
 
 
 class EventServer(ThreadingHTTPServer):
-    """HTTP-сервер К2 и К3; `server_close` будит потоки событий и ждёт, пока они кончатся."""
+    """HTTP-сервер К2 и К3; `server_close` кончает открытые потоки событий и ждёт, пока они выйдут."""
 
     def __init__(self, address: tuple[str, int], store: Store) -> None:
         # до super().__init__: не заняв адрес, он зовёт server_close
         self.store = store
         self.ping_interval = PING_INTERVAL
         self.stopping = False
-        self._streams = 0
+        # сокеты открытых потоков событий
+        self._streams: set[socket.socket] = set()
         self._streams_changed = threading.Condition()
         super().__init__(address, Handler)
 
     @contextmanager
-    def streaming(self):
-        """Учёт открытого потока событий: остановка ждёт его конца."""
+    def streaming(self, connection: socket.socket):
+        """Учёт открытого потока событий на сокете `connection`: остановка ждёт его конца; сервер уже
+        останавливается — отказ 503, хранилища поток не касается."""
         with self._streams_changed:
-            self._streams += 1
+            if self.stopping:
+                raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "сервер останавливается")
+            self._streams.add(connection)
         try:
             yield
         finally:
             with self._streams_changed:
-                self._streams -= 1
+                self._streams.discard(connection)
                 self._streams_changed.notify_all()
 
     def server_close(self) -> None:
         # потоки запросов — демоны, ThreadingMixIn их не ждёт; поток событий после остановки не должен трогать хранилище
-        self.stopping = True
-        self.store.wake()
         with self._streams_changed:
-            self._streams_changed.wait_for(lambda: self._streams == 0)
+            self.stopping = True
+            connections = list(self._streams)
+        self.store.wake()
+        for connection in connections:
+            # запись клиенту, который не читает, стоит на полном буфере: закрытый сокет её обрывает
+            with suppress(OSError):  # клиент уже закрыл соединение
+                connection.shutdown(socket.SHUT_RDWR)
+        with self._streams_changed:
+            self._streams_changed.wait_for(lambda: not self._streams)
         super().server_close()
 
 
