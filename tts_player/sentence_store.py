@@ -46,8 +46,10 @@ class SentenceStore:
     keep — файлов сообщений, сохранённых им при выходе (messages.json); put() кладёт
     присланное предложение. put() зовут поток синтеза и поток сервера API: только запись файла."""
 
-    def __init__(self, runtime_dir: Path) -> None:
-        self._store = Path(runtime_dir) / APP_DIR / "store"
+    def __init__(self, base: Path) -> None:
+        """base — каталог данных: у плеера $XDG_CACHE_HOME (runtime_dir.cache_home), у старого входа
+        (ApiServer) и тестов — свой; store/ — в его подкаталоге APP_DIR."""
+        self._store = Path(base) / APP_DIR / "store"
 
     @property
     def store(self) -> Path:

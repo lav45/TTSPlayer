@@ -20,7 +20,7 @@ gi.require_version("GLib", "2.0")
 from gi.repository import GLib  # noqa: E402
 
 from tts_player.dictation_gate import DictationGate  # noqa: E402
-from tts_player.sentence_store import NAME_PATTERN  # noqa: E402
+from tts_player.sentence_store import NAME_PATTERN, SentenceStore  # noqa: E402
 from tts_player.model import Message, Sentence, SpeechVoice  # noqa: E402
 from tts_player.mpris_pause import MprisPause  # noqa: E402
 from tts_player.player import Player, PlayerState  # noqa: E402
@@ -209,8 +209,9 @@ class PlayerCase(unittest.TestCase):
         """Player с заглушкой источника серверов (self.feed — его источник) и синтеза (если не
         задан свой)."""
         options.setdefault("synthesizer", self.synth)
-        player = Player(self.runtime, None, sessions=sessions, feed=FakeFeed, **options)
-        self.feed: FakeFeed = FakeFeed.feeds[-1]
+        player = Player(self.runtime, None, sessions=sessions, store=SentenceStore(self.runtime), feed=FakeFeed,
+                        **options)
+        self.feed: FakeFeed = player._source
         return player
 
     def open_session(self, session: str, cwd: str | None = "/w/proj", server: str = SERVER,
@@ -3523,11 +3524,73 @@ class PlayerFeedTest(PlayerCase):
         self.end_by_count()
         self.finish()
         self.assertTrue(message.heard)
-        self.player.server_reset(SERVER)
+        self.player.server_reset(SERVER, False)
         self.open_session("S")
         self.player.message_created(SERVER, "S", MessageInfo(1, "reply", AT))
         self.listed([1, 2])
         self.assertEqual([2], self.numbers())
+
+    def heard_first(self) -> None:
+        """Сообщение 1 дослушано: его номер запомнен."""
+        self.start_with(A0)
+        self.end_by_count()
+        self.finish()
+        self.assertTrue(self.message(1).heard)
+
+    def test_new_epoch_of_server_forgets_its_heard_numbers(self) -> None:
+        """Хранилище сервера пересоздано: номера начались заново, прежний номер 1 — новое сообщение."""
+        self.heard_first()
+        self.player.server_reset(SERVER, True)
+        self.open_session("S")
+        self.player.message_created(SERVER, "S", MessageInfo(1, "reply", AT))
+        self.assertEqual([1], self.numbers())
+
+    def test_heard_numbers_older_than_text_retention_are_dropped(self) -> None:
+        self.heard_first()
+        self.player._heard[SERVER][1] -= 31 * 86400  # прослушано 31 день назад, текст хранится 30
+        self.player.apply_prefs(Prefs())
+        self.player.server_reset(SERVER, False)
+        self.open_session("S")
+        self.player.message_created(SERVER, "S", MessageInfo(1, "reply", AT))
+        self.assertEqual([1], self.numbers())
+
+    def test_heard_numbers_keep_their_time_across_restart(self) -> None:
+        self.heard_first()
+        heard_at = self.player._heard[SERVER][1]
+        self.player.shutdown()
+        self.restart()
+        self.assertEqual({SERVER: {1: heard_at}}, self.player._heard)
+
+    def test_text_of_message_in_synthesis_stays_in_cache(self) -> None:
+        """Текст озвучиваемого сверх срока не убирается: его деление ещё отдаёт предложения."""
+        self.player.hold()
+        old = self.created("aa")
+        self.player.release()
+        old.text = "text aa"
+        old.received_at = time.time() - 40 * 86400
+        self.player.play_message(old)  # отложенное: текст уходит в синтез разом
+        self.player.stop()
+        self.assertTrue(self.player._queue.in_flight(old))
+        self.player.apply_prefs(Prefs())
+        self.assertEqual("text aa", old.text)
+
+    def test_closing_folder_drops_paged_history_to_tail(self) -> None:
+        self.listed(range(10, 20))
+        self.assertEqual(10, len(self.numbers()))
+        self.player.close_session()
+        self.assertEqual([15, 16, 17, 18, 19], self.numbers())
+
+    def test_session_reopened_by_message_keeps_its_folder_name(self) -> None:
+        self.player.remove_session(key("S"))
+        self.player.message_created(SERVER, "S", MessageInfo(7, "reply", AT))
+        self.assertIn(Session(SERVER, "S", "proj"), self.state().sessions)
+
+    def test_unnamed_session_takes_folder_from_later_session_opened(self) -> None:
+        self.player.message_created(SERVER, "N", MessageInfo(7, "reply", AT))
+        self.assertIn(Session(SERVER, "N", ""), self.state().sessions)
+        self.open_session("N", "/w/named")
+        self.assertIn(Session(SERVER, "N", "named"), self.state().sessions)
+        self.assertEqual("named", self.message(7, "N").project)
 
     def test_heard_message_is_not_saved_and_stays_heard_after_restart(self) -> None:
         self.start_with(A0)
@@ -3561,13 +3624,13 @@ class PlayerFeedTest(PlayerCase):
     def test_message_of_session_closed_here_opens_it_again(self) -> None:
         self.player.remove_session(key("S"))
         self.player.message_created(SERVER, "S", MessageInfo(7, "reply", AT))
-        self.assertIn(Session(SERVER, "S", ""), self.state().sessions)
+        self.assertIn(Session(SERVER, "S", "proj"), self.state().sessions)
         self.assertEqual([7], self.numbers())
 
     def test_server_reset_forgets_sessions_of_that_server_only(self) -> None:
         self.open_session("X", server=OTHER)
         self.announce("aa")
-        self.player.server_reset(SERVER)
+        self.player.server_reset(SERVER, False)
         self.assertEqual(([Session(OTHER, "X", "proj")], None),
                          (self.state().sessions, self.state().active))
         self.assertNotIn(key("S"), self.player._queues)

@@ -42,8 +42,14 @@ class FeedPort(Protocol):
 
     def message_created(self, server: str, session_id: str, item: MessageInfo) -> None: ...
 
-    def server_reset(self, server: str) -> None:
-        """stream.reset: кэш этого сервера забыт."""
+    def server_reset(self, server: str, epoch_changed: bool) -> None:
+        """stream.reset: кэш этого сервера забыт; epoch_changed — хранилище сервера пересоздано (эпоха курсора другая),
+        номера прослушанного этого сервера тоже забыты."""
+
+
+def epoch_of(event_id: str) -> str:
+    """Эпоха из id события К3 вида <эпоха>:<n>."""
+    return event_id.rsplit(":", 1)[0]
 
 
 def run_once(call: Callable, args: tuple) -> bool:
@@ -140,6 +146,11 @@ class ServerLink:
         self.port = port
         self.cursors = cursors
         self.cursor = cursor  # с чем начинать поток: курсор прошлого запуска
+        self.epoch = None if cursor is None else epoch_of(cursor)  # эпоха последнего id этого сервера
+        # после stream.reset до первого id: вызовы ядра ждут, пока не станет известно, сменилась ли эпоха
+        self.reset_lock = threading.Lock()
+        self.resetting = False
+        self.held: list[tuple[str, tuple]] = []
         self.api = ServerApi(url)
         self.stop = threading.Event()
         self.known_sessions: set[str] = set()  # переданные ядру и не закрытые: состояние потока их не повторяет
@@ -159,12 +170,15 @@ class ServerLink:
         if self.cursor is None and not self.sync_sessions():
             return
         for event in stream.follow(self.stop):
+            if event.id is not None:
+                self.settle_reset(event.id)
             self.handle(event)
             if event.id is not None:  # событие пропущено или передано — курсор встаёт за ним после вызова ядра
                 self.post_cursor(event.id, at_once=False)
 
     def end_of_state(self, cursor: str) -> None:
         """Блок с одним id кончает состояние потока: сессии, которых в нём нет, закрылись между GET и потоком."""
+        self.settle_reset(cursor)
         if self.listed is not None:
             for session_id in sorted(self.listed - self.state_sessions):
                 self.known_sessions.discard(session_id)
@@ -209,7 +223,8 @@ class ServerLink:
             self.known_sessions.clear()
             with self.pages_lock:
                 self.older_pages.clear()
-            self.post("server_reset")
+            with self.reset_lock:
+                self.resetting = True
             self.sync_sessions()
         elif event.type == "session.opened":
             session = ServerApi.build(SessionInfo, data)
@@ -288,8 +303,26 @@ class ServerLink:
     def in_background(call: Callable, *args) -> None:
         threading.Thread(target=call, args=args, daemon=True).start()
 
+    def settle_reset(self, event_id: str) -> None:
+        """Первый id после stream.reset называет эпоху: ядру — server_reset с признаком её смены, затем вызовы,
+        отложенные до него (сессии состояния)."""
+        epoch = epoch_of(event_id)
+        with self.reset_lock:
+            if self.resetting:
+                self.resetting = False
+                held, self.held = self.held, []
+                self.deliver_later(self.port.server_reset, self.url, epoch != self.epoch)
+                for method, args in held:
+                    self.deliver_later(getattr(self.port, method), self.url, *args)
+            self.epoch = epoch
+
     def post(self, method: str, *args) -> None:
-        """Вызов порта в главном цикле GLib; остановленная связь вызовов уже не делает."""
+        """Вызов порта в главном цикле GLib; остановленная связь вызовов уже не делает. После stream.reset до
+        первого id вызов ждёт (settle_reset)."""
+        with self.reset_lock:
+            if self.resetting:
+                self.held.append((method, args))
+                return
         self.deliver_later(getattr(self.port, method), self.url, *args)
 
     def post_cursor(self, cursor: str, *, at_once: bool) -> None:
@@ -328,7 +361,7 @@ class ServerFeed:
     def drop(self, link: ServerLink) -> None:
         link.cancel()
         self.cursors.forget(link.url)
-        self.port.server_reset(link.url)
+        self.port.server_reset(link.url, False)  # ядро забывает сервер целиком; эпоха не сравнивалась
 
     def older(self, server: str, session_id: str) -> None:
         link = self.links.get(server)

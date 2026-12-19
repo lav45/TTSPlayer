@@ -9,7 +9,7 @@ sources:
   - resource: ../../../tts_player/instance.py
   - resource: ../../../tts_player/background.py
   - resource: ../../../tts_player/atomic_json.py
-verified: 2026-12-19T17:08:34Z
+verified: 2026-12-19T17:26:26Z
 ---
 
 # Настройки и служебные модули
@@ -42,12 +42,14 @@ verified: 2026-12-19T17:08:34Z
 `SettingsError` (`settings_error.py`) — причина, по которой настройки не прочитаны или не сохранены; текст показывается
 на экране.
 
-## Каталог состояния
+## Каталоги
 
-`runtime_dir()` (`runtime_dir.py`) возвращает `$XDG_RUNTIME_DIR`; на macOS без него — `$TMPDIR`; иначе `None`.
-`player_log_path` — путь `player.log`: сюда дописывает запуск из хука и плеер, ушедший в фон. Модуль использует только
-стандартную библиотеку: его импортируют хук и приёмник звука. Внутри каталога плеер держит `sessions.json`,
-`messages.json`, `cursors.json`, `store/`, `text/`, `player.lock`.
+`runtime_dir()` (`runtime_dir.py`) возвращает `$XDG_RUNTIME_DIR`; на macOS без него — `$TMPDIR`; иначе `None`. Там — то,
+что живёт с процессом: `player.lock`, `player.log` (`player_log_path`: сюда дописывает запуск из хука и плеер, ушедший в
+фон), `text/` своего текста. `state_home()` — `$XDG_STATE_HOME` (пустой или нет — `~/.local/state`): плеер держит в
+`tts-player/` `sessions.json`, `messages.json`, `cursors.json`. `cache_home()` — `$XDG_CACHE_HOME` (иначе `~/.cache`):
+`tts-player/store/` с озвучкой. Постоянные каталоги переживают перезагрузку. Модуль использует только стандартную
+библиотеку: его импортируют хук и приёмник звука.
 
 ## Instance
 

@@ -65,7 +65,6 @@ class FakePlayer:
         self.snapshot = snapshot
         self.calls: list[tuple] = []
         self.on_change = lambda st: None
-        self.listen_error: SettingsError | None = None
 
     def state(self) -> PlayerState:
         return self.snapshot
@@ -85,11 +84,8 @@ class FakePlayer:
         self.calls.append(("apply_prefs", prefs))
         self.change(replace(self.snapshot, autoplay=prefs.autoplay))
 
-    def listen(self, host: str, port: int) -> None:
-        """Как Player: приём по сети; listen_error — SettingsError, которую бросит вызов."""
-        self.calls.append(("listen", host, port))
-        if self.listen_error is not None:
-            raise self.listen_error
+    def older(self) -> None:
+        self.calls.append(("older",))
 
     def seek(self, position_s: float) -> None:
         self.calls.append(("seek", position_s))
@@ -725,6 +721,20 @@ class PlayerWindowTest(unittest.TestCase):
         w.save_button.clicked()
         self.assertEqual(Prefs(tail=7, autoplay=False), self.prefs.calls[-1][1])
 
+    def message_list(self) -> Gtk.ScrolledWindow:
+        scrolled = self.window.tree.get_parent()
+        while not isinstance(scrolled, Gtk.ScrolledWindow):  # ListBox в ScrolledWindow через Viewport
+            scrolled = scrolled.get_parent()
+        return scrolled
+
+    def test_scroll_to_top_of_list_asks_older_messages(self) -> None:
+        """Прокрутка списка до верхнего края — страница сообщений назад (Player.older); нижний край — нет."""
+        scrolled = self.message_list()
+        scrolled.emit("edge-reached", Gtk.PositionType.BOTTOM)
+        self.assertEqual([], self.player.calls)
+        scrolled.emit("edge-reached", Gtk.PositionType.TOP)
+        self.assertEqual([("older",)], self.player.calls)
+
     def test_main_screen_order_top_to_bottom(self) -> None:
         w = self.window
         main = w.stack.get_child_by_name("main")
@@ -1104,9 +1114,7 @@ class SettingsScreenTest(unittest.TestCase):
         w.save_button.clicked()
         expected = Prefs(tail=7, pause_others=False)
         self.assertEqual(("save", expected), self.prefs.calls[-1])
-        self.assertEqual([("apply_prefs", expected),
-                          ("listen", expected.listen_host, expected.listen_port)],
-                         self.player.calls)
+        self.assertEqual([("apply_prefs", expected)], self.player.calls)
 
     def test_autoplay_click_keeps_pause_others_from_file(self) -> None:
         w = self.window
@@ -1143,9 +1151,7 @@ class SettingsScreenTest(unittest.TestCase):
         w.save_button.clicked()
         expected = Prefs(tail=7, gap_ms=2500)
         self.assertEqual(("save", expected), self.prefs.calls[-1])
-        self.assertEqual([("apply_prefs", expected),
-                          ("listen", expected.listen_host, expected.listen_port)],
-                         self.player.calls)
+        self.assertEqual([("apply_prefs", expected)], self.player.calls)
 
     def test_autoplay_click_keeps_gap_ms_from_file(self) -> None:
         w = self.window
@@ -1204,15 +1210,13 @@ class SettingsScreenTest(unittest.TestCase):
         expected = Prefs(tail=4, voice="aria", speed=2.3, speaker=5, lang="en",
                          tts_url="http://h:1")
         self.assertEqual(("save", expected), self.prefs.calls[-1])
-        self.assertEqual([("apply_prefs", expected),
-                          ("listen", expected.listen_host, expected.listen_port)],
-                         self.player.calls)
+        self.assertEqual([("apply_prefs", expected)], self.player.calls)
         self.assertEqual("settings", w.stack.get_visible_child_name())
         self.assertTrue(w.settings_status.get_visible())
         self.assertEqual("Настройки сохранены", w.settings_status.get_text())
         self.assertEqual({"success"}, css_classes(w.settings_status))
 
-    def test_listen_fields_loaded_on_open_and_saved_then_listened(self) -> None:
+    def test_listen_fields_loaded_on_open_and_saved(self) -> None:
         w = self.window
         self.prefs.loaded = Prefs(listen_host="0.0.0.0", listen_port=9000)
         w.settings_button.clicked()
@@ -1223,17 +1227,7 @@ class SettingsScreenTest(unittest.TestCase):
         w.save_button.clicked()
         expected = Prefs(listen_host="192.168.1.5", listen_port=9001)
         self.assertEqual(("save", expected), self.prefs.calls[-1])
-        self.assertEqual(("listen", "192.168.1.5", 9001), self.player.calls[-1])
-
-    def test_listen_error_shown_after_prefs_saved(self) -> None:
-        w = self.window
-        self.player.listen_error = SettingsError("Не удалось слушать 127.0.0.1:8737: занят")
-        w.settings_button.clicked()
-        w.save_button.clicked()
-        self.assertEqual("save", self.prefs.calls[-1][0])
-        self.assertEqual("Не удалось слушать 127.0.0.1:8737: занят",
-                         w.settings_status.get_text())
-        self.assertEqual({"error"}, css_classes(w.settings_status))
+        self.assertEqual([("apply_prefs", expected)], self.player.calls)
 
     def test_listen_port_spin_range(self) -> None:
         spin = self.window.listen_port_spin

@@ -1,10 +1,10 @@
-"""Сообщения между запусками плеера: $XDG_RUNTIME_DIR/tts-player/messages.json.
+"""Сообщения между запусками плеера: $XDG_STATE_HOME/tts-player/messages.json (переживает перезагрузку).
 
 Пишет Player.shutdown (снимки очередей всех сессий одним снимком, MessageQueue.release, и номера
 прослушанных сообщений каждого сервера), читает Player.start до первых вызовов источника серверов и
 раскладывает сообщения по очередям сессий по их (server, session_id); файл живёт от выхода до
-следующего старта. Текст и кэш временные: перезапуск плеера их сохраняет, выход из сеанса
-($XDG_RUNTIME_DIR) — нет. Файл до серверов (version 1, сообщения демона) не переносится."""
+следующего старта. Перезапуск плеера и перезагрузка сохраняют текст и кэш (озвучка — в store/
+$XDG_CACHE_HOME). Файл до серверов (version 1, сообщения демона) не переносится."""
 import json
 import logging
 from pathlib import Path
@@ -26,13 +26,14 @@ class SavedMessages:
         self._path = path
         self._store = store
 
-    def save(self, snapshot: QueueSnapshot, heard: dict[str, set[int]]) -> None:
-        """Атомарная запись снимка и номеров прослушанных сообщений по адресу сервера; сбой — WARNING
-        (файлы в store/ следующий старт удалит)."""
+    def save(self, snapshot: QueueSnapshot, heard: dict[str, dict[int, float]]) -> None:
+        """Атомарная запись снимка и номеров прослушанных сообщений по адресу сервера с временем
+        прослушивания; сбой — WARNING (файлы в store/ следующий старт удалит)."""
         started = [snapshot.messages.index(m) for m in snapshot.started]
         data = {
             "version": VERSION,
-            "heard": {server: sorted(numbers) for server, numbers in heard.items()},
+            "heard": {server: sorted([number, at] for number, at in numbers.items())
+                      for server, numbers in heard.items()},
             "task_order": snapshot.task_order,
             "delivered": snapshot.delivered,
             "messages": [self._to_dict(m, i in started) for i, m in enumerate(snapshot.messages)],
@@ -42,8 +43,8 @@ class SavedMessages:
         except OSError as error:
             log.warning("сообщения не сохранены в %s: %s", self._path, error)
 
-    def load(self) -> tuple[QueueSnapshot, dict[str, set[int]]]:
-        """(снимок, номера прослушанных по серверу) прошлого запуска; файл удаляется. Нет файла —
+    def load(self) -> tuple[QueueSnapshot, dict[str, dict[int, float]]]:
+        """(снимок, номера прослушанных по серверу → время) прошлого запуска; файл удаляется. Нет файла —
         пусто; файл до серверов — пусто и строка INFO; битый — WARNING и пусто. Пропавшие файлы
         предложений выпадают."""
         empty = QueueSnapshot([], [], {}, 0), {}
@@ -69,11 +70,19 @@ class SavedMessages:
             return empty
 
     @classmethod
-    def _heard(cls, value) -> dict[str, set[int]]:
+    def _heard(cls, value) -> dict[str, dict[int, float]]:
+        """{сервер: [[номер, время], …]} → {сервер: {номер: время}}."""
         if not isinstance(value, dict):
             raise TypeError(f"ожидался словарь: {value!r}")
-        return {cls._text(server): {cls._count(number) for number in numbers}
-                for server, numbers in value.items()}
+        return {cls._text(server): {cls._count(number): cls._number(at) for number, at in pairs}
+                for server, pairs in value.items()}
+
+    @classmethod
+    def _number(cls, value) -> float:
+        number = cls._optional_number(value)
+        if number is None:
+            raise TypeError("ожидалось число, а не null")
+        return number
 
     def _snapshot(self, data: dict) -> QueueSnapshot:
         messages: list[Message] = []

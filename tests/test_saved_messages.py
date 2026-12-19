@@ -14,7 +14,7 @@ S1 = "1000000000000000002_aa_tts_queue_S_aa_s1.wav"
 VOICE = SpeechVoice("supertonic-3", 3, "ru", 1.5)
 SERVER = "http://127.0.0.1:8737"
 OTHER = "http://10.0.0.2:8737"
-HEARD = {SERVER: {3, 9}, OTHER: {1}}
+HEARD = {SERVER: {3: 100.5, 9: 200.0}, OTHER: {1: 50.0}}  # номер → когда прослушано
 
 
 class SavedMessagesTest(unittest.TestCase):
@@ -106,10 +106,12 @@ class SavedMessagesTest(unittest.TestCase):
             {**item, "voice": {"voice": "v", "speaker": -1, "lang": "ru", "speed": 1.0}}]})
         bad_number = json.dumps({"version": 2, "heard": {}, "task_order": {}, "delivered": 0, "messages": [
             {**item, "number": "1"}]})
-        bad_heard = json.dumps({"version": 2, "heard": {SERVER: [-1]}, "task_order": {}, "delivered": 0,
+        bad_heard = json.dumps({"version": 2, "heard": {SERVER: [[-1, 1.0]]}, "task_order": {}, "delivered": 0,
                                 "messages": []})
+        bad_heard_time = json.dumps({"version": 2, "heard": {SERVER: [[1, "вчера"]]}, "task_order": {},
+                                     "delivered": 0, "messages": []})
         for text in ("{не json", "[]", '{"version": 2, "messages": [{"text": 1}]}', bad_index, bad_voice,
-                     bad_number, bad_heard):
+                     bad_number, bad_heard, bad_heard_time):
             self.path.write_text(text, encoding="utf-8")
             with self.assertLogs("tts_player.saved_messages", "WARNING"):
                 loaded, heard = self.saved.load()

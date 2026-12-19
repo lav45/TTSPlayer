@@ -549,6 +549,7 @@ class TextSpeakerPauseTest(TextSpeakerCase):
         self.pause = FakePause()
         self.main = Player(self.runtime, "fakesink", pause=self.pause,
                            sessions=Sessions(self.runtime / "sessions.json"), feed=FakeFeed,
+                           store=SentenceStore(self.runtime),
                            synthesizer=self.unused_synthesizer())
         self.main_down = False  # выход главного проверяет сам тест
         self.addCleanup(lambda: self.main_down or self.main.shutdown())
@@ -593,6 +594,7 @@ class TextSpeakerSharedDictationTest(TextSpeakerCase):
         self.gate = DictationGate()
         self.main = Player(self.runtime, "fakesink", pause=self.pause,
                            sessions=Sessions(self.runtime / "sessions.json"), feed=FakeFeed,
+                           store=SentenceStore(self.runtime),
                            synthesizer=self.unused_synthesizer(),
                            dictation=self.gate)
         self.addCleanup(self.main.shutdown)

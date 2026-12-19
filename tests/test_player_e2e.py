@@ -267,7 +267,8 @@ class PlayerProcessCase(unittest.TestCase):
         self.config = self.tmp / "config"
         self.home = self.tmp / "home"
         self.home.mkdir()
-        self.store = self.runtime / "tts-player" / "store"
+        self.state = self.tmp / "state" / "tts-player"  # XDG_STATE_HOME: сессии, сообщения, курсоры
+        self.store = self.tmp / "cache" / "tts-player" / "store"  # XDG_CACHE_HOME: озвучка
         self.lines: queue.Queue[str] = queue.Queue()
         self.log: list[str] = []  # все строки stderr плеера, и прочитанные next_line
         self.proc: subprocess.Popen | None = None
@@ -285,6 +286,8 @@ class PlayerProcessCase(unittest.TestCase):
     def env(self) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if k != "XDG_RUNTIME_DIR"}
         env["XDG_RUNTIME_DIR"] = str(self.runtime)
+        env["XDG_STATE_HOME"] = str(self.state.parent)
+        env["XDG_CACHE_HOME"] = str(self.store.parent.parent)
         env["XDG_CONFIG_HOME"] = str(self.config)
         env["HOME"] = str(self.home)
         env["DBUS_SESSION_BUS_ADDRESS"] = self.bus.address
@@ -412,11 +415,11 @@ class PlayerProcessCase(unittest.TestCase):
                 self.fail(f"неожиданная строка: {line}\nжурнал плеера:\n" + "\n".join(self.log[-40:]))
 
     def sessions_file(self) -> dict:
-        return json.loads((self.runtime / "tts-player" / "sessions.json").read_text())
+        return json.loads((self.state / "sessions.json").read_text())
 
     def saved_messages(self) -> list[tuple[str, int, bool]]:
         """(сессия, номер, deferred) сообщений messages.json по порядку."""
-        saved = json.loads((self.runtime / "tts-player" / "messages.json").read_text())
+        saved = json.loads((self.state / "messages.json").read_text())
         return [(m["session_id"], m["number"], m["deferred"]) for m in saved["messages"]]
 
 
@@ -446,15 +449,22 @@ class PlayerE2ETest(PlayerProcessCase):
         self.say("Дальше.")
         self.assertTrue(self.next_line("playing ").endswith("_s0.wav"))
 
-    def test_heard_message_does_not_come_back_after_restart(self) -> None:
-        """Дослушанное убрано из кэша и помнится номером: после перезапуска страница сервера
-        (открытие сессии) его не возвращает."""
+    def test_heard_message_does_not_come_back_after_reboot(self) -> None:
+        """Дослушанное убрано из кэша и помнится номером в постоянной папке: после перезагрузки (новый
+        XDG_RUNTIME_DIR) страница сервера при открытии сессии его не возвращает; курсоры — там же."""
         self.start_listening()
         self.say("Раз.")
         self.next_line(f"ended {self.session} ")
-        self.restart()
+        self.proc.send_signal(signal.SIGTERM)
+        self.assertEqual(0, self.proc.wait(timeout=WAIT))
+        self.assertTrue((self.state / "cursors.json").exists())
+        self.runtime = self.tmp / "run-after-reboot"
+        self.runtime.mkdir()
+        self.lines = queue.Queue()
+        self.start_player()
         self.assertEqual(f"listed {self.session} 0 of 1 {self.server.url}", self.next_line("listed "))
         self.assert_quiet()
+        self.assertEqual(1, self.server.paths.count("/sessions"))  # курсор пережил перезагрузку
 
     def test_sigterm_keeps_unheard_and_restart_restores_them_waiting(self) -> None:
         """Выход сохраняет недослушанное в messages.json, его файлы остаются в store/; следующий
@@ -472,7 +482,7 @@ class PlayerE2ETest(PlayerProcessCase):
         self.start_player()
         self.wait_lock()
         self.assert_quiet()
-        self.assertFalse((self.runtime / "tts-player" / "messages.json").exists())
+        self.assertFalse((self.state / "messages.json").exists())
         self.assertEqual(kept, sorted(p.name for p in self.store.iterdir()))
 
     def test_sentence_in_synthesis_at_exit_is_sent_again_after_restart_and_plays(self) -> None:

@@ -196,8 +196,30 @@ class EventsTest(ServerFeedTestCase):
         self.start_feed([stub.url])
         self.wait_for_calls(3)
         self.wait_for(lambda: stub.paths().count("/sessions") == 2, "второй GET /sessions")
-        self.assertEqual([("session_opened", stub.url, session("a")), ("server_reset", stub.url),
+        self.assertEqual([("session_opened", stub.url, session("a")), ("server_reset", stub.url, True),
                           ("session_opened", stub.url, session("a"))], self.port.calls)
+
+    def test_stream_reset_of_same_epoch_says_epoch_did_not_change(self) -> None:
+        """Испорченный курсор своей эпохи: stream.reset, но хранилище то же — номера прослушанного у ядра верны.
+        Эпоху сервер называет первым id после сброса; до него вызовов ядра нет: сброс идёт раньше состояния."""
+        stub = self.serve([[block("e:4", "session.opened", session_json("a")), block("e:5"),
+                            block(None, "stream.reset", {}),
+                            block(None, "session.opened", session_json("b")), block("e:7")]])
+        stub.route("/sessions", [session_json("a")])
+        self.start_feed([stub.url])
+        self.wait_for_calls(5)
+        self.assertEqual([("session_opened", stub.url, session("a")), ("server_reset", stub.url, False),
+                          ("session_opened", stub.url, session("a")), ("session_opened", stub.url, session("b")),
+                          ("session_closed", stub.url, "a")], self.port.calls)
+
+    def test_epoch_of_saved_cursor_is_compared_after_restart(self) -> None:
+        stub = self.serve([[block(None, "stream.reset", {}), block("g:1")]])
+        stub.route("/sessions", [])
+        self.cursors.parent.mkdir(parents=True)
+        self.cursors.write_text(json.dumps({stub.url: "e:9"}))
+        self.start_feed([stub.url])
+        self.wait_for_calls(1)
+        self.assertEqual([("server_reset", stub.url, True)], self.port.calls)
 
 
 def page_json(ids: list[int], iterator: str | None, prev_iterator: str | None, done: bool) -> dict:
@@ -286,7 +308,7 @@ class ServersTest(ServerFeedTestCase):
         self.wait_for(lambda: feed.cursors.get(second.url) == "g:1", "курсор после состояния")
         feed.set_servers([second.url])
         self.assertEqual([("session_opened", first.url, session("a")), ("session_opened", second.url, session("b")),
-                          ("server_reset", first.url)], self.port.calls)
+                          ("server_reset", first.url, False)], self.port.calls)
         feed.stop()
         self.assertEqual({second.url: "g:1"}, json.loads(self.cursors.read_text()))
 

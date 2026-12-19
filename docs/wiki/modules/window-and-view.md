@@ -6,7 +6,7 @@ sources:
   - resource: ../../../tts_player/window.py
   - resource: ../../../tts_player/view.py
   - resource: ../../../tts_player/__main__.py
-verified: 2026-12-19T17:08:34Z
+verified: 2026-12-19T17:26:26Z
 ---
 
 # Окно, представление и запуск
@@ -21,10 +21,11 @@ verified: 2026-12-19T17:08:34Z
 ([Background](settings-and-runtime.md)); единственный экземпляр (`Instance`); проверка графической сессии (без неё выход
 1, если нет `--no-gui`). Затем настройки: первый запуск переносит голос персоны claude-tts (`import_voice`, каталог —
 `--tts-config-dir`), из них — `TtsClient` по `tts_url` и [Synthesizer](synthesis-and-storage.md); общие на процесс
-`OutputIdle`, `DictationGate`, `DictationWatch` (только Linux с `pactl`), `Player` с `Synthesizer`, `SentenceSplitter`,
-`Sessions`; настройки применяются до `start()`, API слушает адрес из настроек. С окном создаются `TextSpeaker` (тот же
-`Synthesizer`), `PlayerWindow` (тот же `TtsClient`), `TrayIcon` и `MediaKeys` (главный цикл `Gtk.main`); с `--no-gui` —
-`GLib.MainLoop`.
+`OutputIdle`, `DictationGate`, `DictationWatch` (только Linux с `pactl`), `Player` с `Synthesizer` и общим с ним
+`SentenceStore` (озвучка — `$XDG_CACHE_HOME`), `SentenceSplitter`, `Sessions` и `messages.json` в `$XDG_STATE_HOME` и
+источником [ServerFeed](server-feed.md) по `servers` настроек; настройки применяются до `start()`. С окном создаются
+`TextSpeaker` (тот же `Synthesizer`), `PlayerWindow` (тот же `TtsClient`), `TrayIcon` и `MediaKeys` (главный цикл
+`Gtk.main`); с `--no-gui` — `GLib.MainLoop`.
 
 `run` ставит выход по SIGTERM, SIGINT и SIGHUP; при выходе сначала `TextSpeaker.shutdown`, затем `Player.shutdown`
 (сообщения сохраняются). Нет сессионной шины D-Bus — плеер работает без паузы других плееров и без медиакнопок.
@@ -46,7 +47,8 @@ verified: 2026-12-19T17:08:34Z
 - `main` — служебные значки («Настройки», «Озвучить свой текст»), дерево сессий, ползунок позиции (`SeekSlider`), строка
   сбоя синтеза (`PlayerState.error`, пока она есть), время, ⏹, play/pause и ⏩. Клик по закрытой папке открывает сессию,
   по открытой — закрывает; папку перетаскивают за заголовок; ссылка «[ удалить ]» после подтверждения вызывает
-  `Player.remove_session`.
+  `Player.remove_session`. Список, докрученный до верхнего края (`edge-reached` TOP), просит страницу назад —
+  `Player.older`.
 - `settings` — голос, говорящий, язык, скорость, хвост очереди, пауза других плееров и её тишина (показаны, только если
   есть MPRIS), адрес и порт API, список каталога голосов. Голоса — `TtsClient.voices` в фоновом потоке при каждом входе
   (до ответа — голос, говорящий и язык настроек; ответ прежнего входа и после уничтожения окна не показывается);
@@ -58,8 +60,8 @@ verified: 2026-12-19T17:08:34Z
   каталог запрашиваются заново (выбор берётся с экрана, файл настроек не читается). Сбой потока запроса — строка
   причины, кнопка свободна. Удалён выбранный голос — пояснение «звучит …» без красного. Сбой каталога — строка причины,
   остальное работает. «Сохранить» пишет [PlayerSettings](settings-and-runtime.md) (`tts_url` — из файла как есть),
-  применяет к плееру и остаётся на экране, итог показан внизу. Поле порта API по ширине — как поле паузы (5 цифр): экран
-  не требует от окна больше 420 px.
+  применяет к плееру (`apply_prefs`) и остаётся на экране, итог показан внизу. Поле порта API по ширине — как поле паузы
+  (5 цифр): экран не требует от окна больше 420 px.
 - `text` — «Озвучка текста»: поле ввода, ползунок, ошибка, play/pause, мусорка «Очистить»; звучащее предложение
   подсвечено. Вход на экран — как переход в другую сессию: главный плеер на паузе и сам не начинает.
 

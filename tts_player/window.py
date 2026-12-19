@@ -267,6 +267,7 @@ class PlayerWindow(Gtk.Window):
         self.tree.connect("button-release-event", self._on_tree_release)
         scrolled = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         scrolled.add(self.tree)
+        scrolled.connect("edge-reached", self._on_list_edge)
         self.main_error = self._status_label()
         self.main_error.get_style_context().add_class(STATUS_ERROR)
 
@@ -720,11 +721,15 @@ class PlayerWindow(Gtk.Window):
             self._show_status(VOICE_MISSING_TEXT.format(chosen=wanted.voice, voice=chosen.voice),
                               STATUS_ERROR)
 
+    def _on_list_edge(self, _scrolled: Gtk.ScrolledWindow, position: Gtk.PositionType) -> None:
+        """Список докручен до верхнего края — страница сообщений открытой сессии назад."""
+        if position == Gtk.PositionType.TOP:
+            self._player.older()
+
     def _save_settings(self) -> None:
         """Хвост, флажок паузы, пауза до и после речи, адрес и порт приёма по сети, голос и
-        скорость, говорящий и язык — в файл плеера и в плеер (занятый порт — ошибка в блоке итога,
-        настройки уже записаны). Адрес TTS сервиса остаётся из файла. Экран остаётся, итог — в
-        блоке внизу."""
+        скорость, говорящий и язык — в файл плеера и в плеер. Адрес TTS сервиса остаётся из файла.
+        Экран остаётся, итог — в блоке внизу."""
         try:
             self.tail_spin.update()  # набранный текст без потери фокуса
             self.gap_spin.update()
@@ -744,7 +749,6 @@ class PlayerWindow(Gtk.Window):
                             speed=round(self.speed_spin.get_value(), self.SPEED_DIGITS))
             self._prefs.save(prefs)
             self._player.apply_prefs(prefs)
-            self._player.listen(prefs.listen_host, prefs.listen_port)
         except SettingsError as e:
             self._show_status(str(e), STATUS_ERROR)
             return

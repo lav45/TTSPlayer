@@ -13,7 +13,7 @@ sources:
   - resource: ../../../tests/test_hook_joint.py
   - resource: ../../../tests/test_paging_joint.py
   - resource: ../../../tests/test_tts_joint.py
-verified: 2026-12-19T17:08:34Z
+verified: 2026-12-19T17:26:26Z
 ---
 
 # Запуск тестов и общие заглушки

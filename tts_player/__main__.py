@@ -4,7 +4,9 @@
                               [--no-gui] [--show] [--tray] [--foreground]
        python3 -m tts_player session add UUID CWD | remove UUID | clear UUID CWD | select UUID | has UUID
                                   (подкоманда — в tts_player.session_command; has: выход 0 — сессия в списке)
-Каталог состояния — tts_player.runtime_dir: $XDG_RUNTIME_DIR, на macOS $TMPDIR.
+Каталоги — tts_player.runtime_dir: на время сеанса $XDG_RUNTIME_DIR (на macOS $TMPDIR) — замок,
+журнал, свой текст; сессии, сообщения, курсоры серверов и прослушанное — $XDG_STATE_HOME/tts-player
+(иначе ~/.local/state), озвучка — $XDG_CACHE_HOME/tts-player/store (иначе ~/.cache).
 Синтез — TTS сервис (К5) по адресу tts_url настроек плеера (читается при старте), голос — из них
 же; первый запуск без голоса в настройках берёт его из активной персоны claude-tts
 (--tts-config-dir). Сессии и сообщения — с серверов из настроек (servers): источник ServerFeed
@@ -44,7 +46,7 @@ from tts_player.player import Player  # noqa: E402
 from tts_player.player_settings import PlayerSettings  # noqa: E402
 from tts_player.settings_error import SettingsError  # noqa: E402
 from tts_player.runtime_dir import (  # noqa: E402
-    MISSING, player_log_path, runtime_dir)
+    MISSING, cache_home, player_log_path, runtime_dir, state_home)
 from tts_player.sentence_splitter import SentenceSplitter  # noqa: E402
 from tts_player.sentence_store import SentenceStore  # noqa: E402
 from tts_player.server_feed import ServerFeed  # noqa: E402
@@ -128,8 +130,10 @@ def main(argv: list[str] | None = None) -> int:
     loaded_prefs = prefs.load()
     # синтез сообщений и своего текста; адрес сервиса — из настроек, при старте
     tts = TtsClient(loaded_prefs.tts_url)
-    synthesizer = Synthesizer(tts, SentenceStore(runtime))
-    sessions = Sessions(sessions_path(runtime))
+    state = state_home()  # постоянное: переживает перезагрузку
+    store = SentenceStore(cache_home())  # озвучка; общая у синтеза и ядра
+    synthesizer = Synthesizer(tts, store)
+    sessions = Sessions(sessions_path(state))
     sessions.load()  # сессии прошлого запуска — до player.start()
     output = OutputIdle()  # один на процесс: звук очереди и своего текста будит вывод для обоих
     gate = DictationGate()  # один на процесс: молчат и очередь, и свой текст
@@ -137,8 +141,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if dictation_available():
             watch.start()
-        player = Player(runtime, args.audio_sink, pause,
-                        synthesizer=synthesizer, sessions=sessions,
+        player = Player(state, args.audio_sink, pause,
+                        store=store, synthesizer=synthesizer, sessions=sessions,
                         # источник серверов: вызовы ядра — в главном цикле; остановит Player.shutdown
                         feed=lambda port, cursor_file: ServerFeed(list(loaded_prefs.servers), port,
                                                                   cursor_file),

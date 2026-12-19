@@ -6,8 +6,8 @@ from typing import Callable
 class FakeFeed:
     """Подменяет ServerFeed: запоминает вызовы ядра (older, set_servers, stop); fetch_text ждёт, пока
     тест не ответит (deliver) — текстом из texts по (сервер, сессия, номер), нет его — None (нет
-    сообщения или связи). Ядро получает его фабрикой: feeds — созданные."""
-    feeds: list["FakeFeed"] = []
+    сообщения или связи). Ядро получает класс как фабрику: Player(feed=FakeFeed); созданный
+    источник — Player._source."""
 
     def __init__(self, port, cursor_file: Path) -> None:
         self.port = port
@@ -18,7 +18,6 @@ class FakeFeed:
         self.older_calls: list[tuple[str, str]] = []
         self.servers: list[list[str]] = []
         self.stopped = False
-        FakeFeed.feeds.append(self)
 
     def set_servers(self, servers: list[str]) -> None:
         self.servers.append(list(servers))

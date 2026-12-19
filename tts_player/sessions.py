@@ -1,7 +1,7 @@
 """Реестр сессий серверов, о которых знает плеер, и файл sessions.json.
 
 Сессия — пара (адрес сервера, session_id): номера и id уникальны в пределах сервера (К7). Файл
-$XDG_RUNTIME_DIR/tts-player/sessions.json пишет только плеер, атомарно:
+$XDG_STATE_HOME/tts-player/sessions.json (runtime_dir.state_home) пишет только плеер, атомарно:
 {"active": {"server": "<адрес>", "id": "<session_id>"} | null,
  "sessions": [{"server": "<адрес>", "id": "<session_id>", "project": "<последний компонент cwd>"}, …]}.
 Файл до серверов (сессии без адреса) не принимается: реестр пуст, сессии придут с серверов."""
@@ -108,6 +108,16 @@ class Sessions:
         if self.has(key):
             return False
         self._sessions.append(Session(key.server, key.id, Path(cwd).name if cwd else ""))
+        self._write()
+        return True
+
+    def name(self, key: SessionKey, cwd: str | None) -> bool:
+        """Сессия без имени (открыта сообщением) получает имя — папку cwd. False — сессия не в списке,
+        уже с именем или cwd нет; файл не пишется."""
+        index = next((i for i, s in enumerate(self._sessions) if s.key == key), None)
+        if index is None or self._sessions[index].project or not cwd:
+            return False
+        self._sessions[index] = Session(key.server, key.id, Path(cwd).name)
         self._write()
         return True
 

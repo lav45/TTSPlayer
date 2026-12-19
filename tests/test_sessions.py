@@ -86,6 +86,25 @@ class AddTest(SessionsCase):
         self.assertEqual(len(self.sessions.sessions), 1)
 
 
+class NameTest(SessionsCase):
+    def test_unnamed_session_takes_folder_of_cwd(self):
+        self.sessions.add(U1, None)
+        self.assertTrue(self.sessions.name(U1, "/a/named/"))
+        self.assertEqual([Session(SERVER, "u1", "named")], self.sessions.sessions)
+        self.assertEqual([entry(U1, "named")], self.file_data()["sessions"])
+
+    def test_named_unknown_or_without_cwd_is_not_renamed(self):
+        self.sessions.add(U1, "/a/one")
+        os.utime(self.path, (1, 1))
+        self.assertFalse(self.sessions.name(U1, "/a/other"))
+        self.assertFalse(self.sessions.name(U2, "/a/other"))
+        self.sessions.add(U2, None)
+        os.utime(self.path, (1, 1))
+        self.assertFalse(self.sessions.name(U2, None))
+        self.assertEqual(1, self.path.stat().st_mtime)
+        self.assertEqual("one", self.sessions.sessions[0].project)
+
+
 class RemoveTest(SessionsCase):
     def test_remove_active_resets_active(self):
         self.sessions.add(U1, "/a/one")
