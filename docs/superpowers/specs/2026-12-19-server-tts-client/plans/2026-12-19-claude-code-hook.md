@@ -1,5 +1,7 @@
 # Хук Claude Code → сервер (К1) — план реализации
 
+**Status:** accepted
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers-extended-cc:subagent-driven-development (recommended) or superpowers-extended-cc:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** события хуков Claude Code уходят из `bin/claude-code-hook` в сервер, не держа чат, а сервер сам разбирает их
