@@ -1,5 +1,7 @@
 # Сервер → клиент: поток событий SSE (К3) — план реализации
 
+**Status:** accepted
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers-extended-cc:subagent-driven-development (recommended) or superpowers-extended-cc:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** сервер отдаёт журнал событий по `GET /events` (SSE) с курсором `Last-Event-ID`, а клиентский модуль на stdlib
