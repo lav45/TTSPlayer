@@ -10,7 +10,7 @@
     {
       "id": 1,
       "subject": "Task 2: Маршруты К2 и запуск сервера",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         0
       ],
@@ -19,7 +19,7 @@
     {
       "id": 2,
       "subject": "Task 3: Образ, compose и сервис systemd",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         1
       ],
@@ -28,12 +28,12 @@
     {
       "id": 3,
       "subject": "Task 4: Плагин OpenCode шлёт в сервер по К2",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         2
       ],
       "description": "**Goal:** плагин OpenCode открывает, выбирает и закрывает сессии и отправляет речь ответов на сервер по К2 вместо\n`/speak` и `/session` плеера.\n\n**Files:**\n- Modify: `integrations/opencode/tts-player/player.ts`, `integrations/opencode/tts-player/index.ts`,\n  `integrations/opencode/tts-player/tui.ts`, `integrations/opencode/tts-player/README.md`,\n  `docs/wiki/integrations/opencode-plugin.md`\n- Test: вручную — OpenCode с `TTS_SERVER_URL` против сервера ветки (решение пользователя: без набора тестов на Bun)\n\n**Wiki:** docs/wiki/integrations/opencode-plugin.md\n\n**Contract:** К2 со стороны плагина\n\n```\nадрес сервера:  TTS_SERVER_URL, иначе http://127.0.0.1:8737   (settings.json плеера больше не читается)\nsession add      → POST   /sessions                {\"session_id\", \"cwd\", \"harness\": \"opencode\"}\nsession select   → POST   /sessions/{sid}/select\nsession remove   → DELETE /sessions/{sid}\nречь ответа      → POST   /sessions/{sid}/messages {\"text\", \"kind\": \"reply\"}\nтаймаут запроса 5 с; сбой — строка в plugin.log, плагин работает дальше\n```\n\n**Acceptance Criteria:**\n- [ ] в коде плагина нет путей `/speak` и `/session` (`git grep -nE '\"/(speak|session)\"' integrations/opencode` — пусто)\n- [ ] в коде плагина нет чтения `settings.json` плеера и `listen_host`/`listen_port`\n  (`git grep -n 'listen_' integrations/opencode` — пусто)\n- [ ] OpenCode с плагином против сервера ветки (`TTS_SERVER_URL`): новая вкладка — в журнале сервера `session.opened` с\n  `harness` `opencode`; ответ агента — `message.created` kind `reply`; закрытие вкладки — `session.closed`; в\n  `plugin.log` строки запросов без ошибок\n\n**Verify:** обе команды `git grep` из критериев → пусто; ручная проверка в OpenCode — по третьему критерию, вывод\nжурнала сервера в отчёт\n\n**Steps:**\n\n- [ ] **Step 1: Адрес** — `player.ts`: `TTS_SERVER_URL` или значение по умолчанию; чтение настроек плеера убрать.\n- [ ] **Step 2: Запросы** — add, select, remove и речь — по контракту выше; поведение при сбое — как сейчас (журнал, без\n  исключений наружу).\n- [ ] **Step 3: README и вики** — адрес сервера вместо адреса плеера; `docs/wiki/integrations/opencode-plugin.md` с\n  новым `verified`.\n- [ ] **Step 4: Verify** — команды и ручная проверка.\n- [ ] **Step 5: Commit** — файлы задачи по путям.\n\n```json:metadata\n{\"files\":[\"integrations/opencode/tts-player/player.ts\",\"integrations/opencode/tts-player/index.ts\",\"integrations/opencode/tts-player/tui.ts\",\"integrations/opencode/tts-player/README.md\",\"docs/wiki/integrations/opencode-plugin.md\"],\"verifyCommand\":\"git grep -nE '\\\"/(speak|session)\\\"' integrations/opencode; git grep -n 'listen_' integrations/opencode\",\"modelTier\":\"standard\",\"acceptanceCriteria\":[\"в коде плагина нет путей `/speak` и `/session` (`git grep -nE '\\\"/(speak|session)\\\"' integrations/opencode` — пусто)\",\"в коде плагина нет чтения `settings.json` плеера и `listen_host`/`listen_port`\",\"OpenCode с плагином против сервера ветки (`TTS_SERVER_URL`): новая вкладка — в журнале сервера `session.opened` с\"]}\n```"
     }
   ],
-  "lastUpdated": "2026-12-19T00:35:59.935Z"
+  "lastUpdated": "2026-12-19T00:42:56.489Z"
 }
