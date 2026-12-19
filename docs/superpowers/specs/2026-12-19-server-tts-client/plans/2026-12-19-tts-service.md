@@ -18,7 +18,7 @@
 `docker build --target test -t tts-service:test tts && docker run --rm --label owner=claude-code --name claude-tts-service-unit tts-service:test`;
 player-unit — модуль клиента, подготовка текста, ядро и экран настроек — `python3 -m unittest discover -s tests`;
 tts-joint — модуль клиента против сервиса в compose с настоящим голосом Supertonic —
-`(export COMPOSE_PROJECT_NAME=tts-service-joint TTS_SERVICE_IMAGE=tts-service:joint TTS_SERVICE_PORT=18738 TTS_VOICES_DIR="$(mktemp -d)"; cp -r ~/.claude-tts/sherpa-models/supertonic-3 "$TTS_VOICES_DIR/"; (cd tts && docker compose up -d --build) && TTS_SERVICE_URL=http://127.0.0.1:18738 python3 -m unittest tests.test_tts_joint; status=$?; (cd tts && docker compose down --rmi all); rm -rf "$TTS_VOICES_DIR"; exit $status)`.
+`(export COMPOSE_PROJECT_NAME=tts-service-joint TTS_SERVICE_IMAGE=tts-service:joint TTS_SERVICE_PORT=18738 TTS_VOICES_DIR="$(mktemp -d)"; trap '(cd tts && docker compose down --rmi all); rm -rf "$TTS_VOICES_DIR"' EXIT; cp -r ~/.claude-tts/sherpa-models/supertonic-3 "$TTS_VOICES_DIR/"; (cd tts && docker compose up -d --build) && TTS_SERVICE_URL=http://127.0.0.1:18738 python3 -m unittest tests.test_tts_joint)`.
 
 **Slice:** К5. Клиент → TTS сервис: синтез — клиент берёт активные сессии и сообщения по К6, события по К3 и озвучивает;
 каталог голосов.

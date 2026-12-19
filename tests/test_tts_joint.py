@@ -30,6 +30,8 @@ LOUD_FRACTION = 0.2  # доля самых громких окон, по кот�
 FASTER = 0.7  # WAV на скорости 2.0 короче WAV на скорости 1.0 хотя бы во столько раз
 GITHUB_URL = "https://api.github.com/"
 GITHUB_PROBE_TIMEOUT = 5.0
+SUPERTONIC = "supertonic"  # каталог — ассеты GitHub с этим словом в имени (tts_service.catalog)
+BAD_GATEWAY = "502"  # ответ сервиса, когда ему не ответил GitHub
 
 
 def read_wav(wav: bytes) -> tuple[array.array, int]:
@@ -119,7 +121,16 @@ class TtsJointTest(unittest.TestCase):
         if not github_reachable():
             self.skipTest(f"{GITHUB_URL} недоступен: каталог голосов не проверить")
 
-        catalog = self.client.catalog()
+        try:
+            catalog = self.client.catalog()
+        except TtsError as error:
+            if BAD_GATEWAY in str(error):
+                self.skipTest(f"контейнер не достучался до GitHub: {error}")
+            raise
 
-        self.assertTrue(catalog)
-        self.assertTrue(all(voice.bytes > 0 for voice in catalog))
+        supertonic = [voice for voice in catalog if SUPERTONIC in voice.id]
+        self.assertTrue(supertonic, f"в каталоге нет голоса Supertonic: {catalog}")
+        for voice in supertonic:
+            with self.subTest(voice=voice.id):
+                self.assertIsInstance(voice.installed, bool)
+                self.assertGreater(voice.bytes, 0)

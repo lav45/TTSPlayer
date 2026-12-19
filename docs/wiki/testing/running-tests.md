@@ -12,7 +12,7 @@ sources:
   - resource: ../../../tests/test_hook_joint.py
   - resource: ../../../tests/test_paging_joint.py
   - resource: ../../../tests/test_tts_joint.py
-verified: 2026-12-19T15:22:49Z
+verified: 2026-12-19T15:28:38Z
 ---
 
 # Запуск тестов и общие заглушки
@@ -107,24 +107,25 @@ compose → `EventStream` на хосте. Скрипт запускается �
 `/voices`): живая папка голосов не трогается. Случаи: `voices()` видит `supertonic-3` с языком `ru`; `speech_sentences`
 режет два предложения, `synthesize` даёт WAV каждого — длиннее 0,5 с, уровень речи около −16 dBFS (±2 дБ, меряется как в
 сервисе: средний RMS самой громкой пятой части окон по 50 мс); `speed=2.0` даёт WAV короче `speed=1.0` (меньше 0,7 от
-него); `catalog()` против настоящего GitHub — если `api.github.com` с хоста недоступен, случай пропускается. Перед
-случаями тест ждёт, пока сервис начнёт отвечать (до 15 с). Без `TTS_SERVICE_URL` все случаи пропускаются, поэтому
-`discover` его не требует.
+него); `catalog()` против настоящего GitHub — в каталоге есть голос с `supertonic` в id, `installed` — `bool`; случай
+пропускается, если `api.github.com` недоступен с хоста или сервис ответил 502 (контейнер без сети). Перед случаями тест
+ждёт, пока сервис начнёт отвечать (до 15 с). Без `TTS_SERVICE_URL` все случаи пропускаются, поэтому `discover` его не
+требует.
 
 Запуск — отдельно от установленного сервиса: свой проект compose (`tts-service-joint`), свой образ
 (`tts-service:joint`), порт 18738 вместо 8738 и временная папка голосов (`TTS_VOICES_DIR`). После тестов контейнер,
-сеть, образ и папка убираются, код выхода — тестов:
+сеть, образ и папка убираются (`trap … EXIT` — и после Ctrl-C между `up` и `down`), код выхода — тестов. Правило метки
+`owner=claude-code` относится к `docker run`/`create`; контейнеры compose опознаются по изолированному проекту
+`tts-service-joint`:
 
 ```bash
 (export COMPOSE_PROJECT_NAME=tts-service-joint TTS_SERVICE_IMAGE=tts-service:joint TTS_SERVICE_PORT=18738 \
    TTS_VOICES_DIR="$(mktemp -d)"
  cp -r ~/.claude-tts/sherpa-models/supertonic-3 "$TTS_VOICES_DIR/"
+ trap '(cd tts && docker compose down --rmi all); rm -rf "$TTS_VOICES_DIR"' EXIT
+ cp -r ~/.claude-tts/sherpa-models/supertonic-3 "$TTS_VOICES_DIR/"
  (cd tts && docker compose up -d --build) \
-   && TTS_SERVICE_URL=http://127.0.0.1:18738 python3 -m unittest tests.test_tts_joint
- status=$?
- (cd tts && docker compose down --rmi all)
- rm -rf "$TTS_VOICES_DIR"
- exit $status)
+   && TTS_SERVICE_URL=http://127.0.0.1:18738 python3 -m unittest tests.test_tts_joint)
 ```
 
 Тесты окна и e2e плеера — на странице [GUI-тесты окна и e2e](gui-and-e2e.md).
