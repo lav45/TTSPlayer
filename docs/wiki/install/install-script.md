@@ -5,7 +5,7 @@ description: "install.sh: шаги установки на Linux (apt) и macOS 
 sources:
   - resource: ../../../install.sh
   - resource: ../../../tests/test_install_server.py
-verified: 2026-12-19T12:20:00Z
+verified: 2026-12-19T12:42:15Z
 ---
 
 # Установка и обновление: install.sh
@@ -65,19 +65,27 @@ Code.
 ## Роль server
 
 `./install.sh server` вместо шагов 1–8: системные пакеты, Python с PyGObject, uv и claude-tts не ставятся. Только Linux
-(на другой ОС — ошибка, ничего не записано); нужны docker и systemd, их скрипт не проверяет и не ставит. Шаги:
+(на другой ОС — ошибка, ничего не записано). Нет `docker` или `systemctl` в PATH — ошибка до первого шага, ничего не
+записано; скрипт их не ставит. `--claude-tts-source` вместе с `server` — ошибка. Шаги:
 
 1. `server/.env` из `server/.env.example`, только если файла нет.
-2. Ссылка `~/.local/bin/tts-server-service` на `server/systemd/tts-server-service`; `systemctl --user link` юнита
-   `server/systemd/tts-server.service` и `systemctl --user enable --now tts-server.service`.
-3. Хуки Claude Code: системный `python3 -m tts_player.claude_settings <клон>/bin/claude-code-hook` пишет в
+2. Адрес сервера для хука: `bin/.env` с `TTS_SERVER_URL=http://<адрес>:<порт>`, только если файла нет. Адрес и порт —
+   `TTS_SERVER_HOST` и `TTS_SERVER_PORT` из `server/.env` (нет ключа — `127.0.0.1` и `8737`, как в `ports`
+   `server/compose.yaml`); `0.0.0.0` (все адреса хоста) — `127.0.0.1`. Значения не исполняются
+   ([хук](../integrations/claude-code-hook.md#адрес)).
+3. Образ сервера из текущего кода клона: `server/systemd/tts-server-service build` (`docker compose build`).
+4. Ссылка `~/.local/bin/tts-server-service` на `server/systemd/tts-server-service`; `systemctl --user link` юнита
+   `server/systemd/tts-server.service`, `systemctl --user enable` и `systemctl --user restart tts-server.service`:
+   запущенный сервис перезапускается на новом образе, остановленный — запускается.
+5. Хуки Claude Code: системный `python3 -m tts_player.claude_settings <клон>/bin/claude-code-hook` пишет в
    `~/.claude/settings.json` шесть записей ([хуки](../integrations/claude-code-hooks.md)); хуки `tts-player-hook`
    заменяются, чужие остаются.
-4. Плагин OpenCode: ссылка `~/.config/opencode/plugins/tts-player` на `integrations/opencode/tts-player`
+6. Плагин OpenCode: ссылка `~/.config/opencode/plugins/tts-player` на `integrations/opencode/tts-player`
    ([плагин](../integrations/opencode-plugin.md)); если там не ссылка, а настоящий файл или каталог, он остаётся.
 
-Образ собирает сервис при первом старте. Transcript Claude Code сервер читает через том compose (см.
-[сервер](../modules/server.md)). Повторный запуск не дублирует хуки и не трогает готовый `server/.env`.
+Transcript Claude Code сервер читает через том compose (см. [сервер](../modules/server.md)). Повторный запуск —
+обновление сервера: образ собирается заново и сервис перезапускается; хуки не дублируются, готовые `server/.env` и
+`bin/.env` не трогаются (порт в `server/.env` поменяли после установки — `bin/.env` правится вручную).
 
 ## Повторный запуск
 

@@ -5,7 +5,7 @@ description: "uninstall.sh: что убирает, флаги --purge и --claud
 sources:
   - resource: ../../../uninstall.sh
   - resource: ../../../tests/test_install_server.py
-verified: 2026-12-19T12:20:00Z
+verified: 2026-12-19T12:42:15Z
 ---
 
 # Удаление: uninstall.sh
@@ -29,7 +29,8 @@ verified: 2026-12-19T12:20:00Z
 только хуки `claude-code-hook` (хуки плеера и чужие остаются); если юнит `tts-server.service` виден systemd
 (`systemctl --user cat`) — `systemctl --user disable --now` (контейнер останавливается, ссылка юнита снимается), иначе
 пишет, что сервис не установлен; убирает ссылки `~/.local/bin/tts-server-service` и плагин OpenCode, если они ведут в
-этот клон. `server/.env`, данные сервера и образ Docker остаются. С `--purge` и `--claude-tts` — ошибка.
+этот клон. `server/.env`, `bin/.env` хука, данные сервера и образ Docker остаются; с `--purge` убираются ещё
+`server/.env` и `bin/.env`. С `--claude-tts` — ошибка.
 
 ## Флаги
 

@@ -17,7 +17,7 @@ sources:
   - resource: ../../../server/.env.example
   - resource: ../../../server/systemd/tts-server-service
   - resource: ../../../server/systemd/tts-server.service
-verified: 2026-12-19T12:20:00Z
+verified: 2026-12-19T12:42:15Z
 ---
 
 # Сервер: хранилище и журнал событий
@@ -144,9 +144,9 @@ SIGINT (открытые потоки событий кончаются, зат�
 порт, временное хранилище); `test_events.py` — `GET /events` на таком же сервере, поток читается `http.client`,
 `ping_interval` сервера тест уменьшает; тесты приёма хуков — [приём хуков Claude Code
 К1](server/claude-code-hooks.md#тесты); `test_config.py` — окружение и процесс `serve` (вывод, коды выхода, SIGTERM, в
-том числе при открытом потоке событий); `test_service.py` — usage и выход 2 `tts-server-service`. Запуск в контейнере
-`python:3.15-slim` из каталога `server`: `python3 -I -m unittest discover -s tests -t .` (`-t .` нужен: режим `-I` не
-кладёт каталог пакета в путь импорта). В образе то же делает стадия `test`:
+том числе при открытом потоке событий); `test_service.py` — usage и выход 2 `tts-server-service`, `build` с заглушкой
+`docker`. Запуск в контейнере `python:3.15-slim` из каталога `server`: `python3 -I -m unittest discover -s tests -t .`
+(`-t .` нужен: режим `-I` не кладёт каталог пакета в путь импорта). В образе то же делает стадия `test`:
 `docker build --target test -t tts-server:test server && docker run --rm tts-server:test`.
 
 ## Образ и установка
@@ -172,4 +172,6 @@ systemctl --user enable --now tts-server.service
 ```
 
 `tts-server-service start` собирает образ, если его нет, и держит `docker compose up` на переднем плане; `stop` —
-`docker compose down`; без аргумента или с другим — usage в stderr и выход 2.
+`docker compose down`; `build` — `docker compose build` (образ из текущего кода: `install.sh server` зовёт его перед
+перезапуском сервиса); без аргумента или с другим — usage в stderr и выход 2. Новый код в уже установленный сервис —
+`tts-server-service build` и `systemctl --user restart tts-server.service` (или повторный `./install.sh server`).

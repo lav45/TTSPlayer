@@ -7,9 +7,10 @@ sources:
   - resource: ../../../tests/test_tests_env.py
   - resource: ../../../tests/fake_player_api.py
   - resource: ../../../tests/mpris_fake.py
+  - resource: ../../../tests/server_joint.py
   - resource: ../../../tests/test_sse_joint.py
   - resource: ../../../tests/test_hook_joint.py
-verified: 2026-12-19T12:26:26Z
+verified: 2026-12-19T12:42:15Z
 ---
 
 # Запуск тестов и общие заглушки
@@ -47,11 +48,15 @@ python3 -m unittest discover -s tests
 
 ## Стык с сервером
 
+Общее обоих тестов стыка — `tests/server_joint.py`: адрес `TTS_SERVER_URL`, сторожевой таймер `WATCHDOG` (15 с: ответ
+сервера и событие потока), причина пропуска без адреса, `wait_for_server()` (ждать первого ответа поднятого контейнера)
+и `delete_session(session_id)` (уборка сессии, сбой уборки не заслоняет сбой теста).
+
 `tests/test_sse_joint.py` — `EventStream` на хосте против настоящего сервера в compose: сессия и сообщение по К2
 (`urllib.request`) приходят по К3 как `session.opened` и `message.created`; второй поток с курсором первого получает
 только позднее; курсор после текущего состояния (блок с одним id) не возвращает `session.selected`, сделанный до
 подключения; курсор чужой эпохи даёт `stream.reset`, затем состояние. Перед случаями тест ждёт, пока сервер начнёт
-отвечать (до 10 с). Идентификаторы сессий уникальны на запуск, тест удаляет свои сессии (`DELETE /sessions/{sid}`; сбой
+отвечать (до 15 с). Идентификаторы сессий уникальны на запуск, тест удаляет свои сессии (`DELETE /sessions/{sid}`; сбой
 уборки не заслоняет сбой теста). Без `TTS_SERVER_URL` все случаи пропускаются (`skipped`), поэтому `discover` его не
 требует.
 

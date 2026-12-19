@@ -11,7 +11,7 @@ sources:
   - resource: ../../../../server/tests/test_claude_code.py
   - resource: ../../../../server/tests/test_transcript.py
   - resource: ../../../../server/tests/fixtures
-verified: 2026-12-19T12:02:42Z
+verified: 2026-12-19T12:42:15Z
 ---
 
 # Сервер: приём хуков Claude Code К1
@@ -50,8 +50,32 @@ verified: 2026-12-19T12:02:42Z
 через `RESULT_RETRY` (1 с), всего `RESULT_ATTEMPTS` (3) попытки; следующая запись сессии ждёт; остановка во время паузы
 оставляет запись до запуска. Не записалось и после них (или не записалась пометка `failed`) — строка
 `inbox: … итог разбора не записан …`, запись до перезапуска не берётся (иначе разбор повторялся бы без конца), следующие
-записи сессии идут дальше. Другая `OperationalError` (нет таблицы, синтаксис) — как любое исключение: `failed`. Не
-прочиталась очередь — строка в stderr и повтор через `DISPATCH_RETRY` (1 с).
+записи сессии идут дальше — раньше неё: порядок сессии для неё нарушается (например, пропущенный `post-tool-use` после
+перезапуска ляжет после `stop` того же хода). Другая `OperationalError` (нет таблицы, синтаксис) — как любое исключение:
+`failed`. Не прочиталась очередь — строка в stderr и повтор через `DISPATCH_RETRY` (1 с).
+
+### Упавшие записи
+
+Запись с `failed` остаётся в таблице `inbox` (разборщик её не удаляет и не берёт), причина — в `failed` и строкой в
+журнале контейнера (`journalctl --user -u tts-server`). Посмотреть — из каталога `server` клона, пока сервис запущен:
+
+```bash
+docker compose exec -T tts-server python3 -c 'import sqlite3
+for row in sqlite3.connect("/data/server.db").execute(
+        "SELECT id, event, session_id, failed, body FROM inbox WHERE failed IS NOT NULL ORDER BY id"):
+    print(*row, sep="\t")'
+```
+
+База — `server.db` в томе данных (`${XDG_DATA_HOME:-~/.local/share}/tts/server` на хосте); `sqlite3` на хосте не нужен —
+в образе есть `python3`. Разобрать запись заново — снять пометку и перезапустить сервис: после запуска запись
+разбирается первой в своей сессии.
+
+```bash
+docker compose exec -T tts-server python3 -c 'import sqlite3, sys
+with sqlite3.connect("/data/server.db") as db:
+    db.execute("UPDATE inbox SET failed = NULL WHERE id = ?", (int(sys.argv[1]),))' <id>
+systemctl --user restart tts-server.service
+```
 
 ## Разбор событий
 
@@ -60,10 +84,16 @@ verified: 2026-12-19T12:02:42Z
 разборщика: место прочитанного сдвигается вместе с сообщениями. Нет `session_id` непустой строкой — `HookError` (запись
 помечается упавшей).
 
+Записи сессии после её `end` отбрасываются: фоновые повторы хука ([доставка](../../integrations/claude-code-hook.md))
+могут донести `stop` или `post-tool-use` позже `end` той же сессии, и `add_message` открыл бы её заново — без `cwd`, с
+harness `unknown`. `end` в той же транзакции, что `close_session`, отмечает сессию в таблице `claude_code_ended`; запись
+`prompt`, `stop`, `post-tool-use`, `pre-tool-use` отмеченной сессии проверяется в транзакции разборщика и ничего не
+пишет. Отметку снимает `start` той же сессии (`claude --resume`). Отметки не удаляются: строка на закрытую сессию.
+
 | event                              | Запись в хранилище                                                                                                                                                        |
 |------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `start`                            | `open_session(session_id, cwd, "claude-code")` → `session.opened`                                                                                                         |
-| `end`                              | `forget` (места сессии в transcript) и `close_session` → `session.closed`                                                                                                 |
+| `start`                            | снимает отметку `end`; `open_session(session_id, cwd, "claude-code")` → `session.opened`                                                                                  |
+| `end`                              | `forget` (места сессии в transcript), `close_session` → `session.closed` и отметка `end`                                                                                  |
 | `prompt`                           | `select_session` → `session.selected`, только если `is_typed`                                                                                                             |
 | `stop` с `last_assistant_message`  | `note_reply`; повтор хода — ничего; иначе `new_text` → `intermediate` (если есть), затем ответ → `reply`. Пустой или из пробелов — ничего                                 |
 | `stop` без поля                    | `new_reply`: текст до ответа → `intermediate`, ответ → `reply`                                                                                                            |
@@ -114,9 +144,10 @@ verified: 2026-12-19T12:02:42Z
 ## Тесты
 
 `server/tests/test_claude_code.py` — `POST /claude-code/{event}` на сервере в процессе теста с запущенным разборщиком
-(разбор ждётся по событиям хранилища; конец записей сессии — по `session.selected` введённого запроса после них) и
-правила `is_typed`, `questions_text`, `wait_for_tool_use`; `test_transcript.py` — `TranscriptReader` на transcript,
-собранном из образцов `tests/fixtures/*.jsonl` (строки в форме Claude Code: запрос, текст и `tool_use`, скрытое
-рассуждение со сводкой, вопрос, ответ из одного и двух блоков); `test_inbox.py` — порядок разбора, упавшие и прерванные
-записи, сбой базы при записи итога на `Inbox` с обработчиком теста и процесс `serve` (запись после SIGKILL и SIGTERM
-разбирается при следующем запуске). Запуск — как у всех тестов сервера ([сервер](../server.md#тесты)).
+(разбор ждётся по событиям хранилища; конец записей сессии — по `session.selected` введённого запроса после них; записи
+после `end` до нового `start` не пишут ничего) и правила `is_typed`, `questions_text`, `wait_for_tool_use`;
+`test_transcript.py` — `TranscriptReader` на transcript, собранном из образцов `tests/fixtures/*.jsonl` (строки в форме
+Claude Code: запрос, текст и `tool_use`, скрытое рассуждение со сводкой, вопрос, ответ из одного и двух блоков);
+`test_inbox.py` — порядок разбора, упавшие и прерванные записи, сбой базы при записи итога на `Inbox` с обработчиком
+теста и процесс `serve` (запись после SIGKILL и SIGTERM разбирается при следующем запуске). Запуск — как у всех тестов
+сервера ([сервер](../server.md#тесты)).

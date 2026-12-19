@@ -5,7 +5,7 @@ description: "bin/claude-code-hook: JSON хука Claude Code уходит на 
 sources:
   - resource: ../../../bin/claude-code-hook
   - resource: ../../../tests/test_claude_code_hook.py
-verified: 2026-12-19T12:20:00Z
+verified: 2026-12-19T12:42:15Z
 ---
 
 # Хук claude-code-hook
@@ -18,7 +18,8 @@ verified: 2026-12-19T12:20:00Z
 
 `TTS_SERVER_URL` из файла `.env` рядом с настоящим файлом скрипта (симлинк раскрывается `readlink -f`), иначе
 `http://127.0.0.1:8737`. Файл разбирается построчно: берётся только ключ `TTS_SERVER_URL`, остальное пропускается,
-значения не исполняются. `bin/.env` в `.gitignore`.
+значения не исполняются. `bin/.env` в `.gitignore`; `install.sh server` пишет его по адресу и порту из `server/.env`,
+если его нет ([роль server](../install/install-script.md#роль-server)).
 
 ## Доставка
 

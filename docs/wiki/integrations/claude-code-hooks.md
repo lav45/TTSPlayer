@@ -7,7 +7,7 @@ sources:
   - resource: ../../../tts_player/hook_command.py
   - resource: ../../../tts_player/claude_settings.py
   - resource: ../../../tests/test_claude_settings.py
-verified: 2026-12-19T12:20:00Z
+verified: 2026-12-19T12:42:15Z
 ---
 
 # Хуки Claude Code
@@ -58,4 +58,5 @@ server ([install.sh server](../install/install-script.md#роль-server)); ше
 `--remove claude-code-hook` — хуки сервера. Прежние записи озвучки (`tts-player-hook`, `claude-code-hook`, скрипты
 установщика claude-tts, `claude-tts speak --from-hook`, `claude-tts supersede --from-hook`, `tts-gate.sh`) заменяются;
 чужие хуки и остальные ключи не меняются. Перед записью — копия `settings.json.bak-<дата время>`, запись атомарная,
-права файла сохраняются.
+права файла сохраняются. В stdout — что сделано, с именем хука: «хуки claude-code-hook вписаны в …», «хуков
+tts-player-hook в … нет».
