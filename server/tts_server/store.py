@@ -54,7 +54,7 @@ class Store:
         self._lock = threading.Lock()
         # Ждущие новых событий (wait_after); уведомляются после фиксации транзакции и по wake().
         self._changed = threading.Condition(self._lock)
-        self._wakes = 0
+        self._woken = False
         self._db.executescript(SCHEMA)
         self.epoch = self._read_or_create_epoch()
 
@@ -123,14 +123,13 @@ class Store:
     def wait_after(self, n: int, timeout: float) -> list[Event]:
         """События с номером больше `n`; их нет — ждёт новое до `timeout` секунд, не дождался — пустой список."""
         with self._changed:
-            wakes = self._wakes
-            self._changed.wait_for(lambda: self._wakes != wakes or self._has_events_after(n), timeout)
+            self._changed.wait_for(lambda: self._woken or self._has_events_after(n), timeout)
             return self._events_after(n)
 
     def wake(self) -> None:
-        """Будит все wait_after: они возвращают, что есть (остановка сервера)."""
+        """Будит все wait_after, и ждущие, и будущие: они возвращают, что есть, не дожидаясь (остановка сервера)."""
         with self._changed:
-            self._wakes += 1
+            self._woken = True
             self._changed.notify_all()
 
     def _events_after(self, n: int) -> list[Event]:
@@ -188,11 +187,12 @@ class Store:
             try:
                 yield
                 self._db.execute("COMMIT")
-                # после фиксации: ждущий читает журнал уже с новым событием
-                self._changed.notify_all()
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
+            else:
+                # после фиксации: ждущий читает журнал уже с новым событием
+                self._changed.notify_all()
 
 
 def _events(rows: list[tuple]) -> list[Event]:

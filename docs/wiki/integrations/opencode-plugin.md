@@ -7,7 +7,7 @@ sources:
   - resource: ../../../integrations/opencode/tts-player/index.ts
   - resource: ../../../integrations/opencode/tts-player/player.ts
   - resource: ../../../integrations/opencode/tts-player/tui.ts
-verified: 2026-12-19T00:40:28Z
+verified: 2026-12-19T10:33:18Z
 ---
 
 # Плагин OpenCode

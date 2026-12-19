@@ -2,17 +2,24 @@
 
 import json
 import re
+import threading
+from contextlib import contextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import get_args
 from urllib.parse import unquote, urlsplit
 
-from tts_server.store import Kind, Store
+from tts_server.store import Event, Kind, Store
 
 # Предел тела запроса по К2: 1 МБ
 MAX_BODY = 1024 * 1024
 KINDS = get_args(Kind.__value__)
 JSON = "application/json; charset=utf-8"
+EVENT_STREAM = "text/event-stream; charset=utf-8"
+# Пауза переподключения клиента потока событий по К3, мс
+RETRY_MS = 3000
+# Без событий поток событий пишет пинг раз в столько секунд
+PING_INTERVAL = 15
 
 
 class ApiError(Exception):
@@ -99,6 +106,57 @@ class Handler(BaseHTTPRequestHandler):
         number = self.server.store.add_message(session_id, kind, text)
         self.reply_json(HTTPStatus.CREATED, {"id": number})
 
+    def stream_events(self) -> None:
+        with self.server.streaming():
+            try:
+                self.write_stream()
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # клиент ушёл: поток кончается, это не ошибка
+
+    def write_stream(self) -> None:
+        store = self.server.store
+        reset, events, position = self.replay(self.headers.get("Last-Event-ID"))
+        self.close_connection = True
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", EVENT_STREAM)
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(f"retry: {RETRY_MS}\n\n".encode())
+        if reset:
+            self.wfile.write(b"event: stream.reset\ndata: {}\n\n")
+        self.write_events(events)
+        while True:
+            events = store.wait_after(position, self.server.ping_interval)
+            if self.server.stopping:
+                return
+            if events:
+                self.write_events(events)
+                position = events[-1].n
+            else:
+                self.wfile.write(b": ping\n\n")
+
+    def replay(self, cursor: str | None) -> tuple[bool, list[Event], int]:
+        """Начало потока по `Last-Event-ID`: нужен ли сброс, события до ожидания и номер, после которого ждать новые.
+
+        Нет курсора — текущее состояние; курсор своей эпохи не дальше журнала — события после него; иначе — сброс и
+        текущее состояние.
+        """
+        store = self.server.store
+        events, last = store.state()
+        if cursor is None:
+            return False, events, last
+        number = cursor_number(cursor, store.epoch)
+        if number is None or number > last:
+            return True, events, last
+        after = store.events_after(number)
+        return False, after, after[-1].n if after else number
+
+    def write_events(self, events: list[Event]) -> None:
+        epoch = self.server.store.epoch
+        for event in events:
+            data = json.dumps(event.data, ensure_ascii=False)
+            self.wfile.write(f"id: {epoch}:{event.n}\nevent: {event.type}\ndata: {data}\n\n".encode())
+
     def json_object(self) -> dict:
         try:
             fields = json.loads(self.body)
@@ -138,6 +196,7 @@ ROUTES = (
     (re.compile(r"/sessions/([^/]+)"), "DELETE", Handler.close_session),
     (re.compile(r"/sessions/([^/]+)/select"), "POST", Handler.select_session),
     (re.compile(r"/sessions/([^/]+)/messages"), "POST", Handler.add_message),
+    (re.compile(r"/events"), "GET", Handler.stream_events),
 )
 Handler.routes = ROUTES
 
@@ -151,8 +210,47 @@ def string_field(fields: dict, name: str, *, empty: bool = True) -> str:
     return value
 
 
-def make_server(store: Store, host: str, port: int) -> ThreadingHTTPServer:
-    """HTTP-сервер К2 над `store`; port 0 — любой свободный."""
-    server = ThreadingHTTPServer((host, port), Handler)
-    server.store = store
-    return server
+class EventServer(ThreadingHTTPServer):
+    """HTTP-сервер К2 и К3; `server_close` будит потоки событий и ждёт, пока они кончатся."""
+
+    def __init__(self, address: tuple[str, int], store: Store) -> None:
+        # до super().__init__: не заняв адрес, он зовёт server_close
+        self.store = store
+        self.ping_interval = PING_INTERVAL
+        self.stopping = False
+        self._streams = 0
+        self._streams_changed = threading.Condition()
+        super().__init__(address, Handler)
+
+    @contextmanager
+    def streaming(self):
+        """Учёт открытого потока событий: остановка ждёт его конца."""
+        with self._streams_changed:
+            self._streams += 1
+        try:
+            yield
+        finally:
+            with self._streams_changed:
+                self._streams -= 1
+                self._streams_changed.notify_all()
+
+    def server_close(self) -> None:
+        # потоки запросов — демоны, ThreadingMixIn их не ждёт; поток событий после остановки не должен трогать хранилище
+        self.stopping = True
+        self.store.wake()
+        with self._streams_changed:
+            self._streams_changed.wait_for(lambda: self._streams == 0)
+        super().server_close()
+
+
+def cursor_number(cursor: str, epoch: str) -> int | None:
+    """Номер из `Last-Event-ID` вида `<эпоха>:<n>`; чужая эпоха или n не целое ≥ 0 — None."""
+    cursor_epoch, _, number = cursor.partition(":")
+    if cursor_epoch != epoch or not (number.isascii() and number.isdigit()):
+        return None
+    return int(number)
+
+
+def make_server(store: Store, host: str, port: int) -> EventServer:
+    """HTTP-сервер К2 и К3 над `store`; port 0 — любой свободный."""
+    return EventServer((host, port), store)

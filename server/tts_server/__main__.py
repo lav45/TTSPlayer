@@ -17,7 +17,10 @@ NAME = "tts_server"
 
 
 def serve(_args: argparse.Namespace) -> int:
-    """Сервер К2 в этом процессе; SIGTERM, как и SIGINT, — штатная остановка с кодом 0, в том числе во время старта."""
+    """Сервер К2 и К3 в этом процессе; SIGTERM, как и SIGINT, — штатная остановка с кодом 0, в том числе во время старта.
+
+    Остановка закрывает сервер (`with server`): открытые потоки событий кончаются до закрытия хранилища.
+    """
     # SIGTERM прерывает старт, печать и serve_forever исключением в главном потоке, как SIGINT
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
@@ -49,7 +52,7 @@ def run_server() -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog=NAME, description="Сервер TTS: общий приём (К2)")
+    parser = argparse.ArgumentParser(prog=NAME, description="Сервер TTS: общий приём (К2) и поток событий (К3)")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="слушать TTS_SERVER_HOST:TTS_SERVER_PORT, данные — в TTS_SERVER_DATA").set_defaults(handler=serve)
     try:

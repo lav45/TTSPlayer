@@ -182,6 +182,16 @@ class StateTest(StoreTestCase):
         numbers = [event.n for event in events]
         self.assertEqual(sorted(set(numbers)), numbers)
 
+    def test_reopened_session_has_only_its_latest_opened_event(self):
+        self.store.open_session("s1", "/old", "opencode")
+        self.store.add_message("s1", "reply", "старое")
+        self.store.close_session("s1")
+        self.store.open_session("s1", "/new", "claude-code")
+
+        events, _ = self.store.state()
+
+        self.assertEqual([("session.opened", "/new")], [(event.type, event.data["cwd"]) for event in events])
+
     def test_last_number_counts_events_state_does_not_hold(self):
         self.store.open_session("s1", "/p", "opencode")
         self.store.select_session("s1")
@@ -229,6 +239,15 @@ class WaitAfterTest(StoreTestCase):
 
     def test_wake_interrupts_waiting(self):
         self.after_delay(self.store.wake)
+
+        started = time.monotonic()
+        events = self.store.wait_after(0, 5)
+
+        self.assertEqual([], events)
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_waiting_started_after_wake_returns_at_once(self):
+        self.store.wake()
 
         started = time.monotonic()
         events = self.store.wait_after(0, 5)

@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -100,6 +101,23 @@ class ServeTest(unittest.TestCase):
         process.wait(self.TIMEOUT)
         self.assertEqual(0, process.returncode)
         self.assertTrue((self.data / "server.db").exists())
+
+    def test_sigterm_with_open_event_stream_exits_0_quickly_and_quietly(self):
+        port = self.free_port()
+        process = self.start(TTS_SERVER_HOST="127.0.0.1", TTS_SERVER_PORT=str(port))
+        process.stdout.readline()
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=self.TIMEOUT)
+        self.addCleanup(connection.close)
+        connection.request("GET", "/events")
+        response = connection.getresponse()
+        self.assertEqual(b"retry: 3000\n", response.readline())
+
+        started = time.monotonic()
+        process.send_signal(signal.SIGTERM)
+        _, stderr = process.communicate(timeout=self.TIMEOUT)
+
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual((0, ""), (process.returncode, stderr))
 
     def test_busy_port_exits_1_and_names_the_address(self):
         with socket.socket() as busy:
