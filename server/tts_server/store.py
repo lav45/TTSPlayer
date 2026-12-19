@@ -56,7 +56,8 @@ class Store:
         self.epoch = self._read_or_create_epoch()
 
     def close(self) -> None:
-        self._db.close()
+        with self._lock:
+            self._db.close()
 
     def open_session(self, session_id: str, cwd: str | None, harness: str) -> bool:
         with self._transaction():
@@ -91,8 +92,9 @@ class Store:
             return True
 
     def events_after(self, n: int) -> list[Event]:
-        rows = self._db.execute("SELECT n, type, data, at FROM events WHERE n > ? ORDER BY n", (n,))
-        return [Event(n, type, json.loads(data), at) for n, type, data, at in rows]
+        with self._lock:
+            rows = self._db.execute("SELECT n, type, data, at FROM events WHERE n > ? ORDER BY n", (n,)).fetchall()
+        return [Event(number, event_type, json.loads(data), at) for number, event_type, data, at in rows]
 
     def _open_session(self, session_id: str, cwd: str | None, harness: str) -> bool:
         if self._is_known(session_id):
@@ -113,10 +115,10 @@ class Store:
     def _next_number(self) -> int:
         return self._db.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM events").fetchone()[0]
 
-    def _record(self, number: int, type: str, data: dict, at: str) -> None:
+    def _record(self, number: int, event_type: str, data: dict, at: str) -> None:
         self._db.execute(
             "INSERT INTO events (n, type, data, at) VALUES (?, ?, ?, ?)",
-            (number, type, json.dumps(data, ensure_ascii=False), at),
+            (number, event_type, json.dumps(data, ensure_ascii=False), at),
         )
 
     def _read_or_create_epoch(self) -> str:
@@ -134,10 +136,10 @@ class Store:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 yield
+                self._db.execute("COMMIT")
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
-            self._db.execute("COMMIT")
 
 
 def _now() -> str:

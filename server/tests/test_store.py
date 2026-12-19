@@ -1,5 +1,6 @@
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -143,3 +144,40 @@ class PersistenceTest(StoreTestCase):
         self.assertEqual(events, self.events())
         self.assertFalse(self.store.open_session("s1", "/proj", "opencode"))
         self.assertEqual(number + 1, self.store.add_message("s1", "reply", "два"))
+
+
+class TransactionTest(StoreTestCase):
+    def test_reader_does_not_see_event_of_a_transaction_that_rolls_back(self):
+        inserted = threading.Event()
+        release = threading.Event()
+
+        def failing_writer():
+            try:
+                with self.store._transaction():
+                    self.store._record(1, "session.selected", {"session_id": "s1"}, "2026-12-19T00:00:00+00:00")
+                    inserted.set()
+                    release.wait()
+                    raise RuntimeError("отказ посреди транзакции")
+            except RuntimeError:
+                pass
+
+        seen = []
+        writer = threading.Thread(target=failing_writer)
+        reader = threading.Thread(target=lambda: seen.extend(self.store.events_after(0)))
+        writer.start()
+        inserted.wait()
+        reader.start()
+        reader.join(timeout=0.3)
+        release.set()
+        writer.join()
+        reader.join()
+
+        self.assertEqual([], seen)
+
+    def test_failure_in_the_middle_of_add_message_leaves_no_trace(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.add_message("s1", "reply", None)
+
+        self.assertEqual([], self.events())
+        self.assertEqual([], self.rows("SELECT session_id FROM sessions"))
+        self.assertEqual([], self.rows("SELECT id FROM messages"))
