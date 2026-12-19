@@ -967,6 +967,23 @@ class SettingsScreenTest(unittest.TestCase):
         self.assertEqual("supertonic-3", w.voice_combo.get_active_id())
         self.assertEqual("Голос «bella» скачан", w.settings_status.get_text())
         self.assertEqual({"success"}, css_classes(w.settings_status))
+        self.assertNotIn("save", [call[0] for call in self.prefs.calls], "голос настроек есть — выбор остаётся")
+
+    def test_download_becomes_player_voice_when_settings_voice_is_missing(self) -> None:
+        """Голоса настроек нет в сервисе (установщик голос не скачал): скачанный становится голосом плеера — в файле
+        и в плеере; говорящий и язык — его (pick_voice)."""
+        w = self.window
+        self.tts.catalog_list = list(self.CATALOG)
+        self.tts.voice_list = []
+        self.prefs.loaded = Prefs(tail=7, speaker=3)
+        self.open_settings()
+        self.catalog_button("bella").clicked()
+        self.tts.finish_change()
+        saved = self.prefs.loaded
+        self.assertEqual(("bella", 0, "ru", 7), (saved.voice, saved.speaker, saved.lang, saved.tail))
+        self.assertIn(("apply_prefs", saved), self.player.calls)
+        self.assertEqual("bella", w.voice_combo.get_active_id())
+        self.assertEqual("Голос «bella» скачан", w.settings_status.get_text())
 
     def test_download_failure_shows_reason_and_returns_button(self) -> None:
         self.tts.catalog_list = list(self.CATALOG)

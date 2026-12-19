@@ -24,7 +24,7 @@ sources:
   - resource: ../../../tts/systemd/tts-service.service
   - resource: ../../../server/tts_server/api.py
   - resource: ../../../server/tts_server/config.py
-verified: 2026-12-19T15:42:44Z
+verified: 2026-12-19T18:26:57Z
 ---
 
 # TTS сервис: голоса и синтез К5

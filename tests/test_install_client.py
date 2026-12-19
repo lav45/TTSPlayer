@@ -297,6 +297,29 @@ class InstallClientTest(InstallScriptCase):
         self.install()
         self.assertEqual("supertonic-3", self.player_voice())
 
+    def write_persona(self, persona: dict) -> None:
+        config = self.home / ".claude-tts" / "config.json"
+        config.parent.mkdir()
+        config.write_text(json.dumps({"active_persona": "p", "personas": {"p": persona}}))
+
+    def player_settings(self) -> dict:
+        return json.loads((self.home / ".config" / "tts-player" / "settings.json").read_text())
+
+    def test_persona_speed_comes_with_installed_voice(self) -> None:
+        """Голос пишет установщик до первого запуска плеера: скорость персоны claude-tts (как у живого config.json —
+        Piper, 2.0) идёт вместе с ним, а голос — скачанный, не голос персоны."""
+        self.write_persona({"voice": "en_US-hfc_male-medium", "speed": 2.0, "speed_method": "playback"})
+        self.install()
+        settings = self.player_settings()
+        self.assertEqual(("sherpa-onnx-supertonic-3-tts-int8-2026-05-11", 2.0), (settings["voice"], settings["speed"]))
+
+    def test_persona_speaker_and_speed_come_with_installed_voice(self) -> None:
+        self.write_persona({"voice_sherpa": "supertonic-3", "speaker_sherpa": 5, "speed": 1.5})
+        self.install()
+        settings = self.player_settings()
+        self.assertEqual(("sherpa-onnx-supertonic-3-tts-int8-2026-05-11", 5, 1.5),
+                         (settings["voice"], settings["speaker"], settings["speed"]))
+
     def test_player_voice_chosen_by_user_stays(self) -> None:
         settings = self.home / ".config" / "tts-player" / "settings.json"
         settings.parent.mkdir(parents=True)
@@ -314,4 +337,17 @@ class InstallClientTest(InstallScriptCase):
         self.assertIn("claude-tts daemon stop", self.calls_log())
         self.assertIn("демон claude-tts", done.stdout)
         self.assertEqual(str(os.getpid()), pid_file.read_text())
+
+    def test_service_script_runs_through_link_without_readlink_f(self) -> None:
+        """macOS до 12.3: readlink без -f. tts-service-service через ссылку ~/.local/bin находит каталог tts/ клона."""
+        self.add_stub("readlink", '#!/usr/bin/env bash\n'
+                                  '[ "$1" = -f ] && { echo "readlink: illegal option -- f" >&2; exit 1; }\n'
+                                  'exec /usr/bin/readlink "$@"\n')
+        self.add_stub("docker", 'echo "docker $* in $PWD" >> "$STUB_CALLS"\n')
+        self.bin.mkdir(parents=True)
+        (self.bin / "tts-service-service").symlink_to(self.clone / "tts" / "systemd" / "tts-service-service")
+        done = subprocess.run([str(self.bin / "tts-service-service"), "build"], capture_output=True, text=True,
+                              env={"PATH": f"{self.stubs}:{os.environ['PATH']}", "STUB_CALLS": str(self.calls)})
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual([f"docker compose build in {self.clone / 'tts'}"], self.calls_log())
 

@@ -503,7 +503,8 @@ class PlayerWindow(Gtk.Window):
                 self._show_status(failed_text.format(id=voice_id, error=result), STATUS_ERROR)
             else:
                 self._show_status(done_text.format(id=voice_id), STATUS_SUCCESS)
-            self._request_voices(self._chosen_voice(), voice_id if removing else None)
+            downloaded = voice_id if not removing and not isinstance(result, TtsError) else None
+            self._request_voices(self._chosen_voice(), voice_id if removing else None, downloaded)
             self._request_catalog()
 
         self._ask_service(f"change {voice_id}", lambda: command(voice_id), show)
@@ -677,7 +678,7 @@ class PlayerWindow(Gtk.Window):
         self._fill_combo(self.voice_combo, [loaded_prefs.voice], loaded_prefs.voice)
         self._fill_combo(self.speaker_combo, [str(loaded_prefs.speaker)], str(loaded_prefs.speaker))
         self._fill_combo(self.lang_combo, [loaded_prefs.lang], loaded_prefs.lang)
-        self._request_voices(loaded_prefs.speech_voice, None)
+        self._request_voices(loaded_prefs.speech_voice, None, None)
         self._catalog = []
         self._show_catalog_rows()
         self._request_catalog()
@@ -736,11 +737,11 @@ class PlayerWindow(Gtk.Window):
         for kind in self._requests:
             self._requests[kind] += 1
 
-    def _request_voices(self, wanted: SpeechVoice, removed: str | None) -> None:
+    def _request_voices(self, wanted: SpeechVoice, removed: str | None, downloaded: str | None) -> None:
         """TtsClient.voices в фоне, ответ — в _show_voices. removed — голос, который только что
-        удалили, или None."""
+        удалили, downloaded — который только что скачали, или None."""
         self._ask_service("voices", self._tts.voices,
-                          lambda result: self._show_voices(wanted, removed, result))
+                          lambda result: self._show_voices(wanted, removed, downloaded, result))
 
     def _request_catalog(self) -> None:
         self._ask_service("catalog", self._tts.catalog, self._show_catalog)
@@ -758,14 +759,17 @@ class PlayerWindow(Gtk.Window):
         return SpeechVoice(self.voice_combo.get_active_id(), int(self.speaker_combo.get_active_id()),
                            self.lang_combo.get_active_id(), self.speed_spin.get_value())
 
-    def _show_voices(self, wanted: SpeechVoice, removed: str | None,
+    def _show_voices(self, wanted: SpeechVoice, removed: str | None, downloaded: str | None,
                      result: list[Voice] | TtsError) -> None:
         """Голоса сервиса — в список; нужного голоса нет — выбран тот, которым звучит синтез
         (pick_voice), и строка об этом: красная, а если нужный голос только что удалили, —
-        пояснение. Сбой — строка ошибки, в списке остаётся прежний голос."""
+        пояснение. Сбой — строка ошибки, в списке остаётся прежний голос. Только что скачанный
+        голос становится голосом плеера, если голоса настроек в сервисе нет (_adopt_voice)."""
         try:
             if isinstance(result, TtsError):
                 raise result
+            if downloaded is not None:
+                wanted = self._adopt_voice(downloaded, result) or wanted
             chosen = pick_voice(result, wanted)
         except TtsError as error:
             self._show_status(VOICES_FAILED_TEXT.format(error=error), STATUS_ERROR)
@@ -781,6 +785,24 @@ class PlayerWindow(Gtk.Window):
         else:
             self._show_status(VOICE_MISSING_TEXT.format(chosen=wanted.voice, voice=chosen.voice),
                               STATUS_ERROR)
+
+    def _adopt_voice(self, downloaded: str, voices: list[Voice]) -> SpeechVoice | None:
+        """Голоса настроек в сервисе нет (например, установщик не скачал голос) — скачанный голос
+        становится голосом плеера: в файле настроек и в плеере, говорящий и язык — его (pick_voice).
+        Голос настроек есть — выбор пользователя остаётся, None. Файл не читается или не пишется —
+        строка в журнал, None: итог скачивания показывается как обычно."""
+        try:
+            prefs = self._prefs.load()
+            if any(voice.id == prefs.voice for voice in voices):
+                return None
+            adopted = pick_voice(voices, replace(prefs.speech_voice, voice=downloaded))
+            prefs = replace(prefs, voice=adopted.voice, speaker=adopted.speaker, lang=adopted.lang)
+            self._prefs.save(prefs)
+        except (SettingsError, TtsError) as error:
+            log.warning("скачанный голос %s не стал голосом плеера: %s", downloaded, error)
+            return None
+        self._player.apply_prefs(prefs)
+        return adopted
 
     def _on_list_edge(self, _scrolled: Gtk.ScrolledWindow, position: Gtk.PositionType) -> None:
         """Список докручен до верхнего края — страница сообщений открытой сессии назад."""

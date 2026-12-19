@@ -13,10 +13,10 @@
 # Роль client: хуки прежнего плеера (tts-player-hook) убираются из settings.json, запущенный плеер останавливается,
 # сервис tts-service останавливается и снимается (macOS: контейнер под Docker Desktop — docker compose down),
 # убираются ссылки ~/.local/bin/tts-player, tts-service-service и tts-player-hook (если ведут в этот клон) и файл
-# .python клона. С --purge — ещё настройки плеера ($XDG_CONFIG_HOME/tts-player, без него ~/.config/tts-player), его состояние ($XDG_STATE_HOME/tts-player, без него
-# ~/.local/state/tts-player), озвучка ($XDG_CACHE_HOME/tts-player, без него ~/.cache/tts-player), каталоги сеанса
-# ($XDG_RUNTIME_DIR/tts-player, tts-player-opencode), папка голосов (TTS_VOICES_DIR из tts/.env, без него
-# ~/.local/share/tts/voices) и tts/.env. Образ Docker TTS сервиса остаётся.
+# .python клона. С --purge — ещё настройки плеера ($XDG_CONFIG_HOME/tts-player, без него ~/.config/tts-player), его
+# состояние ($XDG_STATE_HOME/tts-player, без него ~/.local/state/tts-player), озвучка ($XDG_CACHE_HOME/tts-player, без
+# него ~/.cache/tts-player), каталоги сеанса ($XDG_RUNTIME_DIR/tts-player, tts-player-opencode), папка голосов
+# (TTS_VOICES_DIR из tts/.env, без него ~/.local/share/tts/voices) и tts/.env. Образ Docker TTS сервиса остаётся.
 #
 # Не удаляются: системные пакеты (GTK, GStreamer — ими пользуются и другие программы) и сам клон репозитория — его
 # каталог скрипт называет в конце. Повторный запуск безопасен: убранное он пропускает.

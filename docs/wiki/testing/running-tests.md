@@ -14,7 +14,7 @@ sources:
   - resource: ../../../tests/test_hook_joint.py
   - resource: ../../../tests/test_paging_joint.py
   - resource: ../../../tests/test_tts_joint.py
-verified: 2026-12-19T18:16:56Z
+verified: 2026-12-19T18:26:57Z
 ---
 
 # Запуск тестов и общие заглушки
@@ -108,15 +108,16 @@ compose → `EventStream` на хосте. Скрипт запускается �
 
 `tests/test_tts_joint.py` — `TtsClient` на хосте против [TTS сервиса](../modules/tts-service.md) в compose с настоящим
 голосом Supertonic. Голос — копия папки `joint_voice()` во временной папке (compose монтирует её в `/voices`): живая
-папка голосов не трогается. `joint_voice()` берёт `TTS_JOINT_VOICE`, иначе папку с `supertonic-3` в имени из папки
-голосов [install.sh client](../install/install-script.md#роль-client) (`${XDG_DATA_HOME:-~/.local/share}/tts/voices`),
-иначе `~/.claude-tts/sherpa-models/supertonic-3` прежней установки; id голоса — имя папки (`JointVoiceTest` проверяет
-порядок без сервиса). Случаи: `voices()` видит этот голос с языком `ru`; `speech_sentences` режет два предложения,
-`synthesize` даёт WAV каждого — длиннее 0,5 с, уровень речи около −16 dBFS (±2 дБ, меряется как в сервисе: средний RMS
-самой громкой пятой части окон по 50 мс); `speed=2.0` даёт WAV короче `speed=1.0` (меньше 0,7 от него); `catalog()`
-против настоящего GitHub — в каталоге есть голос с `supertonic` в id, `installed` — `bool`; случай пропускается, если
-`api.github.com` недоступен с хоста или сервис ответил 502 (контейнер без сети). Перед случаями тест ждёт, пока сервис
-начнёт отвечать (до 15 с). Без `TTS_SERVICE_URL` все случаи пропускаются, поэтому `discover` его не требует.
+папка голосов не трогается. `joint_voice()` берёт `TTS_JOINT_VOICE`, иначе папку с `supertonic-3` в имени, `tts.json` и
+`voice.bin` из папки голосов [install.sh client](../install/install-script.md#роль-client)
+(`${XDG_DATA_HOME:-~/.local/share}/tts/voices`), иначе `~/.claude-tts/sherpa-models/supertonic-3` прежней установки; id
+голоса — имя папки (`JointVoiceTest` проверяет порядок без сервиса). Случаи: `voices()` видит этот голос с языком `ru`;
+`speech_sentences` режет два предложения, `synthesize` даёт WAV каждого — длиннее 0,5 с, уровень речи около −16 dBFS (±2
+дБ, меряется как в сервисе: средний RMS самой громкой пятой части окон по 50 мс); `speed=2.0` даёт WAV короче
+`speed=1.0` (меньше 0,7 от него); `catalog()` против настоящего GitHub — в каталоге есть голос с `supertonic` в id,
+`installed` — `bool`; случай пропускается, если `api.github.com` недоступен с хоста или сервис ответил 502 (контейнер
+без сети). Перед случаями тест ждёт, пока сервис начнёт отвечать (до 15 с). Без `TTS_SERVICE_URL` все случаи
+пропускаются, поэтому `discover` его не требует.
 
 Запуск — отдельно от установленного сервиса: свой проект compose (`tts-service-joint`), свой образ
 (`tts-service:joint`), порт 18738 вместо 8738 и временная папка голосов (`TTS_VOICES_DIR`). После тестов контейнер,

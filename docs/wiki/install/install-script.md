@@ -8,7 +8,7 @@ sources:
   - resource: ../../../tests/test_install_client.py
   - resource: ../../../tests/install_scripts.py
   - resource: ../../../tts/compose.macos.yaml
-verified: 2026-12-19T18:17:23Z
+verified: 2026-12-19T18:26:56Z
 ---
 
 # Установка и обновление: install.sh
@@ -96,8 +96,10 @@ Transcript Claude Code сервер читает через том compose (см
    дальше со строкой «ВНИМАНИЕ: голос не скачан (<причина>)…»: голос скачивается в один щелчок в плеере — настройки,
    «Голоса в каталоге», «Скачать» ([окно](../modules/window-and-view.md)). Голос, который есть или скачан, — id его
    папки (у скачанного — id каталога, например `sherpa-onnx-supertonic-3-tts-int8-2026-05-11`) — вписывается в `voice`
-   [настроек плеера](../modules/settings-and-runtime.md) (`PlayerSettings.import_voice`), только если `voice` там ещё
-   нет: выбор пользователя остаётся; строка «голос плеера: <голос>».
+   [настроек плеера](../modules/settings-and-runtime.md) (`PlayerSettings.import_voice`) вместе с говорящим и скоростью
+   активной [персоны claude-tts](../integrations/claude-code-tts.md) (`~/.claude-tts/config.json`, если есть; голос
+   персоны не берётся), только если `voice` там ещё нет: выбор пользователя остаётся. Плеер ещё не запускался, поэтому
+   его собственный перенос персоны голос в файле уже застал бы. Строка «голос плеера: <голос>, говорящий …, скорость …».
 6. Ссылка `~/.local/bin/tts-player` на `bin/tts-player`. Ссылка `~/.local/bin/tts-player-hook`, ведущая в этот клон,
    убирается: скрипта прежнего хука в клоне нет.
 7. Хуки прежнего плеера: `tts_player.claude_settings --remove` убирает из `~/.claude/settings.json` хуки

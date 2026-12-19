@@ -9,7 +9,7 @@ sources:
   - resource: ../../../tts_player/instance.py
   - resource: ../../../tts_player/background.py
   - resource: ../../../tts_player/atomic_json.py
-verified: 2026-12-19T18:17:34Z
+verified: 2026-12-19T18:26:56Z
 ---
 
 # Настройки и служебные модули
@@ -27,9 +27,10 @@ verified: 2026-12-19T18:17:34Z
 - `voice` = `supertonic-3`, `speaker` = 3 (целое ≥ 0), `lang` = `ru`, `speed` = 1.7 (0.5–4.0) — голос озвучки,
   `speech_voice` собирает их в `SpeechVoice`; `voice` по умолчанию — только когда в файле его нет: [install.sh
   client](../install/install-script.md#роль-client) вписывает id скачанного голоса (например
-  `sherpa-onnx-supertonic-3-tts-int8-2026-05-11`), первый запуск плеера без голоса в файле переносит голос [персоны
-  claude-tts](../integrations/claude-code-tts.md); `import_voice` пишет переданные значения, только если `voice` в файле
-  нет;
+  `sherpa-onnx-supertonic-3-tts-int8-2026-05-11`) с говорящим и скоростью [персоны
+  claude-tts](../integrations/claude-code-tts.md), первый запуск плеера без голоса в файле переносит голос персоны, а
+  скачанный в окне голос становится голосом плеера, если голоса настроек нет в сервисе ([окно](window-and-view.md));
+  `import_voice` пишет переданные значения, только если `voice` в файле нет;
 - `servers` = `["http://127.0.0.1:8737"]` — адреса серверов сообщений, каждый `http://хост:порт`, список может быть
   пуст; плеер передаёт их [источнику серверов](server-feed.md) при старте и в `apply_prefs`;
 - `text_cache_count` = 500 и `text_cache_days` = 30, `audio_cache_count` = 200 и `audio_cache_days` = 7 — сколько
@@ -37,8 +38,9 @@ verified: 2026-12-19T18:17:34Z
 
 `load` не бросает: на порче возвращает значения по умолчанию и пишет предупреждение; лишние ключи игнорируются (и
 `listen_host`, `listen_port` старых файлов: адреса API плеера в настройках нет, `save` их не пишет). `save` пишет файл.
-`import_voice(persona)` — первый запуск: голоса в файле нет — годные голос, говорящий и скорость активной персоны
-claude-tts (`persona_voice`) записываются в файл. Экран настроек — в [окне](window-and-view.md).
+`import_voice(voice)` — голоса в файле нет — годные голос, говорящий и скорость записываются в файл: при первом запуске
+плеера — активной персоны claude-tts (`persona_voice`), у install.sh client — id установленного голоса с говорящим и
+скоростью персоны. Экран настроек — в [окне](window-and-view.md).
 
 ## SettingsError
 

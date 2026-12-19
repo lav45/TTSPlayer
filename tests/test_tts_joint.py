@@ -22,12 +22,14 @@ JOINT_VOICE_ENV = "TTS_JOINT_VOICE"  # папка голоса для стыка
 
 def joint_voice(environ: Mapping[str, str] = os.environ, home: Path = Path.home()) -> Path:
     """Папка голоса Supertonic 3, которую команда стыка копирует в папку голосов сервиса: TTS_JOINT_VOICE; иначе папка
-    с supertonic-3 в имени из папки голосов install.sh client (${XDG_DATA_HOME:-~/.local/share}/tts/voices); иначе
-    модель прежней установки claude-tts (~/.claude-tts/sherpa-models/supertonic-3)."""
+    с supertonic-3 в имени, tts.json и voice.bin (так голос опознаёт TTS сервис) из папки голосов install.sh client
+    (${XDG_DATA_HOME:-~/.local/share}/tts/voices); иначе модель прежней установки claude-tts
+    (~/.claude-tts/sherpa-models/supertonic-3)."""
     if environ.get(JOINT_VOICE_ENV):
         return Path(environ[JOINT_VOICE_ENV])
     voices = Path(environ.get("XDG_DATA_HOME") or home / ".local" / "share") / "tts" / "voices"
-    found = sorted(path for path in voices.glob("*supertonic-3*") if (path / "tts.json").is_file())
+    found = sorted(path for path in voices.glob("*supertonic-3*")
+                   if (path / "tts.json").is_file() and (path / "voice.bin").is_file())
     return found[0] if found else home / ".claude-tts" / "sherpa-models" / "supertonic-3"
 
 
@@ -86,7 +88,6 @@ def github_reachable() -> bool:
         return False
 
 
-
 class JointVoiceTest(unittest.TestCase):
     """Откуда команда стыка берёт голос (без сервиса, не пропускается)."""
 
@@ -95,10 +96,11 @@ class JointVoiceTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
 
-    def voice_in_new_folder(self, name: str) -> Path:
+    def voice_in_new_folder(self, name: str, files: tuple[str, ...] = ("tts.json", "voice.bin")) -> Path:
         voice = self.home / ".local" / "share" / "tts" / "voices" / name
         voice.mkdir(parents=True)
-        (voice / "tts.json").write_text("{}")
+        for name in files:
+            (voice / name).write_text("x")
         return voice
 
     def test_env_wins(self) -> None:
@@ -110,15 +112,23 @@ class JointVoiceTest(unittest.TestCase):
         self.voice_in_new_folder("other")
         self.assertEqual(voice, joint_voice({}, self.home))
 
+    def test_folder_without_voice_bin_is_not_a_voice(self) -> None:
+        """Голос — папка с tts.json и voice.bin, как его опознаёт TTS сервис."""
+        self.voice_in_new_folder("sherpa-onnx-supertonic-3-a", ("tts.json",))
+        voice = self.voice_in_new_folder("sherpa-onnx-supertonic-3-b")
+        self.assertEqual(voice, joint_voice({}, self.home))
+
     def test_xdg_data_home_moves_new_folder(self) -> None:
         data = self.home / "data"
         voice = data / "tts" / "voices" / "supertonic-3"
         voice.mkdir(parents=True)
         (voice / "tts.json").write_text("{}")
+        (voice / "voice.bin").write_text("x")
         self.assertEqual(voice, joint_voice({"XDG_DATA_HOME": str(data)}, self.home))
 
     def test_old_claude_tts_model_is_last(self) -> None:
         self.assertEqual(self.home / ".claude-tts" / "sherpa-models" / "supertonic-3", joint_voice({}, self.home))
+
 
 @unittest.skipUnless(SERVICE_URL, SKIP_REASON)
 class TtsJointTest(unittest.TestCase):

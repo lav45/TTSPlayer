@@ -284,13 +284,20 @@ print(next((voice["id"] for voice in json.load(sys.stdin) if "supertonic-3" in v
     echo "голос $id — в $voices"
 }
 
-# Голос $1 — в настройки плеера, если голоса там ещё нет (выбор пользователя остаётся); печатает голос настроек.
+# Голос $1 — в настройки плеера, если голоса там ещё нет (выбор пользователя остаётся), вместе с говорящим и скоростью
+# активной персоны claude-tts (~/.claude-tts/config.json, если есть): установщик пишет голос до первого запуска плеера,
+# и перенос персоны при запуске голос в файле уже застал бы. Голос персоны не берётся — в сервисе голос $1. Печатает
+# голос настроек.
 player_voice() {
     PYTHONPATH="$REPO" "$PYTHON" -c 'import os, sys
+from pathlib import Path
+from tts_player.claude_tts_config import persona_voice
 from tts_player.player_settings import PlayerSettings
 settings = PlayerSettings(PlayerSettings.default_path(os.environ))
-settings.import_voice({"voice": sys.argv[1]})
-print("голос плеера:", settings.load().voice)' "$1"
+persona = persona_voice(Path.home() / ".claude-tts" / "config.json")
+settings.import_voice({**persona, "voice": sys.argv[1]})
+prefs = settings.load()
+print(f"голос плеера: {prefs.voice}, говорящий {prefs.speaker}, скорость {prefs.speed:g}")' "$1"
 }
 
 # Демон прежней установки claude-tts (его pid — в ~/.claude-tts/daemon.pid) жив — остановить: плеер его больше не зовёт.

@@ -5,7 +5,16 @@
 #   tts-service-service build — docker compose build: образ из текущего кода
 set -euo pipefail
 
-cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.."
+# Настоящий путь скрипта без readlink -f (в macOS до 12.3 его нет): ссылки раскрываются по одной.
+script="${BASH_SOURCE[0]}"
+while [ -L "$script" ]; do
+    target="$(readlink "$script")"
+    case "$target" in
+        /*) script="$target" ;;
+        *) script="$(dirname "$script")/$target" ;;
+    esac
+done
+cd "$(dirname "$script")/.."
 
 case "${1-}" in
     start)
