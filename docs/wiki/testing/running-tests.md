@@ -1,10 +1,11 @@
 ---
 type: Testing
 title: "Запуск тестов и общие заглушки"
-description: "Команда запуска, окружение GIO без GVfs, общие заглушки API плеера и MPRIS"
+description: "Команда запуска, окружение GIO без GVfs, общие заглушки источника серверов, API плеера и MPRIS"
 sources:
   - resource: ../../../tests/__init__.py
   - resource: ../../../tests/test_tests_env.py
+  - resource: ../../../tests/fake_feed.py
   - resource: ../../../tests/fake_player_api.py
   - resource: ../../../tests/mpris_fake.py
   - resource: ../../../tests/server_joint.py
@@ -12,7 +13,7 @@ sources:
   - resource: ../../../tests/test_hook_joint.py
   - resource: ../../../tests/test_paging_joint.py
   - resource: ../../../tests/test_tts_joint.py
-verified: 2026-12-19T15:42:44Z
+verified: 2026-12-19T17:08:34Z
 ---
 
 # Запуск тестов и общие заглушки
@@ -36,12 +37,16 @@ python3 -m unittest discover -s tests
 
 ## Общие заглушки
 
+- `fake_feed.py` — `FakeFeed`: заглушка [источника серверов](../modules/server-feed.md) для ядра
+  (`Player(feed=FakeFeed)`). Запоминает `older`, `set_servers`, `stop`, файл курсоров; `fetch_text` ждёт `deliver()`
+  теста — ответ текстом из `texts` по (сервер, сессия, номер), нет его — `None`. Используют `test_player`,
+  `test_text_speaker`.
 - `fake_player_api.py` — `FakePlayerApi`: настоящий `ApiServer` над настоящим списком сессий (`Sessions` во временном
-  файле) и `SentenceStore` во временном каталоге. Задачи, предложения и вызовы плеера (`add`, `remove`, `clear`,
-  `select`) запоминаются; вызовы идут прямо в потоке сервера, без цикла GLib. `start()` слушает порт, `stop()`
-  останавливает, `free_port()` даёт порт, который никто не слушает (для «плеер не запущен»). Используют тесты клиентов
-  API: `test_daemon_interception`, `test_player_hook`, `test_session_command`, `test_sink_command`, `test_player_e2e`
-  (только `free_port`).
+  файле, сессии старого входа — под условным сервером `api`, `ApiSessions`) и `SentenceStore` во временном каталоге.
+  Задачи, предложения и вызовы плеера (`add`, `remove`, `clear`, `select`) запоминаются; вызовы идут прямо в потоке
+  сервера, без цикла GLib. `start()` слушает порт, `stop()` останавливает, `free_port()` даёт порт, который никто не
+  слушает (для «плеер не запущен»). Используют тесты клиентов API: `test_daemon_interception`, `test_player_hook`,
+  `test_session_command`, `test_sink_command`.
 - `mpris_fake.py` — `FakeBus` (своя шина `Gio.TestDBus` на каждый тест; `address` — для `DBUS_SESSION_BUS_ADDRESS`
   процесса плеера) и `FakePlayer` (MPRIS-плеер `org.mpris.MediaPlayer2.<имя>`: отвечает на `Get(PlaybackStatus)`,
   `Pause`, `Play`, шлёт `PropertiesChanged`, пишет вызовы в `calls`). Режимы: `ANSWER`, `ERROR` (ошибка D-Bus), `SILENT`

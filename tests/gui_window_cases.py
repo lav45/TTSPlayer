@@ -41,12 +41,13 @@ if not Gtk.init_check(None)[0]:
     raise RuntimeError("Gtk.init_check: дисплей недоступен")
 
 
-SESSIONS = [Session("1dd2b064-b8fd-4c1e-9a77-000000000001", "TTSReader"),
-            Session("abcdef12-0000-4000-8000-000000000002", "")]
+SESSIONS = [Session("http://127.0.0.1:8737", "1dd2b064-b8fd-4c1e-9a77-000000000001", "TTSReader"),
+            Session("http://127.0.0.1:8737", "abcdef12-0000-4000-8000-000000000002", "")]
 
 
 def message(task: str) -> Message:
-    return Message("s", task_ids={task}, received_at=1_700_000_000.0, project="p")
+    return Message("http://127.0.0.1:8737", "s", 1, task_ids={task}, received_at=1_700_000_000.0,
+                   project="p")
 
 
 def state(status: str, current: Message | None, messages: list[Message],
@@ -305,7 +306,7 @@ class PlayerWindowTest(unittest.TestCase):
                    messages: list[Message] | None = None, position_s: float = 3.0) -> PlayerState:
         messages = [self.a, self.b, self.c] if messages is None else messages
         return state(status, current, messages, position_s, sessions=SESSIONS,
-                     active=SESSIONS[0].id)
+                     active=SESSIONS[0].key)
 
     def test_play_pause_button_calls_player(self) -> None:
         self.player.calls.clear()
@@ -373,7 +374,7 @@ class PlayerWindowTest(unittest.TestCase):
         self.click(self.session_link(4))
         self.player.calls.clear()
         self.window.remove_dialog.get_widget_for_response(Gtk.ResponseType.ACCEPT).clicked()
-        self.assertEqual([("remove_session", SESSIONS[1].id)], self.player.calls)
+        self.assertEqual([("remove_session", SESSIONS[1].key)], self.player.calls)
         self.assertIsNone(self.window.remove_dialog)
 
     def test_remove_cancelled_or_closed_keeps_session(self) -> None:
@@ -434,7 +435,7 @@ class PlayerWindowTest(unittest.TestCase):
     def test_closed_folder_click_opens_its_session(self) -> None:
         self.player.calls.clear()
         self.window.tree.get_row_at_index(4).activate()
-        self.assertEqual([("select_session", SESSIONS[1].id)], self.player.calls)
+        self.assertEqual([("select_session", SESSIONS[1].key)], self.player.calls)
 
     def row_y(self, index: int) -> int:
         allocation = self.window.tree.get_row_at_index(index).get_allocation()
@@ -482,7 +483,7 @@ class PlayerWindowTest(unittest.TestCase):
         self.drag(self.row_y(4), self.row_y(4) + 2)
         self.assertEqual([0, 1, 2, 3, 4], self.visible_rows())
         self.release(self.row_y(4) + 2)
-        self.assertEqual([("select_session", SESSIONS[1].id)], self.player.calls)
+        self.assertEqual([("select_session", SESSIONS[1].key)], self.player.calls)
 
     def test_taken_folder_leaves_list_bar_shows_place_and_release_moves_it(self) -> None:
         """Закрытую SESSIONS[1] (строка 4) ведут к верхнему краю открытой папки (строка 0): она
@@ -493,7 +494,7 @@ class PlayerWindowTest(unittest.TestCase):
         self.assertEqual([0, 1, 2, 3], self.visible_rows())
         self.assertEqual([(0, {"drop-above"})], self.drop_classes())
         self.release(top)
-        self.assertEqual([("move_session", SESSIONS[1].id, 0)], self.player.calls)
+        self.assertEqual([("move_session", SESSIONS[1].key, 0)], self.player.calls)
         self.assertEqual(([0, 1, 2, 3, 4], []), (self.visible_rows(), self.drop_classes()))
 
     def test_open_folder_leaves_with_tracks_and_goes_below_last(self) -> None:
@@ -502,7 +503,7 @@ class PlayerWindowTest(unittest.TestCase):
         self.assertEqual([4], self.visible_rows())
         self.assertEqual([(4, {"drop-below"})], self.drop_classes())
         self.release(100000)
-        self.assertEqual([("move_session", SESSIONS[0].id, 1)], self.player.calls)
+        self.assertEqual([("move_session", SESSIONS[0].key, 1)], self.player.calls)
 
     def test_escape_cancels_drag(self) -> None:
         self.shown()
@@ -588,7 +589,7 @@ class PlayerWindowTest(unittest.TestCase):
 
     def test_rebuild_after_opening_other_folder_focuses_it(self) -> None:
         self.focus_row(4)
-        self.player.change(state("idle", None, [], sessions=SESSIONS, active=SESSIONS[1].id))
+        self.player.change(state("idle", None, [], sessions=SESSIONS, active=SESSIONS[1].key))
         flush()
         self.assertEqual(1, self.focused_index())
 

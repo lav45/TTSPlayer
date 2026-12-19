@@ -8,7 +8,16 @@ from pathlib import Path
 from unittest import mock
 
 from tts_player.model import Message, Sentence
-from tts_player.queue import MessageQueue, QueueSnapshot, TaskOrder
+from tts_player.queue import MessageQueue, QueueSnapshot, TaskOrder, expired
+
+SERVER = "http://127.0.0.1:8737"
+DAY = 86400.0
+_numbers = iter(range(1, 1_000_000))
+
+
+def new_message(session: str = "s1", number: int | None = None, **fields) -> Message:
+    """Сообщение сессии session сервера SERVER; номер — следующий по порядку, если не задан."""
+    return Message(SERVER, session, next(_numbers) if number is None else number, **fields)
 
 
 class MessageQueueTest(unittest.TestCase):
@@ -20,8 +29,8 @@ class MessageQueueTest(unittest.TestCase):
 
     def message(self, task="t1", session="s1"):
         """Сообщение задачи хука, отправленное демону с id task."""
-        message = Message(session)
-        self.queue.append(message)
+        message = new_message(session)
+        self.queue.insert(message)
         self.queue.link(message, task)
         return message
 
@@ -103,8 +112,8 @@ class MessageQueueTest(unittest.TestCase):
         self.assertEqual("t2", self.queue.task_of(message))
 
     def test_task_of_message_without_tasks_is_none(self):
-        message = Message("s1", sent=False)
-        self.queue.append(message)
+        message = new_message("s1", sent=False)
+        self.queue.insert(message)
         self.assertIsNone(self.queue.task_of(message))
 
     def test_unknown_task_sentence_is_deleted_with_warning(self):
@@ -188,8 +197,8 @@ class MessageQueueTest(unittest.TestCase):
 
     def test_not_sent_message_is_complete(self):
         """Задача не ушла в демон: ждать нечего."""
-        message = Message("s1", sent=False)
-        self.queue.append(message)
+        message = new_message("s1", sent=False)
+        self.queue.insert(message)
         self.assertTrue(self.queue.is_complete(message))
 
     def test_is_complete_when_last_task_covers_all_indices(self):
@@ -381,8 +390,8 @@ class MessageQueueTest(unittest.TestCase):
 
     def deferred(self, text="отложено"):
         """Отложенное сообщение: только текст, ни задачи, ни файлов."""
-        message = Message("s1", text=text, sent=False, deferred=True)
-        self.queue.append(message)
+        message = new_message("s1", text=text, sent=False, deferred=True)
+        self.queue.insert(message)
         return message
 
     def test_trim_keeps_last_tail_messages_of_any_kind(self):
@@ -496,7 +505,7 @@ class MessageQueueTest(unittest.TestCase):
         self.assertNotIn("t1", self.tasks())
 
     def test_messages_with_same_fields_are_different_messages(self):
-        self.assertNotEqual(Message("s1"), Message("s1"))
+        self.assertNotEqual(new_message("s1"), new_message("s1"))
 
     def test_clear_deletes_all_files_and_forgets(self):
         sentences = [self.add(n, task=f"t{n}") for n in range(1, 4)]
@@ -533,6 +542,85 @@ class MessageQueueTest(unittest.TestCase):
 
 
 
+class ServerMessagesTest(unittest.TestCase):
+    """Сообщения сервера: место по номеру, листание назад сверх tail, кэш текста и озвучки."""
+
+    setUp = MessageQueueTest.setUp
+    message = MessageQueueTest.message
+    sentence = MessageQueueTest.sentence
+    add = MessageQueueTest.add
+
+    def numbers(self):
+        return [m.number for m in self.queue.messages]
+
+    def test_insert_places_message_by_number(self):
+        for number in (5, 9, 7, 1):
+            self.queue.insert(new_message(number=number))
+        self.assertEqual([1, 5, 7, 9], self.numbers())
+
+    def test_has_number(self):
+        self.queue.insert(new_message(number=4))
+        self.assertTrue(self.queue.has_number(4))
+        self.assertFalse(self.queue.has_number(5))
+
+    def test_paged_messages_stay_beyond_tail(self):
+        """Листание назад (paged) добавляет места сверх tail: страница не срезается сразу."""
+        self.queue.tail = 2
+        for number in range(1, 6):
+            self.queue.insert(new_message(number=number))
+        self.queue.paged = 3
+        self.queue.trim()
+        self.assertEqual([1, 2, 3, 4, 5], self.numbers())
+        self.queue.paged = 1
+        self.queue.trim()
+        self.assertEqual([3, 4, 5], self.numbers())
+
+    def test_paged_messages_stay_behind_current(self):
+        self.queue.tail = 1
+        for number in range(1, 6):
+            self.queue.insert(new_message(number=number))
+        current = self.queue.messages[3]
+        self.queue.paged = 1
+        self.queue.trim_behind(current)
+        self.assertEqual([2, 3, 4, 5], self.numbers())
+
+    def test_forget_text_drops_text_and_split(self):
+        message = new_message(text="Раз. Два.", speech=["Раз.", "Два."])
+        self.queue.insert(message)
+        self.queue.forget_text(message)
+        self.assertEqual((None, None), (message.text, message.speech))
+
+    def test_uncache_audio_deletes_files_and_defers_voicing(self):
+        """Озвучка убрана по сроку: при начале проигрывания сообщение озвучится заново, автопереход
+        его не пропустит."""
+        sentence = self.add(1, task="t1")
+        message, = self.queue.messages
+        self.queue.uncache_audio(message)
+        self.assertFalse(sentence.path.exists())
+        self.assertEqual(([], True, False), (message.sentences, message.deferred, message.sent))
+
+
+class ExpiredTest(unittest.TestCase):
+    """Сверх keep самых новых или старше days дней — вне кэша; без времени — по количеству."""
+    NOW = 100 * DAY
+
+    def messages(self, *ages_days):
+        return [new_message(received_at=None if age is None else self.NOW - age * DAY) for age in ages_days]
+
+    def test_beyond_count_newest_first(self):
+        old, middle, new = self.messages(3, 2, 1)
+        self.assertEqual([old], expired([middle, old, new], keep=2, days=30, now=self.NOW))
+
+    def test_older_than_days(self):
+        old, new = self.messages(8, 6)
+        self.assertEqual([old], expired([old, new], keep=200, days=7, now=self.NOW))
+
+    def test_without_time_counts_only_by_number(self):
+        unknown, new = self.messages(None, 1)
+        self.assertEqual([], expired([unknown, new], keep=2, days=7, now=self.NOW))
+        self.assertEqual([unknown], expired([unknown, new], keep=1, days=7, now=self.NOW))
+
+
 class SnapshotTest(unittest.TestCase):
     """Выход и старт плеера: release() отдаёт снимок очереди, restore() его принимает."""
 
@@ -542,17 +630,18 @@ class SnapshotTest(unittest.TestCase):
     add = MessageQueueTest.add
     tasks = MessageQueueTest.tasks
 
-    def test_release_keeps_unheard_files_and_deletes_heard(self):
+    def test_release_keeps_unheard_with_files_and_leaves_heard_out(self):
+        """Прослушанное убрано из кэша: в снимок не входит, его файлы удалены."""
         heard = self.add(1, task="t1")
         unheard = self.add(2, task="t2")
         first, second = self.queue.messages
         self.queue.start(first)
+        self.queue.start(second)
         self.queue.mark_heard(first)
         snapshot = self.queue.release()
-        self.assertEqual([first, second], snapshot.messages)
-        self.assertEqual([first], snapshot.started)
+        self.assertEqual([second], snapshot.messages)
+        self.assertEqual([second], snapshot.started)
         self.assertFalse(heard.path.exists())
-        self.assertEqual([], first.sentences)
         self.assertTrue(unheard.path.exists())
         self.assertEqual([unheard], second.sentences)
         self.assertEqual([], self.queue.messages)
@@ -577,34 +666,20 @@ class SnapshotTest(unittest.TestCase):
         late = self.sentence(9, task="t3", index=1)
         queue.add(late)
         self.assertEqual(2, len(third.sentences))
-        fresh = Message("s1")
-        queue.append(fresh)
+        fresh = new_message("s1")
+        queue.insert(fresh)
         queue.link(fresh, "t4")
         self.assertEqual("t4", queue.task_of(fresh))
         self.assertFalse(queue.is_complete(third))
         queue.add(self.sentence(10, task="t4"))
         self.assertTrue(queue.is_complete(third))
 
-    def test_restore_defers_heard_without_sound(self):
-        """Звук прослушанного удалён при выходе: в новом запуске его текст демону не отдавался."""
-        self.add(1, task="t1")
-        first, = self.queue.messages
-        first.text = "текст"
-        first.speech = ["Раз."]
-        first.pieces = {"t1": 0}
-        self.queue.mark_heard(first)
-        snapshot = self.queue.release()
-        queue = MessageQueue(tail=5, order=TaskOrder())
-        queue.restore(snapshot)
-        self.assertEqual((True, True, False, {}, set()),
-                         (first.deferred, first.heard, first.sent, first.pieces, first.task_ids))
-
     def test_restore_goes_before_messages_already_queued(self):
         self.add(1, task="t1")
         snapshot = self.queue.release()
         queue = MessageQueue(tail=5, order=TaskOrder())
-        newer = Message("s1")
-        queue.append(newer)
+        newer = new_message("s1")
+        queue.insert(newer)
         queue.link(newer, "t9")
         queue.restore(snapshot)
         self.assertEqual(["t1", "t9"], [queue.task_of(m) for m in queue.messages])
@@ -629,8 +704,8 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(({}, 2), (snapshot.task_order, snapshot.delivered))
         queue = MessageQueue(tail=5, order=TaskOrder())
         queue.restore(snapshot)
-        fresh = Message("s1")
-        queue.append(fresh)
+        fresh = new_message("s1")
+        queue.insert(fresh)
         queue.link(fresh, "t3")
         queue.add(self.sentence(3, task="t3"))
         self.assertFalse(queue.is_complete(fresh))
@@ -709,8 +784,8 @@ class SharedTaskOrderTest(unittest.TestCase):
         self.queue_b = MessageQueue(tail=5, order=self.order)
 
     def message(self, queue, task, session):
-        message = Message(session)
-        queue.append(message)
+        message = new_message(session)
+        queue.insert(message)
         queue.link(message, task)
         return message
 
@@ -771,8 +846,8 @@ class LengthTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.dir = Path(self._tmp.name)
         self.queue = MessageQueue(tail=5, order=TaskOrder())
-        self.message = Message("s1")
-        self.queue.append(self.message)
+        self.message = new_message("s1")
+        self.queue.insert(self.message)
         self.queue.link(self.message, "t1")
 
     def add(self, recv_ns, seconds, index=0):
@@ -792,6 +867,14 @@ class LengthTest(unittest.TestCase):
         with self.assertLogs("tts_player.queue", logging.WARNING):
             self.assertEqual(0, self.queue.length(self.message))
         self.assertEqual(0, self.queue.offset_of(self.message, sentence))
+
+    def test_wav_header_with_broken_chunks_counts_zero_with_warning(self):
+        """Заголовок RIFF/WAVE цел (его проверяет TtsClient), куски за ним — нет: wave бросает
+        RuntimeError при пропуске куска."""
+        sentence = self.add(1_000_000_000, 1.0)
+        sentence.path.write_bytes(b"RIFF\x24\x00\x00\x00WAVE" + b"not a wav at all")
+        with self.assertLogs("tts_player.queue", logging.WARNING):
+            self.assertEqual(0, self.queue.length(self.message))
 
     def test_locate_maps_into_sentence(self):
         self.add(1_000_000_000, 1.0, index=0)

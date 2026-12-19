@@ -7,7 +7,8 @@
 Каталог состояния — tts_player.runtime_dir: $XDG_RUNTIME_DIR, на macOS $TMPDIR.
 Синтез — TTS сервис (К5) по адресу tts_url настроек плеера (читается при старте), голос — из них
 же; первый запуск без голоса в настройках берёт его из активной персоны claude-tts
-(--tts-config-dir).
+(--tts-config-dir). Сессии и сообщения — с серверов из настроек (servers): источник ServerFeed
+(К3 и К6), ядро — его FeedPort.
 Без --no-gui — Gtk.main, значок в трее и окно (tts_player.window) с экраном «Озвучка текста»
 (tts_player.text_speaker); нет графической сессии — выход 1. С --no-gui — GLib.MainLoop без Gtk
 и XApp (e2e).
@@ -46,6 +47,7 @@ from tts_player.runtime_dir import (  # noqa: E402
     MISSING, player_log_path, runtime_dir)
 from tts_player.sentence_splitter import SentenceSplitter  # noqa: E402
 from tts_player.sentence_store import SentenceStore  # noqa: E402
+from tts_player.server_feed import ServerFeed  # noqa: E402
 from tts_player.sessions import Sessions, sessions_path  # noqa: E402
 from tts_player import session_command  # noqa: E402
 from tts_player.synthesizer import Synthesizer  # noqa: E402
@@ -137,14 +139,12 @@ def main(argv: list[str] | None = None) -> int:
             watch.start()
         player = Player(runtime, args.audio_sink, pause,
                         synthesizer=synthesizer, sessions=sessions,
+                        # источник серверов: вызовы ядра — в главном цикле; остановит Player.shutdown
+                        feed=lambda port, cursor_file: ServerFeed(list(loaded_prefs.servers), port,
+                                                                  cursor_file),
                         splitter=SentenceSplitter(),  # остановит Player.shutdown
                         output=output, dictation=gate)
         player.apply_prefs(loaded_prefs)  # до start(): восстановленное режется по настройкам
-        try:
-            player.listen(loaded_prefs.listen_host, loaded_prefs.listen_port)
-        except SettingsError as e:
-            # API — единственный вход плеера: без него хуки, демон и клиенты до плеера не дойдут
-            logging.error("api: %s — плеер ничего не получит, пока адрес не исправят в настройках", e)
         if args.no_gui:
             loop = GLib.MainLoop()
             run(player, loop.run, loop.quit)

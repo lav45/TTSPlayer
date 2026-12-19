@@ -7,7 +7,37 @@ from pathlib import Path
 
 from tts_player.api_server import ApiServer
 from tts_player.sentence_store import SentenceStore
-from tts_player.sessions import Sessions
+from tts_player.sessions import SessionKey, Sessions
+
+API = "api"  # сессии старого входа — без сервера: один условный адрес на всех
+
+
+class ApiSessions:
+    """Список сессий старого входа по session_id: Sessions с одним условным сервером API."""
+
+    def __init__(self, path: Path) -> None:
+        self._sessions = Sessions(path)
+
+    @property
+    def active(self) -> str | None:
+        active = self._sessions.active
+        return None if active is None else active.id
+
+    @property
+    def sessions(self):
+        return self._sessions.sessions
+
+    def has(self, session_id: str) -> bool:
+        return self._sessions.has(SessionKey(API, session_id))
+
+    def add(self, session_id: str, cwd: str) -> bool:
+        return self._sessions.add(SessionKey(API, session_id), cwd)
+
+    def remove(self, session_id: str) -> bool:
+        return self._sessions.remove(SessionKey(API, session_id))
+
+    def select(self, session_id: str) -> bool:
+        return self._sessions.select(SessionKey(API, session_id))
 
 
 def free_port() -> int:
@@ -19,7 +49,7 @@ def free_port() -> int:
 
 class FakePlayer:
     def __init__(self, sessions_file: Path) -> None:
-        self.sessions = Sessions(sessions_file)
+        self.sessions = ApiSessions(sessions_file)
         self.calls: list[tuple] = []
         self.tasks: list = []
         self.sentences: list = []

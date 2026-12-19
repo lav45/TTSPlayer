@@ -1,9 +1,10 @@
 """Сообщения между запусками плеера: $XDG_RUNTIME_DIR/tts-player/messages.json.
 
-Пишет Player.shutdown (снимки очередей всех сессий одним снимком, MessageQueue.release),
-читает Player.start до приёма через API и раскладывает сообщения по очередям сессий по
-их session_id; файл живёт от выхода до следующего старта. Текст и кэш временные:
-перезапуск плеера их сохраняет, выход из сеанса ($XDG_RUNTIME_DIR) — нет."""
+Пишет Player.shutdown (снимки очередей всех сессий одним снимком, MessageQueue.release, и номера
+прослушанных сообщений каждого сервера), читает Player.start до первых вызовов источника серверов и
+раскладывает сообщения по очередям сессий по их (server, session_id); файл живёт от выхода до
+следующего старта. Текст и кэш временные: перезапуск плеера их сохраняет, выход из сеанса
+($XDG_RUNTIME_DIR) — нет. Файл до серверов (version 1, сообщения демона) не переносится."""
 import json
 import logging
 from pathlib import Path
@@ -15,7 +16,7 @@ from tts_player.queue import QueueSnapshot
 
 log = logging.getLogger("tts_player.saved_messages")
 
-VERSION = 1
+VERSION = 2
 
 
 class SavedMessages:
@@ -25,11 +26,13 @@ class SavedMessages:
         self._path = path
         self._store = store
 
-    def save(self, snapshot: QueueSnapshot) -> None:
-        """Атомарная запись; сбой — WARNING (файлы в store/ следующий старт удалит)."""
+    def save(self, snapshot: QueueSnapshot, heard: dict[str, set[int]]) -> None:
+        """Атомарная запись снимка и номеров прослушанных сообщений по адресу сервера; сбой — WARNING
+        (файлы в store/ следующий старт удалит)."""
         started = [snapshot.messages.index(m) for m in snapshot.started]
         data = {
             "version": VERSION,
+            "heard": {server: sorted(numbers) for server, numbers in heard.items()},
             "task_order": snapshot.task_order,
             "delivered": snapshot.delivered,
             "messages": [self._to_dict(m, i in started) for i, m in enumerate(snapshot.messages)],
@@ -39,24 +42,38 @@ class SavedMessages:
         except OSError as error:
             log.warning("сообщения не сохранены в %s: %s", self._path, error)
 
-    def load(self) -> QueueSnapshot:
-        """Снимок прошлого запуска; файл удаляется. Нет файла — пустой снимок; битый —
-        WARNING и пустой снимок. Пропавшие файлы предложений выпадают."""
+    def load(self) -> tuple[QueueSnapshot, dict[str, set[int]]]:
+        """(снимок, номера прослушанных по серверу) прошлого запуска; файл удаляется. Нет файла —
+        пусто; файл до серверов — пусто и строка INFO; битый — WARNING и пусто. Пропавшие файлы
+        предложений выпадают."""
+        empty = QueueSnapshot([], [], {}, 0), {}
         try:
             text = self._path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return QueueSnapshot([], [], {}, 0)
+            return empty
         except OSError as error:
             log.warning("сообщения прошлого запуска не прочитаны из %s: %s", self._path, error)
-            return QueueSnapshot([], [], {}, 0)
+            return empty
         finally:
             self._path.unlink(missing_ok=True)
         try:
-            return self._snapshot(json.loads(text))
+            data = json.loads(text)
+            if data.get("version") != VERSION:
+                log.info("%s прежнего вида (version %r, до серверов): сообщения не переносятся",
+                         self._path, data.get("version"))
+                return empty
+            return self._snapshot(data), self._heard(data["heard"])
         except (ValueError, TypeError, KeyError, AttributeError) as error:
             log.warning("%s битый (%r), сообщения прошлого запуска не восстановлены",
                         self._path, error)
-            return QueueSnapshot([], [], {}, 0)
+            return empty
+
+    @classmethod
+    def _heard(cls, value) -> dict[str, set[int]]:
+        if not isinstance(value, dict):
+            raise TypeError(f"ожидался словарь: {value!r}")
+        return {cls._text(server): {cls._count(number) for number in numbers}
+                for server, numbers in value.items()}
 
     def _snapshot(self, data: dict) -> QueueSnapshot:
         messages: list[Message] = []
@@ -72,9 +89,12 @@ class SavedMessages:
     @staticmethod
     def _to_dict(message: Message, started: bool) -> dict:
         return {
+            "server": message.server,
             "session_id": message.session_id,
+            "number": message.number,
             "project": message.project,
             "text": message.text,
+            "no_text": message.no_text,
             "voice": None if message.voice is None else vars(message.voice),
             "task_ids": sorted(message.task_ids),
             "received_at": message.received_at,
@@ -88,26 +108,23 @@ class SavedMessages:
         }
 
     def _from_dict(self, item: dict) -> Message:
-        # ключи audio/created_at/duration_s файла до отказа от склейки демона не читаются:
-        # её копия в store/ без ссылки удаляется на старте, как любой лишний файл
         return Message(
+            server=self._text(item["server"]),
             session_id=self._text(item["session_id"]),
+            number=self._count(item["number"]),
             project=self._optional_text(item["project"]),
             text=self._optional_text(item["text"]),
-            # файл до TTS сервиса — persona и speed демона вместо voice: голос неизвестен,
-            # начало проигрывания переозвучит сообщение голосом настроек
-            voice=self._voice(item.get("voice")),
+            no_text=bool(item["no_text"]),
+            voice=self._voice(item["voice"]),
             task_ids={self._text(task_id) for task_id in item["task_ids"]},
             sentences=self._sentences(item["sentences"]),
             received_at=self._optional_number(item["received_at"]),
             sent=bool(item["sent"]),
             heard=bool(item["heard"]),
-            deferred=bool(item.get("deferred", False)),  # файл до сессий в плеере — без ключа
-            played_indices={self._count(index) for index in item.get("played_indices", [])},
-            # деление текста (speech) не хранится: его запросит Player.start; файл до текста по
-            # предложениям — без pieces; первое предложение, отданное заранее (head_task), —
-            # отданное предложение 0
-            pieces=self._pieces(item),
+            deferred=bool(item["deferred"]),
+            played_indices={self._count(index) for index in item["played_indices"]},
+            # деление текста (speech) не хранится: его запросит Player.start
+            pieces=self._pieces(item["pieces"]),
         )
 
     @classmethod
@@ -122,14 +139,10 @@ class SavedMessages:
         return SpeechVoice(cls._text(value["voice"]), cls._count(value["speaker"]),
                            cls._text(value["lang"]), speed)
 
-    def _pieces(self, item: dict) -> dict[str, int]:
-        if "pieces" in item:
-            pieces = item["pieces"]
-            if not isinstance(pieces, dict):
-                raise TypeError(f"ожидался словарь: {pieces!r}")
-            return {self._text(task_id): self._count(index) for task_id, index in pieces.items()}
-        head = self._optional_text(item.get("head_task"))
-        return {} if head is None else {head: 0}
+    def _pieces(self, pieces) -> dict[str, int]:
+        if not isinstance(pieces, dict):
+            raise TypeError(f"ожидался словарь: {pieces!r}")
+        return {self._text(task_id): self._count(index) for task_id, index in pieces.items()}
 
     def _sentences(self, names: list) -> list:
         sentences = []
@@ -154,7 +167,7 @@ class SavedMessages:
 
     @staticmethod
     def _count(value) -> int:
-        """Индекс или говорящий: целое ≥ 0."""
+        """Индекс, номер сообщения или говорящий: целое ≥ 0."""
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise TypeError(f"ожидалось целое ≥ 0: {value!r}")
         return value

@@ -15,6 +15,7 @@ import gi
 gi.require_version("GLib", "2.0")
 from gi.repository import GLib  # noqa: E402
 
+from tests.fake_feed import FakeFeed  # noqa: E402
 from tts_player.dictation_gate import DictationGate  # noqa: E402
 from tts_player.model import SpeechVoice  # noqa: E402
 from tts_player.player import Player  # noqa: E402
@@ -547,7 +548,7 @@ class TextSpeakerPauseTest(TextSpeakerCase):
         super().setUp()
         self.pause = FakePause()
         self.main = Player(self.runtime, "fakesink", pause=self.pause,
-                           sessions=Sessions(self.runtime / "sessions.json"),
+                           sessions=Sessions(self.runtime / "sessions.json"), feed=FakeFeed,
                            synthesizer=self.unused_synthesizer())
         self.main_down = False  # выход главного проверяет сам тест
         self.addCleanup(lambda: self.main_down or self.main.shutdown())
@@ -591,7 +592,7 @@ class TextSpeakerSharedDictationTest(TextSpeakerCase):
         self.pause = FakePause()
         self.gate = DictationGate()
         self.main = Player(self.runtime, "fakesink", pause=self.pause,
-                           sessions=Sessions(self.runtime / "sessions.json"),
+                           sessions=Sessions(self.runtime / "sessions.json"), feed=FakeFeed,
                            synthesizer=self.unused_synthesizer(),
                            dictation=self.gate)
         self.addCleanup(self.main.shutdown)

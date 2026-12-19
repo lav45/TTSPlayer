@@ -2,13 +2,18 @@
 кнопка автовоспроизведения ⏩ (autoplay: открываются ли новые сессии и ввод текста сами), пауза других проигрывателей на время речи (pause_others) и
 тишина до и после речи, пока они стоят (gap_ms), адрес и порт HTTP API плеера — его
 единственного входа (listen_host, listen_port; tts_player.api_server), адрес TTS сервиса
-(tts_url) и голос озвучки (voice, speaker, lang, speed — поля POST /synthesize, К5).
+(tts_url), голос озвучки (voice, speaker, lang, speed — поля POST /synthesize, К5), адреса серверов
+сообщений (servers: К3 и К6, tts_player.server_feed) и сроки кэша плеера — текста и озвучки, каждого
+по количеству сообщений и дням (text_cache_count, text_cache_days, audio_cache_count,
+audio_cache_days; решение плана К7: 500 и 30, 200 и 7).
 
 Файл $XDG_CONFIG_HOME/tts-player/settings.json (иначе ~/.config/tts-player/settings.json):
 {"tail": <целое 1-20>, "autoplay": <true|false>, "pause_others": <true|false>,
  "gap_ms": <целое 0-10000>, "listen_host": <строка>, "listen_port": <целое 1-65535>,
  "tts_url": "http://<хост>:<порт>", "voice": <строка>, "speaker": <целое ≥ 0>,
- "lang": <строка>, "speed": <число 0.5-4.0>}.
+ "lang": <строка>, "speed": <число 0.5-4.0>, "servers": ["http://<хост>:<порт>", …],
+ "text_cache_count": <целое ≥ 1>, "text_cache_days": <целое ≥ 1>,
+ "audio_cache_count": <целое ≥ 1>, "audio_cache_days": <целое ≥ 1>}.
 Голос по умолчанию — персона supertonic-3, которую ставил install.sh (claude_tts_config);
 первый запуск без голоса в файле берёт его из активной персоны claude-tts (import_voice).
 Лишние ключи игнорируются (и dictation_gap_ms прежних версий: поле «Продолжать после диктовки
@@ -31,6 +36,7 @@ log = logging.getLogger(__name__)
 
 APP_DIR = "tts-player"
 FILE_NAME = "settings.json"
+CACHE_LIMITS = ("text_cache_count", "text_cache_days", "audio_cache_count", "audio_cache_days")
 
 
 @dataclass(frozen=True)
@@ -46,6 +52,11 @@ class Prefs:
     speaker: int = SUPERTONIC_PERSONA["speaker_sherpa"]
     lang: str = "ru"  # персона SUPERTONIC — русский
     speed: float = SUPERTONIC_PERSONA["speed"]
+    servers: tuple[str, ...] = ("http://127.0.0.1:8737",)  # сервер на этой машине (server/.env)
+    text_cache_count: int = 500
+    text_cache_days: int = 30
+    audio_cache_count: int = 200
+    audio_cache_days: int = 7
 
     @property
     def speech_voice(self) -> SpeechVoice:
@@ -117,11 +128,14 @@ class PlayerSettings:
                      voice=self._loaded(data, "voice", defaults, self._text_valid),
                      speaker=self._loaded(data, "speaker", defaults, self._speaker_valid),
                      lang=self._loaded(data, "lang", defaults, self._text_valid),
-                     speed=self._loaded(data, "speed", defaults, self._speed_valid))
+                     speed=self._loaded(data, "speed", defaults, self._speed_valid),
+                     servers=tuple(self._loaded(data, "servers", defaults, self._servers_valid)),
+                     **{key: self._loaded(data, key, defaults, self._cache_limit_valid)
+                        for key in CACHE_LIMITS})
 
     def _loaded(self, data: dict, key: str, defaults: Prefs, valid: Callable[[object], bool]):
-        """Значение key голоса или адреса TTS сервиса из файла; нет — по умолчанию молча,
-        негодное — по умолчанию с предупреждением."""
+        """Значение key из файла; нет — по умолчанию молча, негодное — по умолчанию с
+        предупреждением."""
         default = getattr(defaults, key)
         value = data.get(key, default)
         if not valid(value):
@@ -168,11 +182,18 @@ class PlayerSettings:
             raise SettingsError(
                 f"Скорость {prefs.speed!r} вне диапазона {self.SPEED_MIN}-{self.SPEED_MAX}"
             )
+        bad = next((url for url in prefs.servers if not self._url_valid(url)), None)
+        if bad is not None:
+            raise SettingsError(f"Адрес сервера {bad!r} не http://хост:порт")
+        for key in CACHE_LIMITS:
+            if not self._cache_limit_valid(getattr(prefs, key)):
+                raise SettingsError(f"{key} {getattr(prefs, key)!r} не целое ≥ 1")
         data = {"tail": prefs.tail, "autoplay": prefs.autoplay,
                 "pause_others": prefs.pause_others, "gap_ms": prefs.gap_ms,
                 "listen_host": prefs.listen_host, "listen_port": prefs.listen_port,
                 "tts_url": prefs.tts_url, "voice": prefs.voice, "speaker": prefs.speaker,
-                "lang": prefs.lang, "speed": prefs.speed}
+                "lang": prefs.lang, "speed": prefs.speed, "servers": list(prefs.servers),
+                **{key: getattr(prefs, key) for key in CACHE_LIMITS}}
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             atomic_json.write_json(self._path, data)
@@ -218,6 +239,15 @@ class PlayerSettings:
         except ValueError:
             return False
         return True
+
+    @classmethod
+    def _servers_valid(cls, value) -> bool:
+        return isinstance(value, (list, tuple)) and all(cls._url_valid(url) for url in value)
+
+    @staticmethod
+    def _cache_limit_valid(value) -> bool:
+        """Сколько сообщений или дней хранить: целое ≥ 1 (кэш на ноль ничего не хранил бы)."""
+        return not isinstance(value, bool) and isinstance(value, int) and value >= 1
 
     @staticmethod
     def _text_valid(value) -> bool:

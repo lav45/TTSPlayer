@@ -6,7 +6,7 @@ sources:
   - resource: ../../../tts_player/window.py
   - resource: ../../../tts_player/view.py
   - resource: ../../../tts_player/__main__.py
-verified: 2026-12-19T15:17:06Z
+verified: 2026-12-19T17:08:34Z
 ---
 
 # Окно, представление и запуск
@@ -32,11 +32,12 @@ verified: 2026-12-19T15:17:06Z
 ## Представление
 
 `view.py` — модель отображения без Gtk: из `PlayerState` и `TextState` ([TextSpeaker](synthesis-and-storage.md)) строит
-то, что показывает окно. `SessionRow` — заголовок папки сессии, `MessageRow` — дорожка (первые `TITLE_WORDS` слов
-текста, время прихода задачи, длительность). `tree_rows` — папки по порядку списка, дорожки сразу за заголовком
-открытой. `drop_gap`, `dragged_rows`, `gap_row` считают перетаскивание папки. Подписи и доступность кнопок:
-`play_pause_label`, `play_pause_enabled`, `stop_enabled`, `text_play_pause_label`, `text_play_enabled`,
-`position_label`. `CatalogRow`, `catalog_rows`, `format_size` — строки каталога голосов.
+то, что показывает окно. `SessionRow` — заголовок папки сессии (`id` — `SessionKey`: сервер и `session_id`; его окно
+передаёт ядру), `MessageRow` — дорожка (первые `TITLE_WORDS` слов текста, без текста — папка сессии, сервер текста не
+отдал — «нет текста» (`NO_TEXT`); время сообщения на сервере, длительность). `tree_rows` — папки по порядку списка,
+дорожки сразу за заголовком открытой. `drop_gap`, `dragged_rows`, `gap_row` считают перетаскивание папки. Подписи и
+доступность кнопок: `play_pause_label`, `play_pause_enabled`, `stop_enabled`, `text_play_pause_label`,
+`text_play_enabled`, `position_label`. `CatalogRow`, `catalog_rows`, `format_size` — строки каталога голосов.
 
 ## Окно
 

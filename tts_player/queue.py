@@ -1,5 +1,5 @@
-"""Очередь сообщений: порядок прихода, связь с задачами синтеза, навигация, длина, хвост начатых
-и обрезка до tail."""
+"""Очередь сообщений: порядок номеров сервера, связь с задачами синтеза, навигация, длина, хвост
+начатых и обрезка до tail; сроки кэша текста и озвучки (expired)."""
 import bisect
 import itertools
 import logging
@@ -8,9 +8,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from tts_player.model import UNKNOWN_TASK, Message, Sentence
+from tts_player.model import Message, Sentence
 
 log = logging.getLogger("tts_player.queue")
+
+DAY_SECONDS = 86400
+
+
+def expired(messages: Iterable[Message], keep: int, days: int, now: float) -> list[Message]:
+    """Сообщения вне кэша: сверх keep самых новых (по received_at, затем номеру; без времени —
+    старше всех) или старше days дней от now. Порядок — как в messages."""
+    def newest_first(message: Message) -> tuple:
+        return message.received_at is not None, message.received_at or 0.0, message.number
+
+    ordered = sorted(messages, key=newest_first, reverse=True)
+    oldest = now - days * DAY_SECONDS
+    beyond = {id(m) for i, m in enumerate(ordered)
+              if i >= keep or (m.received_at is not None and m.received_at < oldest)}
+    return [m for m in messages if id(m) in beyond]
 
 
 @dataclass
@@ -69,7 +84,7 @@ class TaskOrder:
 
 
 class MessageQueue:
-    """Сообщения в порядке прихода задач хука; хвост из tail начатых сообщений.
+    """Сообщения сессии в порядке номеров сервера; хвост из tail начатых сообщений.
 
     Очередь не знает, что играет: текущее сообщение и позицию держит Player. Очередь
     связывает предложения с сообщениями по id задач синтеза (link), отвечает на вопросы о
@@ -84,10 +99,13 @@ class MessageQueue:
     tail задаёт снаружи Player (настройки плеера) и может меняться на ходу: start()
     подгоняет хвост начатых к нему постепенно (см. start), trim() режет всю очередь сразу,
     trim_behind() — всё позади текущего сразу; кого из них звать, решает Player (фокус).
+    paged — сколько сообщений пользователь подгрузил листанием назад (Player.older): столько мест
+    сверх tail у trim и trim_behind, чтобы подгруженная страница не срезалась сразу.
     """
 
     def __init__(self, tail: int, order: TaskOrder) -> None:
         self.tail = tail
+        self.paged = 0
         self._order = order  # общий с очередями других сессий
         self._forget()
 
@@ -101,9 +119,14 @@ class MessageQueue:
         """Сообщения в порядке прихода (копия списка)."""
         return list(self._messages)
 
-    def append(self, message: Message) -> None:
-        """Новое сообщение задачи хука — в конец; предложений у него ещё нет."""
-        self._messages.append(message)
+    def insert(self, message: Message) -> None:
+        """Сообщение сервера — на место по номеру (новое — в конец, страница назад — перед ними);
+        предложений у него ещё нет."""
+        numbers = [m.number for m in self._messages]
+        self._messages.insert(bisect.bisect_right(numbers, message.number), message)
+
+    def has_number(self, number: int) -> bool:
+        return any(m.number == number for m in self._messages)
 
     def link(self, message: Message, task_id: str) -> None:
         """Задача синтеза task_id поставлена для message: её предложения — его."""
@@ -153,13 +176,6 @@ class MessageQueue:
         """Последняя задача синтеза сообщения; None, если ни одна не поставлена."""
         return max(message.task_ids, key=self._order.order, default=None)
 
-    def task_of_pass(self, session_id: str, token: str) -> str | None:
-        """id задачи прохода синтеза token сессии session_id по уже полученным предложениям или
-        None: метка прохода случайна у каждого прохода синтеза, поэтому однозначна."""
-        return next((s.task_id for m in self._messages for s in m.sentences
-                     if s.token == token and s.session_id == session_id
-                     and s.task_id != UNKNOWN_TASK), None)
-
     def owns(self, task_id: str) -> bool:
         """Задача — одного из живых сообщений очереди."""
         return self.message_of(task_id) is not None
@@ -168,7 +184,7 @@ class MessageQueue:
         """Добавляет предложение в сообщение его задачи. Задача чужая (нет сообщения:
         unknown, прошлый запуск, вытесненное или очищенное) — файл удалён, WARNING; сообщение
         прослушано — файл удалён, кроме предложения текста, отданного по одному (pieces):
-        прослушанное до перезапуска озвучивается заново (_defer_heard).
+        его поздние предложения — его.
 
         Дубль индекса той же задачи (новый проход синтеза начат с оборванного
         предложения) — остаётся предложение позднего прохода (больший recv_ns), файл другого
@@ -226,6 +242,20 @@ class MessageQueue:
         message.pieces = {}
         message.failed = set()
 
+    def uncache_audio(self, message: Message) -> None:
+        """Озвучка вышла из кэша по сроку или количеству (forget_audio): сообщение снова отложено
+        — начало проигрывания озвучит его, автопереход не пропустит как «без звука»."""
+        self.forget_audio(message)
+        message.sent = False
+        message.deferred = True
+
+    @staticmethod
+    def forget_text(message: Message) -> None:
+        """Текст вышел из кэша: текста и деления нет, озвучка (если есть) играет; понадобится
+        текст — Player скачает его снова."""
+        message.text = None
+        message.speech = None
+
     def following(self, message: Message) -> Message | None:
         index = self._messages.index(message) + 1
         return self._messages[index] if index < len(self._messages) else None
@@ -252,7 +282,7 @@ class MessageQueue:
         """Оставляет tail последних сообщений: старшие — любые, начатые и нет, прослушанные и
         отложенные — удаляются с файлами, как при вытеснении из хвоста. keep (текущее) места
         в tail не занимает: старше них — остаётся сверх tail."""
-        older = self._messages[:max(len(self._messages) - self.tail, 0)]
+        older = self._messages[:max(len(self._messages) - self.tail - self.paged, 0)]
         for message in older:
             if message is not keep:
                 self._drop(message)
@@ -262,7 +292,7 @@ class MessageQueue:
         начатые и нет, прослушанные и отложенные — удаляются с файлами. Текущее и всё новее
         него остаются."""
         behind = self._messages[:self._messages.index(current)]
-        for message in behind[:max(len(behind) - self.tail, 0)]:
+        for message in behind[:max(len(behind) - self.tail - self.paged, 0)]:
             self._drop(message)
 
     def is_started(self, message: Message) -> bool:
@@ -315,8 +345,9 @@ class MessageQueue:
         self._forget()
 
     def release(self, current: Message | None = None, position_s: float = 0.0) -> QueueSnapshot:
-        """Выход плеера: файлы прослушанных удалены (их текст остаётся), файлы остальных
-        остаются в store/; очередь забывает всё и отдаёт снимок для следующего запуска.
+        """Выход плеера: прослушанные убраны из кэша — их файлы удалены, в снимок они не входят;
+        файлы остальных остаются в store/; очередь забывает всё и отдаёт снимок для следующего
+        запуска.
 
         current (непрослушанное) на позиции position_s > 0: предложения, кончившиеся до
         неё, удаляются — следующий запуск продолжит с недоигранного (предложение
@@ -329,10 +360,11 @@ class MessageQueue:
             if message.heard:
                 for sentence in message.sentences:
                     self._unlink(sentence)
-                message.sentences = []
-        task_ids = [task_id for message in self._messages for task_id in message.task_ids]
+        kept = [m for m in self._messages if not m.heard]
+        task_ids = [task_id for message in kept for task_id in message.task_ids]
         task_order, delivered = self._order.snapshot(task_ids)
-        snapshot = QueueSnapshot(self._messages, self._started, task_order, delivered)
+        snapshot = QueueSnapshot(kept, [m for m in self._started if not m.heard], task_order,
+                                 delivered)
         self._forget()
         return snapshot
 
@@ -354,29 +386,15 @@ class MessageQueue:
     def restore(self, snapshot: QueueSnapshot) -> None:
         """Старт плеера: сообщения прошлого запуска — перед уже пришедшими, с их задачами
         (поздние предложения этих задач — их) и завершённостью; хвост начатых подгоняется
-        к tail, лишние удаляются, самые старые первыми. Прослушанное с текстом — снова
-        отложено (_defer_heard); отданное в синтез прошлым запуском и не озвученное им —
-        не отдано (forget_lost)."""
+        к tail, лишние удаляются, самые старые первыми. Отданное в синтез прошлым запуском и не
+        озвученное им — не отдано (forget_lost)."""
         self._order.restore(snapshot.task_order, snapshot.delivered)
         for message in snapshot.messages:
-            if message.heard and message.text is not None:
-                self._defer_heard(message)
-            else:
-                self.forget_lost(message)
+            self.forget_lost(message)
         self._messages[:0] = snapshot.messages
         self._started[:0] = snapshot.started
         while len(self._started) > self.tail:
             self._drop(self._started[0])
-
-    def _defer_heard(self, message: Message) -> None:
-        """Звук прослушанного удалён при выходе (release): в этом запуске его текст в синтез не
-        отдавался — отложено, как ответ закрытой папки, и остаётся прослушанным. Следующему за
-        текущим отложенному плеер заранее отдаёт первое предложение, автопереход его озвучивает,
-        а не пропускает как сообщение без звука."""
-        self.forget_audio(message)
-        message.heard = True
-        message.sent = False
-        message.deferred = True
 
     def forget_lost(self, message: Message) -> None:
         """Очередь синтеза (Synthesizer) живёт в процессе плеера: что прошлый запуск отдал в
@@ -453,7 +471,8 @@ class MessageQueue:
         try:
             with wave.open(str(sentence.path), "rb") as w:
                 duration = w.getnframes() / w.getframerate()
-        except (OSError, EOFError, wave.Error, ZeroDivisionError):
+        except (OSError, EOFError, wave.Error, ZeroDivisionError, RuntimeError):
+            # RuntimeError — wave на куске за краем файла (chunk.skip)
             log.warning("длительность %s не прочитана, считается 0", sentence.path,
                         exc_info=True)
             duration = 0.0

@@ -9,7 +9,7 @@ sources:
   - resource: ../../../tts_player/instance.py
   - resource: ../../../tts_player/background.py
   - resource: ../../../tts_player/atomic_json.py
-verified: 2026-12-19T14:53:11Z
+verified: 2026-12-19T17:08:34Z
 ---
 
 # Настройки и служебные модули
@@ -27,7 +27,11 @@ verified: 2026-12-19T14:53:11Z
 - `tts_url` = `http://127.0.0.1:8738` — адрес [TTS сервиса](tts-service.md), `http://хост:порт`, читается при старте;
 - `voice` = `supertonic-3`, `speaker` = 3 (целое ≥ 0), `lang` = `ru`, `speed` = 1.7 (0.5–4.0) — голос озвучки,
   `speech_voice` собирает их в `SpeechVoice`; значения по умолчанию — персона, которую ставил `install.sh`
-  ([claude-code-tts](../integrations/claude-code-tts.md)).
+  ([claude-code-tts](../integrations/claude-code-tts.md));
+- `servers` = `["http://127.0.0.1:8737"]` — адреса серверов сообщений, каждый `http://хост:порт`, список может быть
+  пуст; плеер передаёт их [источнику серверов](server-feed.md) при старте и в `apply_prefs`;
+- `text_cache_count` = 500 и `text_cache_days` = 30, `audio_cache_count` = 200 и `audio_cache_days` = 7 — сколько
+  сообщений и дней плеер хранит скачанный текст и озвучку ([кэш ядра](player-core.md)); целые ≥ 1.
 
 `load` не бросает: на порче возвращает значения по умолчанию и пишет предупреждение; лишние ключи игнорируются. `save`
 пишет файл. `import_voice(persona)` — первый запуск: голоса в файле нет — годные голос, говорящий и скорость активной
@@ -43,7 +47,7 @@ verified: 2026-12-19T14:53:11Z
 `runtime_dir()` (`runtime_dir.py`) возвращает `$XDG_RUNTIME_DIR`; на macOS без него — `$TMPDIR`; иначе `None`.
 `player_log_path` — путь `player.log`: сюда дописывает запуск из хука и плеер, ушедший в фон. Модуль использует только
 стандартную библиотеку: его импортируют хук и приёмник звука. Внутри каталога плеер держит `sessions.json`,
-`messages.json`, `store/`, `text/`, `player.lock`.
+`messages.json`, `cursors.json`, `store/`, `text/`, `player.lock`.
 
 ## Instance
 

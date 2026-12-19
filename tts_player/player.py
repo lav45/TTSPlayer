@@ -1,32 +1,50 @@
-"""Плеер-контроллер: курсор по очереди, команды кнопок, снимок состояния для окна."""
+"""Плеер-контроллер: курсор по очереди, команды кнопок, снимок состояния для окна; вход данных —
+источник серверов (FeedPort, К7)."""
 import logging
-from dataclasses import dataclass, replace
+import time
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Callable, Literal, Protocol
 
 import gi
 
 gi.require_version("GLib", "2.0")
 from gi.repository import GLib  # noqa: E402
 
-from tts_player.api_server import ApiServer  # noqa: E402
 from tts_player.dictation_gate import DictationGate  # noqa: E402
-from tts_player.model import UNKNOWN_TASK, HookTask, Message, Sentence, SpeechVoice  # noqa: E402
+from tts_player.model import Message, Sentence, SpeechVoice  # noqa: E402
 from tts_player.mpris_pause import MprisPause  # noqa: E402
 from tts_player.output_idle import OutputIdle  # noqa: E402
 from tts_player.playback import Playback  # noqa: E402
 from tts_player.player_settings import Prefs  # noqa: E402
-from tts_player.queue import MessageQueue, QueueSnapshot, TaskOrder  # noqa: E402
+from tts_player.queue import MessageQueue, QueueSnapshot, TaskOrder, expired  # noqa: E402
 from tts_player.saved_messages import SavedMessages  # noqa: E402
 from tts_player.sentence_splitter import SentenceSplitter  # noqa: E402
 from tts_player.sentence_store import SentenceStore  # noqa: E402
-from tts_player.sessions import Session, Sessions  # noqa: E402
+from tts_player.server_api import MessageInfo, SessionInfo  # noqa: E402
+from tts_player.sessions import Session, SessionKey, Sessions  # noqa: E402
 from tts_player.speech_text import speech_sentences  # noqa: E402
 from tts_player.synthesizer import Synthesizer  # noqa: E402
 
 log = logging.getLogger("tts_player.player")
 
 Status = Literal["playing", "paused", "stopped", "idle"]
+
+CURSOR_FILE = "cursors.json"  # курсоры потоков К3 серверов — рядом с messages.json
+
+
+class FeedSource(Protocol):
+    """Что ядро зовёт у источника серверов (ServerFeed, К7)."""
+
+    def set_servers(self, servers: list[str]) -> None: ...
+
+    def older(self, server: str, session_id: str) -> None: ...
+
+    def fetch_text(self, server: str, session_id: str, message_id: int,
+                   on_text: Callable[[str | None], None]) -> None: ...
+
+    def stop(self) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -42,7 +60,7 @@ class PlayerState:
     output_down: bool
     lengths: list[float]  # queue.length(m) для каждого из messages, в том же порядке
     sessions: list[Session]  # порядок списка (Sessions.sessions)
-    active: str | None  # активная сессия; None — не выбрана
+    active: SessionKey | None  # активная сессия; None — не выбрана
     autoplay: bool = True  # кнопка автовоспроизведения ⏩: последний apply_prefs
     error: str = ""  # последний сбой синтеза; "" — нет или следующее предложение уже готово
 
@@ -71,7 +89,7 @@ class Player:
     Открытая (активная) сессия играет подряд: следующая дорожка и новые ответы начинаются
     сами (контракт (6)). Плеер сам не начинает (_starts_by_itself) только пока звучит свой
     текст (hold) или открыт его экран: тогда конец сообщения — stopped на следующем по
-    порядку, новое сообщение в тишине только попадает в список, а задача хука откладывается
+    порядку, новое сообщение в тишине только попадает в список и откладывается
     (deferred), как у закрытой папки.
     Кнопка ⏩ (prefs.autoplay) решает, какая папка открывается сама: нажата — новая сессия
     (если открытой нет) и сессия, где вводят текст; отжата — ни та ни другая, папку открывает
@@ -84,15 +102,29 @@ class Player:
     RETRY_SECONDS, строка error — одна на отказ, а не на каждый повтор. Отказ кончается,
     когда звук пошёл (Playback.on_started); повтор, упавший до звука, — тот же отказ.
 
-    Сессии (Sessions, вход «сессии»): у каждой сессии из списка своя MessageQueue — свой
-    хвост, — все над одним TaskOrder: Synthesizer синтезирует задачи всех сессий по одной.
-    Курсор ходит по очереди активной сессии (_queue); нет активной — по пустой очереди.
-    Предложение (13) идёт в очередь, которой принадлежит его задача (MessageQueue.owns);
-    чужое предложение удаляет играемая очередь.
+    Вход данных — источник серверов (FeedSource, ServerFeed): плеер реализует его FeedPort, все
+    вызовы идут в главном цикле. Сессия — пара (сервер, session_id) (SessionKey). Сессии
+    (Sessions): у каждой сессии из списка своя MessageQueue — свой хвост, — все над одним
+    TaskOrder: Synthesizer синтезирует задачи всех сессий по одной. Курсор ходит по очереди
+    активной сессии (_queue); нет активной — по пустой очереди. Предложение идёт в очередь,
+    которой принадлежит его задача (MessageQueue.owns); чужое предложение удаляет играемая
+    очередь. Закрытая у себя сессия (session_closed, «удалить» в окне) уходит с очередью;
+    сообщение в неё открывает её снова. Открытие сессии впервые за запуск просит у источника
+    самую новую страницу (older), прокрутка вверх (older) — следующие назад; подгруженное
+    листанием места в tail не занимает (MessageQueue.paged).
 
-    Сообщение заводит задача хука (контракт (11)) своей сессии: сессия активна и свой текст не
-    звучит — текст сразу уходит в синтез (Synthesizer, TTS сервис К5), иначе сообщение отложено
-    (deferred) — только текст; сессии нет в списке — задача удалена. Предложения текста для
+    Сообщение заводит message.created или страница сервера — без текста. Текст скачивается
+    (FeedSource.fetch_text), когда нужен синтезу: новому сообщению активной сессии, пока плеер
+    ведёт сам, — сразу; отложенному — при начале проигрывания, следующему за текущим — заранее.
+    Ждущее текста сообщение не кончается (_fetching). Текста нет (сервер не отдал, нет связи) —
+    Message.no_text: сообщение не звучит, не прослушано, очередь идёт дальше; начало
+    проигрывания спросит снова. Прослушанное до конца сообщение уходит из кэша: его номер
+    запоминается (_heard) и в messages.json не сохраняется — ни события, ни страницы сервера
+    (и после server_reset, и после перезапуска) его не возвращают. Кэш текста и озвучки
+    чистится по количеству и дням настроек (_expire_cache).
+
+    Сообщение активной сессии, пока свой текст не звучит, получив текст, сразу уходит в синтез
+    (Synthesizer, TTS сервис К5), иначе сообщение отложено (deferred). Предложения текста для
     синтеза (Message.speech, по их числу конец сообщения — MessageQueue.is_complete) делит
     SentenceSplitter один раз на сообщение; ответ асинхронный (_on_split), и пришедший после
     конца полученного завершает ожидающее сообщение. Сообщение с текстом — в конец своей
@@ -159,6 +191,7 @@ class Player:
                  pause: MprisPause | None = None, *,
                  synthesizer: Synthesizer,
                  sessions: Sessions,
+                 feed: Callable[["Player", Path], FeedSource],
                  splitter: SentenceSplitter | None = None,
                  output: OutputIdle | None = None,
                  dictation: DictationGate | None = None) -> None:
@@ -166,8 +199,9 @@ class Player:
         synthesizer — синтез сообщений через TTS сервис, плеер его владелец (останавливает в
         shutdown), голос — из настроек (apply_prefs); sessions — список сессий, уже
         загруженный: его сессиям очереди заводятся здесь, а сообщения прошлого запуска
-        раскладывает по ним start(). Вход плеера — HTTP API (ApiServer, слушает с первого
-        listen()): задачи, предложения и запросы сессий; splitter — деление текста на
+        раскладывает по ним start(). feed — фабрика источника серверов (ServerFeed): плеер —
+        его FeedPort, файл курсоров — рядом с messages.json; плеер останавливает источник в
+        shutdown, адреса серверов меняет apply_prefs. splitter — деление текста на
         предложения, плеер его владелец (останавливает в shutdown); None — деления нет, текст
         уходит в синтез разом, конец сообщения по запасным признакам;
         output — простой вывода, общий со своим текстом (Playback), None — без тишины
@@ -183,20 +217,25 @@ class Player:
         self._task_order = TaskOrder()  # общий порядок задач синтеза для очередей сессий
         self._sessions = sessions
         # по session_id, сессии из Sessions; нет активной — курсор ходит по пустой
-        self._queues = {session.id: self._new_queue() for session in sessions.sessions}
+        self._queues = {session.key: self._new_queue() for session in sessions.sessions}
         self._no_session = self._new_queue()
         self._playback = Playback(audio_sink, output)
         self._playback.on_finished = self._on_finished
         self._playback.on_error = self._on_error
         self._playback.on_started = self._on_started
         self._store = SentenceStore(runtime_dir)
-        self._saved = SavedMessages(Path(runtime_dir) / "tts-player" / "messages.json",
-                                    self._store.store)
+        saved_file = Path(runtime_dir) / "tts-player" / "messages.json"
+        self._saved = SavedMessages(saved_file, self._store.store)
+        self._cache = defaults  # сроки кэша текста и озвучки (apply_prefs)
+        self._heard: dict[str, set[int]] = {}  # номера прослушанных по серверу: из кэша убраны
+        self._fetching: set[Message] = set()  # текст запрошен, ответа нет
+        self._send_on_text: set[Message] = set()  # начаты без текста: текст — сразу в синтез
+        self._listed: set[SessionKey] = set()  # новая страница уже запрошена в этом запуске
         self._synthesizer = synthesizer
         synthesizer.on_sentence = self.take_sentence
         synthesizer.on_failed = self._on_synthesis_failed
         self._splitter = splitter
-        self._api = ApiServer(self, self._store)
+        self._source = feed(self, saved_file.with_name(CURSOR_FILE))
         self._status: Status = "idle"
         self._error = ""  # последний сбой синтеза (PlayerState.error)
         self._current: Message | None = None
@@ -240,8 +279,11 @@ class Player:
         другие продолжают сразу, звук без тишины (_follow_status); поставлен — пауза со
         следующего начала речи. Новая тишина — с ближайшего таймера. Очереди без
         фокуса режутся до нового tail сразу, с фокусом — хвост начатых постепенно
-        (MessageQueue.start). Звук отсюда не начинается: путь только к обрезке и окну
-        (_changed)."""
+        (MessageQueue.start). Адреса серверов — источнику (set_servers: убранный сервер —
+        server_reset), сроки кэша — с этого же _changed. Звук отсюда не начинается: путь только
+        к обрезке и окну (_changed)."""
+        self._source.set_servers(list(prefs.servers))
+        self._cache = prefs
         self._tail = prefs.tail
         self._autoplay = prefs.autoplay
         self._pause_others = prefs.pause_others
@@ -250,21 +292,6 @@ class Player:
         for queue in [*self._queues.values(), self._no_session]:
             queue.tail = prefs.tail
         self._changed()
-
-    def listen(self, host: str, port: int) -> None:
-        """HTTP API плеера (ApiServer) на host:port; тот же адрес — ничего не меняется. Не
-        удалось — SettingsError."""
-        self._api.listen(host, port)
-
-    @property
-    def api_address(self) -> tuple[str, int] | None:
-        """Адрес, который слушает API (порт — настоящий), или None."""
-        return self._api.address
-
-    def sessions_view(self) -> dict:
-        """GET /sessions: активная сессия и список в порядке окна."""
-        return {"active": self._sessions.active,
-                "sessions": [{"id": s.id, "project": s.project} for s in self._sessions.sessions]}
 
     @property
     def voice(self) -> SpeechVoice:
@@ -315,20 +342,25 @@ class Player:
         self._changed()
 
     def start(self) -> None:
-        """Сообщения прошлого запуска (messages.json) восстанавливаются до приёма через API,
-        каждое — в очередь своей сессии; сообщения сессий не из списка не восстанавливаются.
-        Поздние предложения восстановленных задач — их, а не чужие; файлы store/, на которые
-        сообщения не ссылаются, удаляет SentenceStore. Сам плеер ничего не начинает: открытая папка
-        ждёт (idle, текущего нет), восстановленные очереди без фокуса режутся до tail; новые ответы
-        играют как обычно. Деление текста на предложения в messages.json не хранится —
-        восстановленным оно запрашивается заново (та же функция — то же деление)."""
-        self._restore(self._saved.load())
+        """Сообщения прошлого запуска (messages.json) восстанавливаются до первых вызовов источника
+        серверов, каждое — в очередь своей сессии; сообщения сессий не из списка не
+        восстанавливаются; номера прослушанных — тоже из messages.json. Поздние предложения
+        восстановленных задач — их, а не чужие; файлы store/, на которые сообщения не ссылаются,
+        удаляет SentenceStore. Сам плеер ничего не начинает: открытая папка ждёт (idle, текущего
+        нет), восстановленные очереди без фокуса режутся до tail; новые ответы играют как
+        обычно; у открытой сессии запрашивается самая новая страница. Деление текста на
+        предложения в messages.json не хранится — восстановленным оно запрашивается заново (та же
+        функция — то же деление)."""
+        snapshot, self._heard = self._saved.load()
+        self._restore(snapshot)
         self._trim_history()
         for queue in self._queues.values():
             for message in queue.messages:
                 if message.speech is None:
                     self._split(message)
         self._store.start(self._store_files())
+        if self._sessions.active is not None:
+            self._list_newest(self._sessions.active)
         self._changed()
 
     def _new_queue(self) -> MessageQueue:
@@ -337,13 +369,18 @@ class Player:
     def _restore(self, snapshot: QueueSnapshot) -> None:
         """Снимок прошлого запуска — по очередям сессий из списка; сообщения прочих сессий
         забываются (их файлы удалит SentenceStore: на них никто не ссылается)."""
-        for session_id, queue in self._queues.items():
-            messages = [m for m in snapshot.messages if m.session_id == session_id]
-            started = [m for m in snapshot.started if m.session_id == session_id]
+        for session_key, queue in self._queues.items():
+            messages = [m for m in snapshot.messages if self._key_of(m) == session_key]
+            started = [m for m in snapshot.started if self._key_of(m) == session_key]
             queue.restore(QueueSnapshot(messages, started, snapshot.task_order,
                                         snapshot.delivered))
-        for session_id in {m.session_id for m in snapshot.messages} - self._queues.keys():
-            log.info("сообщения сессии %s не восстановлены: её нет в списке", session_id)
+        for session_key in {self._key_of(m) for m in snapshot.messages} - self._queues.keys():
+            log.info("сообщения сессии %s %s не восстановлены: её нет в списке", session_key.id,
+                     session_key.server)
+
+    @staticmethod
+    def _key_of(message: Message) -> SessionKey:
+        return SessionKey(message.server, message.session_id)
 
     @property
     def _queue(self) -> MessageQueue:
@@ -355,129 +392,229 @@ class Player:
         messages = [m for queue in self._queues.values() for m in queue.messages]
         return frozenset(s.path for m in messages for s in m.sentences)
 
-    def add_session(self, session_id: str, cwd: str) -> None:
-        """Запрос `session add` (новая сессия, `/clear`, `/resume` сессии не из списка): у неё
-        пустая очередь. Активной она становится сама, только если нажата кнопка ⏩ и активной
-        нет (текущего нет, idle); при отжатой ⏩ — закрытая папка, её ответы отложены, пока
-        пользователь её не откроет. Иначе звучащая не прерывается — активной сессию делает ввод текста в ней
-        (`session select` из хука UserPromptSubmit) или клик по папке. Строку журнала (её читает
-        e2e) пишет только настоящая смена."""
-        if not self._sessions.add(session_id, cwd):
+    def session_opened(self, server: str, session: SessionInfo) -> None:
+        """FeedPort: session.opened сервера (новая сессия агента, `--resume`, состояние сервера).
+        Сессия в конец списка, имя — папка cwd."""
+        self._open(SessionKey(server, session.session_id), session.cwd)
+
+    def _open(self, key: SessionKey, cwd: str | None) -> None:
+        """Сессия не из списка — в список с пустой очередью. Активной она становится сама, только
+        если нажата кнопка ⏩ и активной нет (текущего нет, idle); при отжатой ⏩ — закрытая
+        папка, её ответы отложены, пока пользователь её не откроет. Иначе звучащая не
+        прерывается — активной сессию делает ввод текста в ней (session_selected) или клик по
+        папке. Строку журнала пишет только настоящая смена."""
+        if not self._sessions.add(key, cwd):
             return
-        self._queues[session_id] = self._new_queue()
+        self._queues[key] = self._new_queue()
         if self._autoplay and self._sessions.active is None:
-            self._activate(session_id)
-        # после активации: по строке журнала e2e читает sessions.json уже с новой активной
-        log.info("session add %s", session_id)
+            self._activate(key)
+        log.info("session add %s %s", key.id, key.server)
         self._changed()
 
-    def remove_session(self, session_id: str) -> None:
-        """Запрос `session remove` (хук `SessionEnd`) и «Удалить» в подтверждении ссылки «[ удалить ]» в строке сессии: файлы и тексты
-        сессии удалены, её поздние предложения — чужие, задачи хука — не из списка. Была
-        активной — звук стоп, активной нет, пока пользователь не выберет сессию: текущего нет,
-        статус idle. Строка журнала — только при настоящей смене."""
-        if self._end_session(session_id) is not None:
-            log.info("session remove %s", session_id)
+    def session_closed(self, server: str, session_id: str) -> None:
+        """FeedPort: session.closed сервера (конец сессии агента, `/clear`): сессия убрана у
+        себя, как remove_session; на сервере она остаётся."""
+        session_key = SessionKey(server, session_id)
+        if self._end_session(session_key) is not None:
+            log.info("session closed %s %s", session_id, server)
             self._changed()
 
-    def clear_session(self, session_id: str, cwd: str) -> None:
-        """Запрос `session clear` (`/clear` в Claude Code): сессия кончилась как при remove;
-        новая, что придёт следом, станет активной сама (add_session), поэтому cwd не нужен.
-        Нет в списке — ничего. Строка журнала — только при настоящей смене."""
-        if self._end_session(session_id) is not None:
-            log.info("session clear %s", session_id)
+    def session_selected(self, server: str, session_id: str) -> None:
+        """FeedPort: session.selected сервера (человек ввёл текст в сессии) —
+        select_typed_session."""
+        self.select_typed_session(SessionKey(server, session_id))
+
+    def message_created(self, server: str, session_id: str, item: MessageInfo) -> None:
+        """FeedPort: message.created сервера. Прослушанное (номер в _heard) и уже известное
+        пропускаются. Сессии нет в списке (закрыта у себя) — открывается снова, без имени. Иначе
+        (строка «message») сообщение без текста — на место по номеру в очереди сессии; сессия
+        активна и плеер ведёт сам (_leads_itself) — текст скачивается сразу и уходит в синтез
+        (_feed), иначе сообщение отложено (строка «deferred») до начала проигрывания."""
+        if item.id in self._heard.get(server, set()):
+            log.info("message %s %d %s прослушано, пропущено", session_id, item.id, server)
+            return
+        session_key = SessionKey(server, session_id)
+        self._open(session_key, None)
+        queue = self._queues[session_key]
+        if queue.has_number(item.id):
+            return
+        message = self._new_message(session_key, item)
+        message.deferred = not (session_key == self._sessions.active and self._leads_itself())
+        queue.insert(message)
+        if not message.deferred:
+            self._need_text(message)  # до обрезки: ждущий текста ответ даёт фокус
+        log.info("message %s %d %s%s", session_id, item.id, server,
+                 " deferred" if message.deferred else "")
+        self._changed()
+
+    def messages_listed(self, server: str, session_id: str, items: list[MessageInfo],
+                        older_done: bool) -> None:
+        """FeedPort: страница сообщений сессии (older). Прослушанные и уже известные пропускаются,
+        остальные — отложенными на место по номеру; столько же мест сверх tail у очереди
+        (MessageQueue.paged). older_done ядру не нужен: дальше источник сам отвечает пусто."""
+        session_key = SessionKey(server, session_id)
+        queue = self._queues.get(session_key)
+        if queue is None:
+            return
+        heard = self._heard.get(server, set())
+        fresh = [item for item in items if item.id not in heard and not queue.has_number(item.id)]
+        for item in fresh:
+            message = self._new_message(session_key, item)
+            message.deferred = True
+            queue.insert(message)
+        queue.paged += len(fresh)
+        log.info("listed %s %d of %d %s", session_id, len(fresh), len(items), server)
+        self._changed()
+
+    def server_reset(self, server: str) -> None:
+        """FeedPort: stream.reset сервера (или сервер убран из настроек): его сессии и их кэш
+        забыты, как session_closed каждой; номера прослушанных остаются — состояние сервера,
+        которое придёт следом, прослушанное не вернёт."""
+        keys = [s.key for s in self._sessions.sessions if s.server == server]
+        for session_key in keys:
+            self._end_session(session_key)
+        self._listed -= set(keys)
+        if keys:
+            log.info("server reset %s: %d sessions", server, len(keys))
             self._changed()
 
-    def _end_session(self, session_id: str) -> bool | None:
-        """Общая часть remove и clear: сессия и её очередь убраны, была активной — звук стоп,
-        курсор сброшен. None — сессии нет в списке, было ли активной — иначе."""
-        was_active = session_id == self._sessions.active
-        if not self._sessions.remove(session_id):
+    def older(self) -> None:
+        """Прокрутка списка вверх: следующая страница назад открытой сессии."""
+        session_key = self._sessions.active
+        if session_key is not None:
+            self._source.older(session_key.server, session_key.id)
+
+    def _list_newest(self, session_key: SessionKey) -> None:
+        """Открытие сессии впервые за запуск: самая новая страница (первый older источника)."""
+        if session_key not in self._listed:
+            self._listed.add(session_key)
+            self._source.older(session_key.server, session_key.id)
+
+    def _new_message(self, session_key: SessionKey, item: MessageInfo) -> Message:
+        """Сообщение сервера без текста: папка — имя сессии, время — at сервера."""
+        project = next((s.project for s in self._sessions.sessions if s.key == session_key), "")
+        return Message(session_key.server, session_key.id, item.id, project=project or None,
+                       received_at=self._time_of(item.at), sent=False)
+
+    @staticmethod
+    def _time_of(at: str) -> float | None:
+        try:
+            return datetime.fromisoformat(at).timestamp()
+        except ValueError:
+            log.warning("время сообщения %r не разобрано", at)
+            return None
+
+    def remove_session(self, session_key: SessionKey) -> None:
+        """«Удалить» в подтверждении ссылки «[ удалить ]» в строке сессии: сессия убрана у себя,
+        файлы и тексты сессии удалены, её поздние предложения — чужие; новое сообщение сервера
+        откроет её снова. Была активной — звук стоп, активной нет, пока пользователь не выберет
+        сессию: текущего нет, статус idle. Строка журнала — только при настоящей смене."""
+        if self._end_session(session_key) is not None:
+            log.info("session remove %s %s", session_key.id, session_key.server)
+            self._changed()
+
+    def _end_session(self, session_key: SessionKey) -> bool | None:
+        """Общая часть закрытия: сессия и её очередь убраны, была активной — звук стоп, курсор
+        сброшен. None — сессии нет в списке, было ли активной — иначе."""
+        was_active = session_key == self._sessions.active
+        if not self._sessions.remove(session_key):
             return None
         if was_active:
             self._halt()
             self._reset_cursor()
-        self._queues.pop(session_id).clear()
+        self._queues.pop(session_key).clear()
         return was_active
 
-    def select_session(self, session_id: str) -> None:
-        """Клик по закрытой папке и запрос `session select` (ввод текста в сессии, хук
-        UserPromptSubmit): активная или не из списка — ничего. Иначе звук стоп, она
-        активна, фокуса нет (текущего нет, idle): играть начнёт ▶, клик по строке или её новое
-        сообщение."""
-        if session_id == self._sessions.active or not self._sessions.has(session_id):
+    def select_session(self, session_key: SessionKey) -> None:
+        """Клик по закрытой папке и ввод текста в сессии (session_selected): активная или не из
+        списка — ничего. Иначе звук стоп, она активна, фокуса нет (текущего нет, idle): играть
+        начнёт ▶, клик по строке или её новое сообщение."""
+        if session_key == self._sessions.active or not self._sessions.has(session_key):
             return
-        self._activate(session_id)
-        log.info("session select %s", session_id)
+        self._activate(session_key)
+        log.info("session select %s %s", session_key.id, session_key.server)
         self._changed()
 
-    def move_session(self, session_id: str, index: int) -> None:
+    def move_session(self, session_key: SessionKey, index: int) -> None:
         """Перетаскивание папки в окне: сессия встаёт на место index списка. Звук, активная
         сессия и очереди не меняются; порядок — в sessions.json, переживает перезапуск плеера."""
-        if self._sessions.move(session_id, index):
-            log.info("session move %s %d", session_id, index)
+        if self._sessions.move(session_key, index):
+            log.info("session move %s %d", session_key.id, index)
             self._changed()
 
-    def select_typed_session(self, session_id: str) -> None:
-        """Запрос `session select` (ввод текста в сессии, хук UserPromptSubmit): при нажатой
-        кнопке ⏩ — как клик по папке (select_session); при отжатой — ничего, сессию открывает
-        только клик."""
+    def select_typed_session(self, session_key: SessionKey) -> None:
+        """Ввод текста в сессии (session_selected): при нажатой кнопке ⏩ — как клик по папке
+        (select_session); при отжатой — ничего, сессию открывает только клик."""
         if self._autoplay:
-            self.select_session(session_id)
+            self.select_session(session_key)
 
-    def _activate(self, session_id: str) -> None:
-        """Сессия из списка становится активной: звук стоп, фокуса нет (текущего нет, idle)."""
+    def _activate(self, session_key: SessionKey) -> None:
+        """Сессия из списка становится активной: звук стоп, фокуса нет (текущего нет, idle);
+        впервые за запуск — запрос самой новой страницы."""
         self._halt()
-        self._sessions.select(session_id)
+        self._sessions.select(session_key)
         self._reset_cursor()
+        self._list_newest(session_key)
 
     def close_session(self) -> None:
         """Клик по открытой папке: звук стоп, активной нет, пока пользователь не выберет
         сессию; её сообщения и файлы остаются. Без активной — ничего."""
-        session_id = self._sessions.active
+        session_key = self._sessions.active
         if not self._sessions.deselect():
             return
-        log.info("session close %s", session_id)
+        log.info("session close %s", session_key.id)
         self._halt()
         self._reset_cursor()
         self._changed()
 
-    def take_task(self, task: HookTask) -> None:
-        """Задача пришла через API (POST /speak: речь хука `claude-tts speak`, плагин OpenCode,
-        любой клиент; сессию клиент добавляет раньше — POST /session add или cwd задачи). Сессии
-        нет в списке — задача удалена (строка «dropped»). Иначе (строка «chars» — её читает e2e)
-        сообщение с её текстом — в конец очереди сессии, ещё без звука; сессия активна и
-        плеер ведёт сам (признак _leads_itself: свой текст не звучит и его экран закрыт) — с
-        делением текста в синтез уйдёт первое предложение (_feed), а без делителя текст уходит
-        в синтез разом; иначе сообщение отложено (строка «deferred») до play/pause. Деление
-        текста запрашивается и у отложенного: текст не меняется и при переозвучке. Голос и
-        скорость задачи хука не используются: голос — из настроек плеера."""
-        session_id = task.session_id
-        if not self._sessions.has(session_id):
-            log.info("task %s %s dropped: not in list", task.id, session_id)
+    def _need_text(self, message: Message) -> None:
+        """Текст сообщения — у источника серверов, если ещё не запрошен; ответ — _on_text."""
+        if message in self._fetching:
             return
-        log.info("task %s %s %d chars", task.id, session_id, len(task.text))
-        message = Message(session_id, project=task.project, text=task.text,
-                          received_at=task.timestamp)
-        queue = self._queues[session_id]
-        queue.append(message)
-        if session_id == self._sessions.active and self._leads_itself():
-            if self._splitter is not None:
-                message.sent = False  # первое предложение — с делением текста (_feed)
-            else:
-                self._send(queue, message, f"задача хука {task.id}")
+        self._fetching.add(message)
+        self._source.fetch_text(message.server, message.session_id, message.number,
+                              lambda text: self._on_text(message, text))
+
+    def _on_text(self, message: Message, text: str | None) -> None:
+        """Ответ источника на fetch_text. Сообщение уже ушло из очередей — ничего. None —
+        «нет текста» (no_text): текущее, ждущее текста, кончается, очередь идёт дальше. Текст —
+        в сообщение; начатое без текста (_send_on_text) и новое активной сессии без делителя —
+        сразу в синтез разом; деление запрашивается (дальше — по предложениям, _feed)."""
+        self._fetching.discard(message)
+        queue = self._queue_of(message)
+        if queue is None:
+            self._send_on_text.discard(message)
+            return
+        if text is None:
+            message.no_text = True
+            self._send_on_text.discard(message)
+            log.info("no text %s %d %s", message.session_id, message.number, message.server)
         else:
-            message.sent = False
-            message.deferred = True
-            log.info("task %s %s deferred", task.id, session_id)
-        self._split(message)
+            message.text = text
+            message.no_text = False
+            whole = self._splitter is None and not message.deferred and not message.task_ids
+            if message in self._send_on_text or whole:
+                self._send_on_text.discard(message)
+                self._send(queue, message, f"сообщение {message.number}")
+            self._split(message)
+        if message is self._current:
+            self._end_if_waiting()
         self._changed()
+
+    def _queue_of(self, message: Message) -> MessageQueue | None:
+        return next((q for q in self._queues.values() if message in q.messages), None)
 
     def _send(self, queue: MessageQueue, message: Message, origin: str) -> None:
         """Весь текст message очереди queue — в синтез одной задачей голосом настроек;
-        отложенное перестаёт им быть. Деления ещё нет — текст делится здесь той же функцией.
-        Произносить нечего — задачи нет, ждать нечего (sent False), строка в журнал с origin."""
+        отложенное перестаёт им быть. Текста нет — он скачивается и уходит в синтез, когда придёт
+        (_on_text). Деления ещё нет — текст делится здесь той же функцией. Произносить нечего —
+        задачи нет, ждать нечего (sent False), строка в журнал с origin."""
         message.deferred = False
+        if message.text is None:
+            message.sent = False
+            self._send_on_text.add(message)
+            self._need_text(message)
+            return
         message.voice = self._voice
         sentences = (message.speech if message.speech is not None
                      else speech_sentences(message.text or ""))
@@ -533,11 +670,12 @@ class Player:
         self._changed()
 
     def shutdown(self) -> None:
-        """Выход процесса: другие плееры продолжают сразу, без тишины; деление текста и синтез
-        остановлены; сообщения — в messages.json для следующего запуска (файлы
-        непрослушанных остаются в store/, прослушанных — удаляются), вместе с id их задач."""
+        """Выход процесса: источник серверов остановлен; другие плееры продолжают сразу, без
+        тишины; деление текста и синтез остановлены; непрослушанные сообщения — в messages.json
+        для следующего запуска (их файлы остаются в store/), вместе с id их задач и номерами
+        прослушанных; прослушанные с файлами убраны."""
         self._shut = True
-        self._api.stop()  # первым: новые запросы плеер уже не меняют
+        self._source.stop()  # первым: недоставленные вызовы источника плеер уже не меняют
         if self._gap_id:
             GLib.source_remove(self._gap_id)
             self._gap_id = 0
@@ -551,7 +689,7 @@ class Player:
         self._synthesizer.stop()
         position = self._now()
         self._halt()
-        self._saved.save(self._release(position))
+        self._saved.save(self._release(position), self._heard)
 
     def _release(self, position: float) -> QueueSnapshot:
         """Снимки очередей всех сессий одним снимком (сообщение помнит свою сессию); текущее
@@ -678,14 +816,11 @@ class Player:
         self._output_down = False
 
     def take_sentence(self, sentence: Sentence) -> None:
-        """Предложение синтезировано (Synthesizer; или пришло через API, POST /sentence) и уже
-        лежит в store/; строки error больше нет: синтез снова идёт. Предложение — в очередь,
-        которой принадлежит его задача; ничья — играемой, она удаляет его как чужое. Предложение другой сессии не играет, но может завершить
-        ожидающее текущее: порядок задач общий. Предложение без id задачи (обёртка не нашла
-        current_message в playback.json демона claude-tts) относится к задаче своего прохода синтеза, если
-        у какого-то сообщения уже есть предложение с той же меткой прохода."""
+        """Предложение синтезировано (Synthesizer) и уже лежит в store/; строки error больше нет:
+        синтез снова идёт. Предложение — в очередь, которой принадлежит его задача; ничья —
+        играемой, она удаляет его как чужое. Предложение другой сессии не играет, но может
+        завершить ожидающее текущее: порядок задач общий."""
         self._error = ""
-        sentence = self._claim_unknown(sentence)
         queue = next((q for q in self._queues.values() if q.owns(sentence.task_id)), self._queue)
         current = self._current
         playing_it = current is not None and sentence.task_id in current.task_ids
@@ -713,17 +848,6 @@ class Player:
         if not any(stopped is m for m in messages):
             return True
         return messages.index(message) > messages.index(stopped)
-
-    def _claim_unknown(self, sentence: Sentence) -> Sentence:
-        if sentence.task_id != UNKNOWN_TASK:
-            return sentence
-        task_id = next((t for q in self._queues.values()
-                        if (t := q.task_of_pass(sentence.session_id, sentence.token))), None)
-        if task_id is None:
-            return sentence
-        log.info("предложение без id задачи отнесено к задаче %s по проходу %s: %s", task_id,
-                 sentence.token, sentence.path.name)
-        return replace(sentence, task_id=task_id)
 
     def _on_started(self, path: Path) -> None:
         if self._output_down:
@@ -768,8 +892,8 @@ class Player:
 
     def _message_end(self) -> None:
         current = self._current
-        if not self._queue.is_complete(current):
-            return  # ждём предложение: статус playing, звук молчит
+        if current in self._fetching or not self._queue.is_complete(current):
+            return  # ждём текст или предложение: статус playing, звук молчит
         log.info("ended %s %s", current.session_id, self._queue.task_of(current))
         self._mark_heard(current)
         if not self._starts_by_itself():
@@ -790,14 +914,14 @@ class Player:
     def _starts_by_itself(self) -> bool:
         """Плеер сам начинает следующее и новое: свой текст не звучит (нет удержания) и его
         экран закрыт. Решает конец сообщения и первое предложение в idle;
-        задачу хука решает тот же признак напрямую (_leads_itself)."""
+        новое сообщение сервера решает тот же признак напрямую (_leads_itself)."""
         return self._leads_itself()
 
     def _leads_itself(self) -> bool:
         """Плеер ведёт сам, новое отдаётся в синтез сразу: свой текст не звучит (нет удержания)
         и экран своего текста закрыт. Единственное место
-        этого условия: по нему _starts_by_itself решает переходы, а take_task — отправку
-        или отсрочку задачи."""
+        этого условия: по нему _starts_by_itself решает переходы, а message_created — синтез
+        или отсрочку нового сообщения."""
         return not self._held and not self._text_open
 
     def _stop_after(self, message: Message) -> None:
@@ -823,12 +947,17 @@ class Player:
 
     def _mark_heard(self, message: Message) -> None:
         """Завершённое сообщение дослушано (конец или уход с него): прослушано, если синтез ни
-        одного его предложения не сорвался; со сбоем — нет, его начало озвучит заново."""
+        одного его предложения не сорвался и текст был; со сбоем — нет, его начало озвучит
+        заново; без текста (no_text) — тоже нет. Номер прослушанного запоминается (_heard):
+        источник его больше не вернёт; в messages.json оно не сохраняется."""
         if message.failed:
             log.info("не прослушано %s: синтез предложений %s сорвался", message.session_id,
                      sorted(message.failed))
             return
+        if message.no_text:
+            return
         self._queue.mark_heard(message)
+        self._heard.setdefault(message.server, set()).add(message.number)
 
     def _begin(self, message: Message, requested: bool) -> None:
         self._start(message, 0.0, requested)
@@ -904,12 +1033,22 @@ class Player:
         if listening and not current.deferred and queue.by_sentence(current):
             self._feed_next(queue, current)
         for message in queue.messages:
-            if not message.deferred and not message.heard and self._unfed(queue, message):
-                self._feed_next(queue, message)
+            if not message.deferred and not message.heard:
+                self._feed_first(queue, message)
         if listening and self._leads_itself():
             upcoming = queue.following(current)
-            if upcoming is not None and upcoming.deferred and self._unfed(queue, upcoming):
-                self._feed_next(queue, upcoming)
+            if upcoming is not None and upcoming.deferred:
+                self._feed_first(queue, upcoming)
+
+    def _feed_first(self, queue: MessageQueue, message: Message) -> None:
+        """Первое предложение сообщения, в синтез которого ничего не отдавалось; текста нет —
+        сначала текст (без звука и без сбоя «нет текста»: его повторяет только начало
+        проигрывания)."""
+        if message.text is None:
+            if not message.sentences and not message.task_ids and not message.no_text:
+                self._need_text(message)
+        elif self._unfed(queue, message):
+            self._feed_next(queue, message)
 
     @staticmethod
     def _unfed(queue: MessageQueue, message: Message) -> bool:
@@ -1132,8 +1271,8 @@ class Player:
         никогда. У играемой фокус: текущее есть
         и статус playing, paused или stopped; либо в idle есть ответ, до которого дойдёт
         автопереход, — новее текущего (без текущего — любой), отданный в синтез в этом запуске
-        и ещё синтезируемый (не отложен, не прослушан, в синтезе его предложение): его первое предложение начнёт его само, и пачка ответов быстрее синтеза не
-        теряет ранние. Восстановленное из messages.json фокуса не даёт, даже растущее: иначе
+        и ещё синтезируемый или ждущий текста для синтеза (не отложен, не прослушан): его первое
+        предложение начнёт его само, и пачка ответов быстрее синтеза не теряет ранние. Восстановленное из messages.json фокуса не даёт, даже растущее: иначе
         сообщение, чей конец прошёл без плеера и уже не будет замечен, держало бы очередь
         необрезанной."""
         if queue is not self._queue:
@@ -1143,13 +1282,14 @@ class Player:
         ahead = queue.messages
         if self._current is not None:
             ahead = ahead[ahead.index(self._current) + 1:]
-        return any(m in self._sent_in_run and not m.deferred and not m.heard
-                   and queue.in_flight(m) for m in ahead)
+        return any(not m.deferred and not m.heard
+                   and (m in self._fetching or m in self._sent_in_run and queue.in_flight(m))
+                   for m in ahead)
 
     def _trim_history(self) -> None:
         """Очереди без фокуса — до tail, самые старые первыми; текущее места в tail не
         занимает и не удаляется. С фокусом — до tail позади текущего, новее него копится.
-        Ушедшие из очередей забываются в _sent_in_run."""
+        Ушедшие из очередей забываются в _sent_in_run. Затем сроки кэша (_expire_cache)."""
         for queue in self._queues.values():
             if not self._focused(queue):
                 queue.trim(keep=self._current)
@@ -1157,6 +1297,29 @@ class Player:
                 queue.trim_behind(self._current)
         live = {m for queue in self._queues.values() for m in queue.messages}
         self._sent_in_run &= live
+        self._expire_cache()
+
+    def _expire_cache(self) -> None:
+        """Кэш по настройкам: текст сверх text_cache_count самых новых или старше
+        text_cache_days дней убран (озвучка, если есть, играет; понадобится — скачается снова),
+        озвучка сверх audio_cache_count или старше audio_cache_days — удалена, сообщение снова
+        отложено. Текущее, следующее за ним (его текст и первое предложение берутся заранее —
+        убранные, они скачивались бы снова) и озвучиваемое (MessageQueue.in_flight) не трогаются."""
+        current = self._current
+        upcoming = self._queue.following(current) if current in self._queue.messages else None
+        owned = [(queue, m) for queue in self._queues.values() for m in queue.messages
+                 if m is not current and m is not upcoming]
+        now = time.time()
+        queue_of = {id(m): queue for queue, m in owned}
+        texts = [m for _, m in owned if m.text is not None]
+        for message in expired(texts, self._cache.text_cache_count,
+                               self._cache.text_cache_days, now):
+            queue_of[id(message)].forget_text(message)
+        voiced = [m for queue, m in owned if m.sentences and not queue.in_flight(m)]
+        for message in expired(voiced, self._cache.audio_cache_count,
+                               self._cache.audio_cache_days, now):
+            log.info("озвучка %s %d убрана из кэша", message.session_id, message.number)
+            queue_of[id(message)].uncache_audio(message)
 
     def _changed(self) -> None:
         """Каждая смена статуса доходит сюда: сначала длина очередей по фокусу, предложения

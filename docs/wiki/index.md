@@ -30,9 +30,9 @@ okf_version: "0.2.1"
 * [Сервер: приём хуков Claude Code К1](modules/server/claude-code-hooks.md) - POST /claude-code/{event}, входящая таблица и разборщик, разбор событий хука и transcript без повторов.
 * [Сервер: хранилище и журнал событий](modules/server.md) - tts_server: хранилище Store, маршруты К2, поток событий К3, маршруты К6, окружение и запуск serve.
 * [Синтез, деление на предложения и хранение](modules/synthesis-and-storage.md) - Synthesizer и TextSpeaker синтезируют через TTS сервис К5, SentenceSplitter делит текст сообщения, хранилище предложений и messages.json.
-* [Ядро плеера: курсор, очереди, сессии](modules/player-core.md) - Player ведёт курсор по очередям сессий; MessageQueue, Sessions и модель данных.
+* [Ядро плеера: курсор, очереди, сессии](modules/player-core.md) - Player ведёт курсор по очередям сессий серверов; FeedPort, MessageQueue, Sessions, кэш и модель данных.
 
 # Testing
 
 * [GUI-тесты окна и e2e плеера](testing/gui-and-e2e.md) - Случаи окна под broadwayd, как их запускает test_window_gui, и приёмка процесса плеера в test_player_e2e
-* [Запуск тестов и общие заглушки](testing/running-tests.md) - Команда запуска, окружение GIO без GVfs, общие заглушки API плеера и MPRIS
+* [Запуск тестов и общие заглушки](testing/running-tests.md) - Команда запуска, окружение GIO без GVfs, общие заглушки источника серверов, API плеера и MPRIS

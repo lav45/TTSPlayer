@@ -175,7 +175,9 @@ class SaveTest(PlayerSettingsCase):
                          {"tail": 3, "autoplay": True, "pause_others": True, "gap_ms": 3000,
                           "listen_host": "127.0.0.1", "listen_port": 8737,
                           "tts_url": "http://127.0.0.1:8738", "voice": "supertonic-3",
-                          "speaker": 3, "lang": "ru", "speed": 1.7})
+                          "speaker": 3, "lang": "ru", "speed": 1.7,
+                          "servers": ["http://127.0.0.1:8737"], "text_cache_count": 500,
+                          "text_cache_days": 30, "audio_cache_count": 200, "audio_cache_days": 7})
         self.assertEqual([p.name for p in self.dir.iterdir()], ["settings.json"])
 
     def test_pause_others_false_is_written(self):
@@ -184,7 +186,9 @@ class SaveTest(PlayerSettingsCase):
                          {"tail": 4, "autoplay": True, "pause_others": False, "gap_ms": 3000,
                           "listen_host": "127.0.0.1", "listen_port": 8737,
                           "tts_url": "http://127.0.0.1:8738", "voice": "supertonic-3",
-                          "speaker": 3, "lang": "ru", "speed": 1.7})
+                          "speaker": 3, "lang": "ru", "speed": 1.7,
+                          "servers": ["http://127.0.0.1:8737"], "text_cache_count": 500,
+                          "text_cache_days": 30, "audio_cache_count": 200, "audio_cache_days": 7})
 
     def test_listen_address_is_written_and_read_back(self):
         self.settings.save(Prefs(listen_host="0.0.0.0", listen_port=9000))
@@ -304,6 +308,48 @@ class ImportVoiceTest(PlayerSettingsCase):
     def test_no_file_and_no_persona_values_writes_nothing(self):
         self.settings.import_voice({})
         self.assertFalse(self.path.exists())
+
+
+
+class ServersAndCacheTest(PlayerSettingsCase):
+    """Серверы К3/К6 и сроки кэша: текст — 500 сообщений и 30 дней, озвучка — 200 и 7 дней."""
+
+    def test_defaults(self):
+        prefs = self.settings.load()
+        self.assertEqual((("http://127.0.0.1:8737",), 500, 30, 200, 7),
+                         (prefs.servers, prefs.text_cache_count, prefs.text_cache_days,
+                          prefs.audio_cache_count, prefs.audio_cache_days))
+
+    def test_saved_and_read_back(self):
+        prefs = Prefs(servers=("http://10.0.0.2:8737", "http://127.0.0.1:9000"), text_cache_count=10,
+                      text_cache_days=2, audio_cache_count=3, audio_cache_days=1)
+        self.settings.save(prefs)
+        self.assertEqual(prefs, self.settings.load())
+        self.assertEqual(["http://10.0.0.2:8737", "http://127.0.0.1:9000"],
+                         json.loads(self.path.read_text(encoding="utf-8"))["servers"])
+
+    def test_no_servers_is_allowed(self):
+        self.write_raw('{"servers": []}')
+        self.assertEqual((), self.settings.load().servers)
+
+    def test_bad_servers_default_with_warning(self):
+        for value in ('"http://a:1"', '["http://a:1/path"]', '["a:1"]', '[1]'):
+            with self.subTest(value=value):
+                prefs = self.load_warned('{"servers": %s, "tail": 7}' % value)
+                self.assertEqual((Prefs().servers, 7), (prefs.servers, prefs.tail))
+
+    def test_bad_cache_limits_default_with_warning(self):
+        for key in ("text_cache_count", "text_cache_days", "audio_cache_count", "audio_cache_days"):
+            for value in ("0", "-1", "1.5", "true", '"5"'):
+                with self.subTest(key=key, value=value):
+                    prefs = self.load_warned('{"%s": %s}' % (key, value))
+                    self.assertEqual(getattr(Prefs(), key), getattr(prefs, key))
+
+    def test_save_rejects_bad_server_and_limit(self):
+        with self.assertRaisesRegex(SettingsError, "http://хост:порт"):
+            self.settings.save(Prefs(servers=("localhost",)))
+        with self.assertRaisesRegex(SettingsError, "целое ≥ 1"):
+            self.settings.save(Prefs(audio_cache_days=0))
 
 
 if __name__ == "__main__":

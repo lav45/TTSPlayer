@@ -1,7 +1,6 @@
-"""Приёмка плеера через его API: процесс tts_player слушает порт; сессии и задачи — POST /session и
-POST /speak; синтез — заглушка TTS сервиса К5 (FakeTtsService) по tts_url настроек: держит запросы
-(предложения тест кладёт сам настоящим `tts-player sink`, POST /sentence, с id задачи синтеза из
-журнала плеера) или отвечает WAV; проверка — строки stderr."""
+"""Приёмка процесса плеера: сессии и сообщения — с заглушки сервера сообщений (FakeMessageServer: К3 и
+К6) по servers настроек; синтез — заглушка TTS сервиса К5 (FakeTtsService) по tts_url настроек: отвечает
+WAV или держит запросы; проверка — строки stderr плеера."""
 import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
 import http.server
 import io
@@ -16,35 +15,25 @@ import tempfile
 import threading
 import time
 import unittest
-import urllib.request
+import urllib.parse
 import uuid
 import wave
 from pathlib import Path
 
 from gi.repository import GLib
 
-from tests.fake_player_api import free_port
 from tests.mpris_fake import FakeBus, FakePlayer
 
 ROOT = Path(__file__).resolve().parent.parent
-SINK = (str(ROOT / "bin" / "tts-player"), "sink")
 WAIT = 10.0
 QUIET = 1.0
-SETTLE_S = 3.0  # задача синтеза после забранной задачи хука: с делением текста, шагом цикла позже
 RATE = 8000
 SECONDS = 0.25
 PROTOCOL = ("playing ", "error ")
+AT = "2026-12-19T10:00:00+00:00"
+BROKEN = "Битый."  # на это предложение заглушка TTS отвечает WAV с испорченными данными
 # строка журнала плеера о задаче синтеза: «piece <сессия> i/n <id>» или «whole <сессия> n <id>»
 SYNTHESIS_LINE = re.compile(r"^(?:piece|whole) (?P<session>\S+) \S+ (?P<task>[0-9a-f]+)$")
-
-
-def make_wav(path: Path, seconds: float = SECONDS) -> Path:
-    with wave.open(str(path), "wb") as f:
-        f.setnchannels(1)
-        f.setsampwidth(2)
-        f.setframerate(RATE)
-        f.writeframes(b"\x00\x00" * int(RATE * seconds))
-    return path
 
 
 def wav_bytes(seconds: float = SECONDS) -> bytes:
@@ -59,12 +48,14 @@ def wav_bytes(seconds: float = SECONDS) -> bytes:
 
 class FakeTtsService:
     """Заглушка TTS сервиса К5 на http.server в процессе теста: GET /voices — supertonic-3;
-    POST /synthesize запоминается (requests) и держится до stop — синтез плеера стоит, а
-    предложения кладёт тест; answering — сразу отвечает WAV."""
+    POST /synthesize запоминается (requests) и сразу отвечает WAV длиной seconds (на BROKEN —
+    заголовок WAV и мусор вместо данных); answering False — держит запрос до stop, синтез
+    плеера стоит."""
 
     def __init__(self) -> None:
         self.requests: list[dict] = []
-        self.answering = False
+        self.answering = True
+        self.seconds = SECONDS  # длина WAV ответа
         self.released = threading.Event()
         service = self
 
@@ -79,7 +70,10 @@ class FakeTtsService:
                 if not service.answering:
                     service.released.wait(WAIT * 6)  # плеер к этому времени уже вышел
                     return
-                self.reply(200, wav_bytes(), "audio/wav")
+                if service.requests[-1]["text"] == BROKEN:
+                    self.reply(200, b"RIFF\x24\x00\x00\x00WAVE" + b"not a wav at all", "audio/wav")
+                    return
+                self.reply(200, wav_bytes(service.seconds), "audio/wav")
 
             def reply(self, status: int, body: bytes, kind: str) -> None:
                 self.send_response(status)
@@ -102,22 +96,167 @@ class FakeTtsService:
         self.server.server_close()
 
 
+class FakeMessageServer:
+    """Заглушка сервера сообщений на http.server в процессе теста: открытые сессии (GET /sessions),
+    поток событий К3 (GET /events: без Last-Event-ID — состояние и блок с одним id, с ним — события
+    после него, затем новые по мере появления) и К6 (страницы сообщений и сообщение с текстом).
+    Номер сообщения — номер его события message.created, как у настоящего сервера."""
+    EPOCH = "e2e"
+
+    def __init__(self) -> None:
+        self.changed = threading.Condition()
+        self.open_sessions: dict[str, dict] = {}
+        self.messages: dict[str, list[dict]] = {}  # session_id → по возрастанию id
+        self.events: list[tuple[int, str, dict]] = []
+        self.last = 0
+        self.streams = 0  # сколько раз подключались к /events
+        self.paths: list[str] = []
+        self.stopping = False
+        server = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self) -> None:  # noqa: N802
+                url = urllib.parse.urlsplit(self.path)
+                server.paths.append(url.path)
+                parts = url.path.strip("/").split("/")
+                if parts == ["events"]:
+                    self.stream(self.headers.get("Last-Event-ID"))
+                elif parts == ["sessions"]:
+                    with server.changed:
+                        self.reply(200, list(server.open_sessions.values()))
+                elif len(parts) == 3 and parts[0] == "sessions" and parts[2] == "messages":
+                    self.reply(*server.page(parts[1], urllib.parse.parse_qs(url.query)))
+                elif len(parts) == 4 and parts[0] == "sessions" and parts[2] == "messages":
+                    self.reply(*server.message(parts[1], int(parts[3])))
+                else:
+                    self.reply(404, {"error": "нет"})
+
+            def reply(self, status: int, body) -> None:
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def stream(self, last_event_id: str | None) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                with server.changed:
+                    server.streams += 1
+                    server.changed.notify_all()
+                    if last_event_id is None:
+                        chunk = "".join(block(None, "session.opened", info)
+                                        for info in server.open_sessions.values())
+                        chunk += f"id: {server.EPOCH}:{server.last}\n\n"
+                        sent = server.last
+                    else:
+                        chunk, sent = "", int(last_event_id.rsplit(":", 1)[1])
+                try:
+                    self.wfile.write(chunk.encode())
+                    self.wfile.flush()
+                    while True:
+                        with server.changed:
+                            server.changed.wait_for(lambda: server.stopping or server.last > sent, 0.5)
+                            if server.stopping:
+                                return
+                            fresh = [e for e in server.events if e[0] > sent]
+                        if fresh:
+                            sent = fresh[-1][0]
+                        text = "".join(block(f"{server.EPOCH}:{n}", name, data) for n, name, data in fresh)
+                        self.wfile.write((text or ": ping\n\n").encode())
+                        self.wfile.flush()
+                except OSError:
+                    return
+
+            def log_message(self, *args) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def stop(self) -> None:
+        with self.changed:
+            self.stopping = True
+            self.changed.notify_all()
+        self.server.shutdown()
+        self.server.server_close()
+
+    def event(self, name: str, data: dict) -> int:
+        with self.changed:
+            self.last += 1
+            self.events.append((self.last, name, data))
+            self.changed.notify_all()
+            return self.last
+
+    def open(self, session_id: str, cwd: str = "/w/proj") -> None:
+        info = {"session_id": session_id, "cwd": cwd, "harness": "claude-code", "at": AT}
+        with self.changed:
+            self.open_sessions[session_id] = info
+            self.messages.setdefault(session_id, [])
+        self.event("session.opened", info)
+
+    def close(self, session_id: str) -> None:
+        with self.changed:
+            del self.open_sessions[session_id]
+        self.event("session.closed", {"session_id": session_id})
+
+    def select(self, session_id: str) -> None:
+        self.event("session.selected", {"session_id": session_id})
+
+    def say(self, session_id: str, text: str) -> int:
+        """Сообщение с текстом: message.created; его номер."""
+        with self.changed:
+            number = self.last + 1
+            self.messages[session_id].append({"id": number, "session_id": session_id, "kind": "reply",
+                                              "text": text, "at": AT})
+        self.event("message.created", {"id": number, "session_id": session_id, "kind": "reply", "at": AT})
+        return number
+
+    def page(self, session_id: str, query: dict) -> tuple[int, dict]:
+        """Самые новые limit (по умолчанию 10) или старее iterator=-<id>; data по возрастанию."""
+        with self.changed:
+            if session_id not in self.messages:
+                return 404, {"error": "нет сессии"}
+            limit = int(query.get("limit", ["10"])[0])
+            iterator = query.get("iterator", [None])[0]
+            items = self.messages[session_id]
+            if iterator is not None:
+                items = [m for m in items if m["id"] < -int(iterator)]
+            data = [{"id": m["id"], "kind": m["kind"], "at": m["at"]} for m in items[-limit:]]
+            done = len(items) <= limit
+        first = data[0]["id"] if data else None
+        return 200, {"data": data, "iterator": None if not data else str(data[-1]["id"]),
+                     "prevIterator": None if first is None else f"-{first}", "done": done}
+
+    def message(self, session_id: str, number: int) -> tuple[int, dict]:
+        with self.changed:
+            found = next((m for m in self.messages.get(session_id, []) if m["id"] == number), None)
+        return (404, {"error": "нет сообщения"}) if found is None else (200, found)
+
+    def wait_streams(self, count: int) -> None:
+        with self.changed:
+            if not self.changed.wait_for(lambda: self.streams >= count, WAIT):
+                raise AssertionError("плеер не подключился к потоку событий")
+
+
+def block(event_id: str | None, name: str, data: dict) -> str:
+    head = "" if event_id is None else f"id: {event_id}\n"
+    return f"{head}event: {name}\ndata: {json.dumps(data)}\n\n"
+
+
 class PlayerProcessCase(unittest.TestCase):
     """Процесс плеера во временном окружении: свой XDG_RUNTIME_DIR, свой XDG_CONFIG_HOME
     (настройки плеера пользователя не читаются), своя сессионная шина D-Bus (Gio.TestDBus:
     настоящие плееры пользователя не ставятся на паузу ни в одном e2e), свой HOME (config.json
-    claude-tts там нет — голос по умолчанию), заглушка TTS сервиса (tts_url в settings.json).
-
-    API плеера слушает свободный порт (settings.json во временном XDG_CONFIG_HOME); его адрес —
-    TTS_PLAYER_URL окружения клиентов (sink, `tts-player session`). start_player ждёт /health.
-
-    drop() кладёт предложение вместо синтеза: первое предложение нового token — сначала задача
-    хука (hook_task, POST /speak), id задачи синтеза — из строки журнала плеера (SYNTHESIS_LINE);
-    task() делает его текущим, и sink() передаёт его приёмнику в CLAUDE_TTS_MESSAGE_ID; без
-    task() id "unknown". Сессию задачи hook_task до первой её задачи регистрирует запросом
-    POST /session add (register), как `tts-player-hook start`: задачи сессии не из списка плеер
-    удаляет. Первая зарегистрированная сессия активна — в синтез уходят только её задачи,
-    поэтому тесты с задачами в синтез держат одну сессию."""
+    claude-tts там нет — голос по умолчанию), заглушка сервера сообщений (servers в settings.json)
+    с открытой сессией self.session и заглушка TTS сервиса (tts_url). start_player ждёт, когда
+    плеер подключится к потоку событий сервера."""
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -129,8 +268,6 @@ class PlayerProcessCase(unittest.TestCase):
         self.home = self.tmp / "home"
         self.home.mkdir()
         self.store = self.runtime / "tts-player" / "store"
-        self.wavs = self.tmp / "wavs"
-        self.wavs.mkdir()
         self.lines: queue.Queue[str] = queue.Queue()
         self.log: list[str] = []  # все строки stderr плеера, и прочитанные next_line
         self.proc: subprocess.Popen | None = None
@@ -138,18 +275,12 @@ class PlayerProcessCase(unittest.TestCase):
         self.addCleanup(self.bus.down)  # первым: снимается последним, после процесса плеера
         self.tts = FakeTtsService()
         self.addCleanup(self.tts.stop)
-        self.task_ids: dict[str, str] = {}  # token предложений → id задачи синтеза
-        # открытая сессия прошлого запуска (sessions.json, контракт (15)): без окна сессию больше
-        # нечем открыть, а задачи закрытой в демон не уходят
+        self.server = FakeMessageServer()
+        self.addCleanup(self.server.stop)
         self.session = uuid.uuid4().hex
-        self.write_sessions(self.session, [self.session])
-        self.registered: set[str] = {self.session}  # сессии, для которых положен запрос add
-        self.hook_id = ""  # id последней задачи хука из hook_task()
-        self.port = free_port()
-        self.url = f"http://127.0.0.1:{self.port}"
+        self.server.open(self.session)
         self.write_settings()
         self.extra_env: dict[str, str] = {}  # поверх окружения процесса плеера
-        self.current_task: str | None = None  # id сообщения, которое «играет демон» (task())
 
     def env(self) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if k != "XDG_RUNTIME_DIR"}
@@ -157,7 +288,6 @@ class PlayerProcessCase(unittest.TestCase):
         env["XDG_CONFIG_HOME"] = str(self.config)
         env["HOME"] = str(self.home)
         env["DBUS_SESSION_BUS_ADDRESS"] = self.bus.address
-        env["TTS_PLAYER_URL"] = self.url
         env.update(self.extra_env)
         return env
 
@@ -196,12 +326,13 @@ class PlayerProcessCase(unittest.TestCase):
         return [sys.executable, "-m", "tts_player", "--no-gui", *args]
 
     def write_settings(self, path: Path | None = None, **prefs) -> None:
-        """settings.json плеера: порт API этого теста, адрес заглушки TTS сервиса и prefs."""
+        """settings.json плеера: адреса заглушек сервера сообщений и TTS сервиса и prefs."""
         path = self.config / "tts-player" / "settings.json" if path is None else path
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"listen_port": self.port, "tts_url": self.tts.url, **prefs}))
+        path.write_text(json.dumps({"servers": [self.server.url], "tts_url": self.tts.url, **prefs}))
 
     def start_player(self, sink: str = "fakesink", *extra: str) -> None:
+        streams = self.server.streams
         self.proc = subprocess.Popen(
             self.command("--audio-sink", sink, *extra),
             cwd=ROOT, env=self.env(), stdin=subprocess.DEVNULL,
@@ -209,25 +340,21 @@ class PlayerProcessCase(unittest.TestCase):
         )
         self.addCleanup(self.terminate)
         threading.Thread(target=self.pump, args=(self.proc,), daemon=True).start()
-        self.wait_api()
+        self.server.wait_streams(streams + 1)
 
-    def wait_api(self) -> None:
-        """API плеера отвечает на /health: старт прошёл, восстановление разобрано."""
-        deadline = time.monotonic() + WAIT
-        while True:
-            try:
-                with urllib.request.urlopen(f"{self.url}/health", timeout=1):
-                    return
-            except OSError:
-                self.assertIsNone(self.proc.poll(), "плеер вышел до ответа API")
-                self.assertLess(time.monotonic(), deadline, "API плеера не ответил")
-                time.sleep(0.05)
+    def start_listening(self, sink: str = "fakesink") -> None:
+        """Первый запуск: сессия self.session пришла с сервера и открылась сама (⏩), её новая
+        страница получена (пустая) — новые сообщения придут событиями."""
+        self.start_player(sink)
+        self.next_line(f"session add {self.session} ")
+        self.next_line(f"listed {self.session} 0 of 0 ")
 
-    def post_json(self, path: str, data: dict) -> dict:
-        request = urllib.request.Request(f"{self.url}{path}", data=json.dumps(data).encode(),
-                                         headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=WAIT) as response:
-            return json.loads(response.read())
+    def restart(self) -> None:
+        """SIGTERM, выход 0 и новый запуск в том же окружении."""
+        self.proc.send_signal(signal.SIGTERM)
+        self.assertEqual(0, self.proc.wait(timeout=WAIT))
+        self.lines = queue.Queue()
+        self.start_player()
 
     def terminate(self) -> None:
         if self.proc is not None and self.proc.poll() is None:
@@ -240,78 +367,17 @@ class PlayerProcessCase(unittest.TestCase):
             self.lines.put(line.rstrip("\n"))
         proc.stderr.close()
 
-    def sentence(self, session: str, token: str, index: int, valid: bool = True,
-                 seconds: float = SECONDS) -> Path:
-        path = self.wavs / f"tts_queue_{session}_{token}_s{index}.wav"
-        if valid:
-            make_wav(path, seconds)
-        else:
-            path.write_bytes(b"not a wav at all")
-        return path
-
-    def task(self, task_id: str) -> None:
-        """Предложение какой задачи синтеза кладёт sink: id — в CLAUDE_TTS_MESSAGE_ID."""
-        self.current_task = task_id
-
-    def sink(self, wav: Path) -> None:
-        """Предложение через приёмник (POST /sentence) вместо синтеза."""
-        env = self.env()
-        if self.current_task is not None:
-            env["CLAUDE_TTS_MESSAGE_ID"] = self.current_task
-        subprocess.run([*SINK, str(wav)], env=env, check=True)
-
-    def write_sessions(self, active: str | None, ids: list[str]) -> None:
-        path = self.runtime / "tts-player" / "sessions.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"active": active,
-                                    "sessions": [{"id": i, "project": "proj"} for i in ids]}))
-
-    def register(self, session: str) -> None:
-        """POST /session add, как `tts-player-hook start`: ответ — сессия уже в списке."""
-        self.post_json("/session", {"op": "add", "session": session, "cwd": "/w/proj"})
-        self.registered.add(session)
+    def say(self, text: str, session: str | None = None) -> int:
+        """Сообщение сервера; плеер получил его (строка «message»). Его номер."""
+        session = self.session if session is None else session
+        number = self.server.say(session, text)
+        self.next_line(f"message {session} {number} ")
+        return number
 
     def synthesis_tasks(self, session: str | None = None) -> list[str]:
         """id задач синтеза из журнала плеера по порядку (сессии session; None — любой)."""
         found = (SYNTHESIS_LINE.match(line) for line in list(self.log))
         return [m["task"] for m in found if m and session in (None, m["session"])]
-
-    def hook_task(self, session: str, text: str) -> dict:
-        """Задача хука через POST /speak (как `claude-tts speak` хука); возвращает задачу
-        синтеза, которую плеер поставил для её первого предложения ({"id"}). Сессия не
-        зарегистрирована — сначала register."""
-        if session not in self.registered:
-            self.register(session)
-        hook_id = self.hook_id = uuid.uuid4().hex[:16]
-        task = {"id": hook_id, "timestamp": time.time(), "session_id": session,
-                "project": "/w/proj", "text": text, "persona": "p", "speed": 1.0}
-        before = len(self.synthesis_tasks(session))
-        self.post_json("/speak", task)  # ответ — задача уже в очереди сессии
-        # задача синтеза — с делением текста: шагом цикла плеера после задачи хука
-        settle = time.monotonic() + SETTLE_S
-        while len(tasks := self.synthesis_tasks(session)) == before:
-            self.assertLess(time.monotonic(), settle, "задача не дошла до синтеза")
-            time.sleep(0.02)
-        return {"id": tasks[before]}
-
-    def drop(self, path: Path, key: str | None = None) -> None:
-        """Предложение через приёмник с id задачи демона его сообщения; key — token
-        сообщения (по умолчанию из имени WAV), новый — сначала задача хука."""
-        session, token = path.name.removeprefix("tts_queue_").rsplit("_", 2)[:2]
-        key = token if key is None else key
-        if key not in self.task_ids:
-            self.task_ids[key] = self.hook_task(session, f"text {key}")["id"]
-        self.task(self.task_ids[key])
-        self.sink(path)
-
-    def put_hook_task(self, session: str) -> str:
-        """Задача хука через POST /speak без ожидания задачи синтеза (отложенную и удалённую она
-        не рождает); возвращает id задачи хука."""
-        hook_id = uuid.uuid4().hex[:16]
-        self.post_json("/speak", {"id": hook_id, "timestamp": time.time(), "session_id": session,
-                                  "project": "/w/proj", "text": f"text {hook_id}", "persona": "p",
-                                  "speed": 1.0})
-        return hook_id
 
     def next_line(self, prefix: str) -> str:
         """Ближайшая строка с префиксом; чужие строки пропускаются; таймаут — провал теста."""
@@ -319,7 +385,7 @@ class PlayerProcessCase(unittest.TestCase):
             try:
                 line = self.lines.get(timeout=WAIT)
             except queue.Empty:
-                self.fail(f"нет строки '{prefix}…' за {WAIT} с")
+                self.fail(f"нет строки '{prefix}…' за {WAIT} с\nжурнал плеера:\n" + "\n".join(self.log[-40:]))
             if line.startswith(prefix):
                 return line
 
@@ -343,96 +409,66 @@ class PlayerProcessCase(unittest.TestCase):
             except queue.Empty:
                 return
             if line.startswith(PROTOCOL):
-                self.fail(f"неожиданная строка: {line}")
+                self.fail(f"неожиданная строка: {line}\nжурнал плеера:\n" + "\n".join(self.log[-40:]))
+
+    def sessions_file(self) -> dict:
+        return json.loads((self.runtime / "tts-player" / "sessions.json").read_text())
+
+    def saved_messages(self) -> list[tuple[str, int, bool]]:
+        """(сессия, номер, deferred) сообщений messages.json по порядку."""
+        saved = json.loads((self.runtime / "tts-player" / "messages.json").read_text())
+        return [(m["session_id"], m["number"], m["deferred"]) for m in saved["messages"]]
 
 
 class PlayerE2ETest(PlayerProcessCase):
-    def test_messages_play_in_order(self) -> None:
-        session = self.session
-        self.start_player()
-        paths = [self.sentence(session, "aaaaaa", 0), self.sentence(session, "aaaaaa", 1),
-                 self.sentence(session, "bbbbbb", 0)]
-        for path in paths:
-            self.drop(path)
+    def test_messages_play_in_order_by_sentence_with_text_fetched_by_number(self) -> None:
+        """Новое сообщение открытой сессии: текст — GET сообщения по номеру, синтез — по одному
+        предложению голосом настроек, звучит само; следующее — после него."""
+        self.start_listening()
+        first = self.say("Привет. Пока.")
+        second = self.say("Ещё.")
         names = self.played(3)
-        self.assertEqual(
-            [f"_tts_queue_{session}_aaaaaa_s0.wav", f"_tts_queue_{session}_aaaaaa_s1.wav",
-             f"_tts_queue_{session}_bbbbbb_s0.wav"],
-            [n[n.index("_tts_queue"):] for n in names])
-
-    def test_two_passes_of_one_task_play_as_one_message(self) -> None:
-        """Приёмник с id задачи X кладёт два прохода синтеза, как у демона:
-        проход 1 (aaaaaa) оборван паузой на s1, проход 2 (bbbbbb) начинает с того же s1.
-        Плеер играет одним сообщением по recv_ns, s1 — один раз: поздний проход заменяет ещё
-        не звучавшее (какое из двух успело начать звучать, решает время прихода файлов);
-        конец сообщения — предложение следующей задачи."""
-        session = self.session
-        sentences = [self.sentence(session, "aaaaaa", 0, seconds=0.5),
-                     self.sentence(session, "aaaaaa", 1, seconds=0.5),
-                     self.sentence(session, "bbbbbb", 1, seconds=0.5),
-                     self.sentence(session, "bbbbbb", 2, seconds=0.5)]
-        self.start_player()
-        for path in sentences:
-            self.drop(path, key="aaaaaa")
-        task_id = self.task_ids["aaaaaa"]
-        follower = self.sentence(session, "cccccc", 0)
-        self.drop(follower)
-        played = [self.next_line("playing ")]
-        while not played[-1].endswith(follower.name):
-            played.append(self.next_line("playing "))
-        names = [line[line.index("_"):] for line in played]
-        self.assertEqual(4, len(names), names)
-        self.assertEqual(f"_{task_id}_{sentences[0].name}", names[0])
-        self.assertIn(names[1], (f"_{task_id}_{sentences[1].name}",
-                                 f"_{task_id}_{sentences[2].name}"))
-        self.assertEqual(f"_{task_id}_{sentences[3].name}", names[2])
-        self.assert_quiet()
-
-    def test_late_sentence_of_finished_message_is_not_played(self) -> None:
-        session = self.session
-        self.start_player()
-        self.drop(self.sentence(session, "aaaaaa", 0))
-        self.played(1)
-        self.drop(self.sentence(session, "bbbbbb", 0))
-        self.assertTrue(self.next_line("playing ").endswith("bbbbbb_s0.wav"))
-        self.drop(self.sentence(session, "aaaaaa", 2))
-        self.assert_quiet()
-        self.assertIsNone(self.proc.poll())
-        self.drop(self.sentence(session, "cccccc", 0))
-        self.assertTrue(self.next_line("playing ").endswith("cccccc_s0.wav"))
-
-    def test_unknown_task_sentence_is_deleted(self) -> None:
-        session = self.session
-        self.start_player()
-        self.hook_task(session, "text")
-        self.sink(self.sentence(session, "aaaaaa", 0))
-        self.assertIn("_unknown_", self.next_line("чужое предложение "))
-        self.assert_quiet()
-        self.assertEqual([], list(self.store.iterdir()))
+        # задачи синтеза идут в TTS сервис по порядку строк журнала: id задачи → текст предложения
+        texts = dict(zip(self.synthesis_tasks(self.session), [r["text"] for r in self.tts.requests]))
+        self.assertEqual(["Привет.", "Пока.", "Ещё."],
+                         [texts[name.split("_")[1]] for name in names])
+        self.assertEqual({"voice": "supertonic-3", "speaker": 3, "speed": 1.7, "lang": "ru"},
+                         {k: v for k, v in self.tts.requests[0].items() if k != "text"})
+        for number in (first, second):
+            self.assertIn(f"/sessions/{self.session}/messages/{number}", self.server.paths)
+        self.next_line(f"ended {self.session} ")
 
     def test_broken_wav_reports_error_and_next_still_plays(self) -> None:
-        session = self.session
-        self.start_player()
-        self.drop(self.sentence(session, "aaaaaa", 0, valid=False))
+        self.start_listening()
+        self.say(BROKEN)
         error = self.next_line("error ")
-        self.assertTrue(error.startswith("error ") and "aaaaaa_s0.wav: " in error, error)
-        self.drop(self.sentence(session, "bbbbbb", 0))
-        self.assertTrue(self.next_line("playing ").endswith("bbbbbb_s0.wav"))
+        self.assertIn("_s0.wav: ", error)
+        self.say("Дальше.")
+        self.assertTrue(self.next_line("playing ").endswith("_s0.wav"))
+
+    def test_heard_message_does_not_come_back_after_restart(self) -> None:
+        """Дослушанное убрано из кэша и помнится номером: после перезапуска страница сервера
+        (открытие сессии) его не возвращает."""
+        self.start_listening()
+        self.say("Раз.")
+        self.next_line(f"ended {self.session} ")
+        self.restart()
+        self.assertEqual(f"listed {self.session} 0 of 1 {self.server.url}", self.next_line("listed "))
+        self.assert_quiet()
 
     def test_sigterm_keeps_unheard_and_restart_restores_them_waiting(self) -> None:
-        """Выход сохраняет сообщения в messages.json, их файлы остаются в store/; следующий
-        запуск их восстанавливает (файлы не удалены как ничьи), но сам ничего не играет."""
-        session = self.session
-        self.start_player()
-        self.drop(self.sentence(session, "aaaaaa", 0, seconds=3.0))
-        self.drop(self.sentence(session, "aaaaaa", 1))
-        self.drop(self.sentence(session, "bbbbbb", 0))
-        self.assertTrue(self.played(1)[0].endswith("aaaaaa_s0.wav"))
+        """Выход сохраняет недослушанное в messages.json, его файлы остаются в store/; следующий
+        запуск его восстанавливает (файлы не удалены как ничьи), но сам ничего не играет."""
+        self.tts.seconds = 3.0
+        self.start_listening()
+        first = self.say("Долго.")
+        self.played(1)
         self.proc.send_signal(signal.SIGTERM)
         self.assertEqual(0, self.proc.wait(timeout=WAIT))
         kept = sorted(p.name for p in self.store.iterdir())
-        self.assertEqual(3, len(kept))
-        self.assertTrue((self.runtime / "tts-player" / "messages.json").exists())
+        self.assertEqual(1, len(kept))
+        self.assertEqual([(self.session, first, False)], self.saved_messages())
+        self.lines = queue.Queue()
         self.start_player()
         self.wait_lock()
         self.assert_quiet()
@@ -442,30 +478,26 @@ class PlayerE2ETest(PlayerProcessCase):
     def test_sentence_in_synthesis_at_exit_is_sent_again_after_restart_and_plays(self) -> None:
         """Синтез прошлого запуска (очередь в процессе плеера) не договорил предложение: новый
         запуск отдаёт его снова новой задачей, и её предложение играет."""
-        session = self.session
-        self.start_player()
-        before = self.hook_task(session, "text aaaaaa")["id"]
-        self.proc.send_signal(signal.SIGTERM)
-        self.assertEqual(0, self.proc.wait(timeout=WAIT))
-        self.start_player()
-        line = SYNTHESIS_LINE.match(self.next_line("piece "))
-        while line["task"] == before:  # строка первого запуска ещё не прочитана
-            line = SYNTHESIS_LINE.match(self.next_line("piece "))
-        self.assertEqual(session, line["session"])
-        self.task_ids["aaaaaa"] = line["task"]
-        self.drop(self.sentence(session, "aaaaaa", 0))
+        self.tts.answering = False
+        self.start_listening()
+        self.say("Раз.")
+        before = self.synthesis_tasks(self.session)
+        self.next_line(f"piece {self.session} 1/1 ")
+        self.tts.answering = True
+        self.restart()
+        line = SYNTHESIS_LINE.match(self.next_line(f"piece {self.session} 1/1 "))
+        self.assertNotIn(line["task"], before)
         self.assertTrue(self.next_line("playing ").endswith(
-            f"_{self.task_ids['aaaaaa']}_tts_queue_{session}_aaaaaa_s0.wav"))
+            f"_{line['task']}_tts_queue_{self.session}_{line['task']}_s0.wav"))
 
     def test_output_error_keeps_sentence_and_reports_once(self) -> None:
-        session = self.session
-        self.start_player(sink="filesink")  # filesink без location не открывается — звука нет
-        self.drop(self.sentence(session, "aaaaaa", 0))
-        self.drop(self.sentence(session, "bbbbbb", 0))
-        self.assertTrue(self.next_line("playing ").endswith("aaaaaa_s0.wav"))
+        self.start_listening("filesink")  # filesink без location не открывается — звука нет
+        self.say("Раз.")
+        self.assertTrue(self.next_line("playing ").endswith("_s0.wav"))
         error = self.next_line("error ")
-        self.assertIn("aaaaaa_s0.wav: ", error)
-        self.assert_quiet(4.5)  # два повтора по 2 с — ни новой строки error, ни перехода к bbbbbb
+        self.assertIn("_s0.wav: ", error)
+        self.say("Два.")
+        self.assert_quiet(4.5)  # два повтора по 2 с — ни новой строки error, ни перехода дальше
         self.assertIsNone(self.proc.poll())
         self.assertEqual(2, len(list(self.store.iterdir())))
 
@@ -488,40 +520,34 @@ class PlayerE2ETest(PlayerProcessCase):
         self.assertFalse(self.store.exists())
 
     def assert_tail_1(self) -> None:
-        """Хвост 1 из файла: у закрытой папки второй ответ вытесняет первый (по умолчанию
-        хвост 5 — оба остались бы)."""
-        first = self.put_hook_task(self.session)
-        self.next_line(f"task {first} {self.session} deferred")
-        second = self.put_hook_task(self.session)
-        self.next_line(f"task {second} {self.session} deferred")
+        """Хвост 1 из файла: у закрытой папки (⏩ отжата) второй ответ вытесняет первый (по
+        умолчанию хвост 5 — оба остались бы)."""
+        self.next_line(f"session add {self.session} ")
+        first = self.server.say(self.session, "Раз.")
+        self.next_line(f"message {self.session} {first} {self.server.url} deferred")
+        second = self.server.say(self.session, "Два.")
+        self.next_line(f"message {self.session} {second} {self.server.url} deferred")
         self.next_line(f"сообщение {self.session}/")
 
     def test_settings_file_option_is_read(self) -> None:
         settings = self.tmp / "prefs" / "settings.json"
-        self.write_settings(settings, tail=1)
-        self.write_sessions(None, [self.session])
+        self.write_settings(settings, tail=1, autoplay=False)
         self.start_player("fakesink", "--settings-file", str(settings))
         self.assert_tail_1()
 
     def test_settings_default_to_xdg_config_home(self) -> None:
         """Без --settings-file файл берётся из XDG_CONFIG_HOME подпроцесса."""
-        self.write_settings(tail=1)
-        self.write_sessions(None, [self.session])
+        self.write_settings(tail=1, autoplay=False)
         self.start_player()
         self.assert_tail_1()
-
-    def say(self, task_id: str, index: int) -> None:
-        """Предложение index задачи синтеза task_id через приёмник."""
-        self.task(task_id)
-        self.sink(self.sentence(self.session, "aaaaaa", index))
 
     def test_one_sentence_answer_ends_by_count_and_other_player_resumes(self) -> None:
         """Играющий другой плеер встаёт на паузу в начале речи, первое слово — после gap_ms
         тишины; ответ из одного предложения (по счётчику) кончается сразу после него — без
         следующей задачи плеер уходит в idle, и через те же gap_ms другой плеер снова играет."""
         other = self.other_player("Playing")
-        self.start_player("fakesink")
-        self.say(self.hook_task(self.session, "Привет")["id"], 0)
+        self.start_listening()
+        self.say("Привет")
         self.wait_status(other, "Paused")
         paused_at = time.monotonic()
         self.played(1)
@@ -533,16 +559,17 @@ class PlayerE2ETest(PlayerProcessCase):
         self.assertEqual(["Pause", "Play"], other.calls)
 
     def test_sigterm_exits_0(self) -> None:
-        self.start_player()
-        self.drop(self.sentence(self.session, "aaaaaa", 0))
+        self.start_listening()
+        self.say("Раз.")
         self.played(1)
         self.proc.send_signal(signal.SIGTERM)
         self.assertEqual(0, self.proc.wait(timeout=WAIT))
 
     def test_sighup_exits_0_and_resumes_other_player_at_once(self) -> None:
         other = self.other_player("Playing")
-        self.start_player()
-        self.drop(self.sentence(self.session, "aaaaaa", 0, seconds=3.0))
+        self.tts.seconds = 3.0
+        self.start_listening()
+        self.say("Долго.")
         self.wait_status(other, "Paused")
         self.proc.send_signal(signal.SIGHUP)
         self.assertEqual(0, self.proc.wait(timeout=WAIT))
@@ -559,8 +586,9 @@ class SingleInstanceTest(PlayerProcessCase):
                               capture_output=True, text=True, timeout=WAIT)
 
     def test_second_start_exits_0_with_pid_and_keeps_store(self) -> None:
-        self.start_player()
-        self.drop(self.sentence(self.session, "aaaaaa", 0, seconds=3.0))
+        self.tts.seconds = 3.0
+        self.start_listening()
+        self.say("Долго.")
         self.played(1)
         kept = sorted(p.name for p in self.store.iterdir())
         self.assertTrue(kept)
@@ -572,95 +600,83 @@ class SingleInstanceTest(PlayerProcessCase):
         self.assertEqual(kept, sorted(p.name for p in self.store.iterdir()))
 
     def test_lock_is_free_after_exit_and_new_start_passes(self) -> None:
-        session = self.session
-        self.start_player()
-        self.drop(self.sentence(session, "aaaaaa", 0, seconds=3.0))
+        self.tts.seconds = 3.0
+        self.start_listening()
+        self.say("Долго.")
         self.played(1)
-        self.proc.send_signal(signal.SIGTERM)
-        self.assertEqual(0, self.proc.wait(timeout=WAIT))
-        self.start_player()
-        self.drop(self.sentence(session, "bbbbbb", 0))
-        # недоигранное aaaaaa сохранено при выходе, но само не играет: только новый ответ
-        self.assertTrue(self.played(1)[0].endswith("bbbbbb_s0.wav"))
+        self.tts.seconds = SECONDS
+        self.restart()
+        self.say("Новое.")
+        # недоигранное сохранено при выходе, но само не играет: только новый ответ
+        task = SYNTHESIS_LINE.match(self.next_line(f"piece {self.session} "))["task"]
+        self.assertTrue(self.played(1)[0].endswith(f"_{task}_s0.wav"))
 
-    def sessions_file(self) -> dict:
-        return json.loads((self.runtime / "tts-player" / "sessions.json").read_text())
-
-    def test_session_add_has_remove_cycle_through_player_process(self) -> None:
-        self.start_player()
-        self.wait_lock()
-        added = self.run_bin("session", "add", "u1", "/p/TTSReader")
-        self.assertEqual(0, added.returncode)
-        self.assertEqual("сессия в списке плеера\n", added.stdout)
-        self.next_line("session add u1")
-        self.assertEqual(0, self.run_bin("session", "has", "u1").returncode)
-        self.assertEqual({"active": self.session,
-                          "sessions": [{"id": self.session, "project": "proj"},
-                                       {"id": "u1", "project": "TTSReader"}]},
-                         self.sessions_file())  # новая сессия активную не перебивает
-        selected = self.run_bin("session", "select", "u1")
-        self.assertEqual("сессия передана плееру на выбор\n", selected.stdout)
-        self.next_line("session select u1")
-        self.assertEqual("u1", self.sessions_file()["active"])  # ввод текста в ней открывает её
-        self.assertEqual(0, self.run_bin("session", "select", "u1").returncode)  # активная — ничего
-        again = self.run_bin("session", "add", "u1", "/p/TTSReader")
-        self.assertEqual(0, again.returncode)  # повторный add — ничего
-        self.assertEqual("u1", self.sessions_file()["active"])
-        removed = self.run_bin("session", "remove", "u1")
-        self.assertEqual(0, removed.returncode)
-        self.next_line("session remove u1")
-        self.assertEqual(1, self.run_bin("session", "has", "u1").returncode)
+    def test_session_events_change_sessions_json(self) -> None:
+        """session.opened — сессия в списке (имя — папка cwd), активную не перебивает;
+        session.selected — она активна; session.closed — убрана у себя."""
+        self.start_listening()
+        self.server.open("u1", "/p/TTSReader")
+        self.next_line(f"session add u1 {self.server.url}")
+        url = self.server.url
+        self.assertEqual({"active": {"server": url, "id": self.session},
+                          "sessions": [{"server": url, "id": self.session, "project": "proj"},
+                                       {"server": url, "id": "u1", "project": "TTSReader"}]},
+                         self.sessions_file())
+        self.server.select("u1")
+        self.next_line(f"session select u1 {url}")
+        self.assertEqual({"server": url, "id": "u1"}, self.sessions_file()["active"])
+        self.server.close("u1")
+        self.next_line(f"session closed u1 {url}")
         self.assertEqual({"active": None,
-                          "sessions": [{"id": self.session, "project": "proj"}]},
+                          "sessions": [{"server": url, "id": self.session, "project": "proj"}]},
                          self.sessions_file())
 
-    def test_session_clear_then_new_session_is_active(self) -> None:
-        self.start_player()
+    def test_session_survives_player_restart_without_asking_server_again(self) -> None:
+        self.start_listening()
+        self.server.open("u1", "/p/TTSReader")
+        self.next_line("session add u1 ")
+        self.restart()
         self.wait_lock()
-        self.assertEqual(0, self.run_bin("session", "clear", self.session, "/p/a").returncode)
-        self.next_line(f"session clear {self.session}")
-        self.assertIsNone(self.sessions_file()["active"])
-        self.assertEqual(0, self.run_bin("session", "add", "c1", "/p/a").returncode)
-        self.next_line("session add c1")
-        self.assertEqual("c1", self.sessions_file()["active"])
-
-    def test_session_add_without_player_is_refused(self) -> None:
-        """Плеера нет — запрос никуда не копится: add — код 1, после старта сессии нет."""
-        added = self.run_bin("session", "add", "u2", "/p/X")
-        self.assertEqual(1, added.returncode)
-        self.assertIn("плеер не запущен — сессия не добавлена", added.stdout)
-        self.start_player()
-        self.assertEqual(1, self.run_bin("session", "has", "u2").returncode)
-
-    def test_api_health_and_sessions_through_player_process(self) -> None:
-        self.start_player()
-        with urllib.request.urlopen(f"{self.url}/sessions", timeout=WAIT) as response:
-            self.assertEqual({"active": self.session,
-                              "sessions": [{"id": self.session, "project": "proj"}]},
-                             json.loads(response.read()))
-
-    def test_session_survives_player_restart(self) -> None:
-        self.start_player()
-        self.assertEqual(0, self.run_bin("session", "add", "u1", "/p/TTSReader").returncode)
-        self.next_line("session add u1")
-        self.proc.send_signal(signal.SIGTERM)
-        self.assertEqual(0, self.proc.wait(timeout=WAIT))
-        self.assertEqual(1, self.run_bin("session", "has", "u1").returncode)  # плеера нет
-        self.lines = queue.Queue()
-        self.start_player()
-        deadline = time.monotonic() + WAIT
-        while self.run_bin("session", "has", "u1").returncode != 0:
-            self.assertLess(time.monotonic(), deadline, "u1 не вернулась после перезапуска")
-            time.sleep(0.1)
+        self.assertEqual(1, self.server.paths.count("/sessions"))  # курсор есть — только поток
         self.assertIn("u1", [s["id"] for s in self.sessions_file()["sessions"]])
+
+    def test_session_closed_deletes_its_message_files(self) -> None:
+        self.tts.seconds = 3.0
+        self.start_listening()
+        self.say("Долго.")
+        self.played(1)
+        self.assertTrue(any(f"_{self.session}_" in p.name for p in self.store.iterdir()))
+        self.server.close(self.session)
+        self.next_line(f"session closed {self.session} ")
+        deadline = time.monotonic() + WAIT
+        while any(f"_{self.session}_" in p.name for p in self.store.iterdir()):
+            self.assertLess(time.monotonic(), deadline, "файлы сессии остались в store/")
+            time.sleep(0.05)
+        self.assertEqual({"active": None, "sessions": []}, self.sessions_file())
+
+    def test_message_of_closed_folder_is_deferred_and_restart_does_not_send_it(self) -> None:
+        self.start_listening()
+        self.server.open("sessb")
+        self.next_line("session add sessb ")
+        number = self.server.say("sessb", "Потом.")
+        self.next_line(f"message sessb {number} {self.server.url} deferred")
+        self.assert_quiet()
+        self.assertEqual([], self.tts.requests)
+        self.restart()
+        self.wait_lock()
+        self.assert_quiet()  # при старте сам ничего не играет: ни открытая, ни sessb
+        self.assertEqual([], self.tts.requests)
+        self.proc.send_signal(signal.SIGTERM)  # отложенное sessb восстановлено — снова в снимке
+        self.assertEqual(0, self.proc.wait(timeout=WAIT))
+        self.assertEqual([("sessb", number, True)], self.saved_messages())
 
     def test_bin_works_from_other_cwd_and_through_symlink(self) -> None:
         link = self.tmp / "tts-player-link"
         link.symlink_to(BIN)
-        result = subprocess.run([str(link), "session", "has", "u1"], cwd=self.tmp, env=self.env(),
+        result = subprocess.run([str(link), "--tray", "--show"], cwd=self.tmp, env=self.env(),
                                 capture_output=True, text=True, timeout=WAIT)
-        self.assertEqual(1, result.returncode)  # плеера нет: сессии в списке нет
-        self.assertEqual("", result.stderr)
+        self.assertEqual(2, result.returncode)  # разобраны аргументы самого плеера
+        self.assertIn("--tray не сочетается", result.stderr)
 
     def test_stop_and_play_are_not_commands(self) -> None:
         for word in ("stop", "play"):
@@ -668,105 +684,6 @@ class SingleInstanceTest(PlayerProcessCase):
             self.assertEqual(2, result.returncode, word)
             self.assertIn("unrecognized arguments", result.stderr)
         self.assertFalse((self.runtime / "tts-player" / "player.lock").exists())
-
-    def test_hook_task_is_synthesized_by_service_and_plays(self) -> None:
-        """Задача хука через POST /speak → предложения текста по одному в TTS сервис голосом
-        настроек → WAV ответа в store/ под id задачи синтеза и играет."""
-        session = self.session
-        self.tts.answering = True
-        self.start_player()
-        self.register(session)
-        self.post_json("/speak", {"id": "h1", "session_id": session, "text": "Привет. Пока."})
-        self.assertEqual(f"task h1 {session} 13 chars", self.next_line("task "))
-        first = self.next_line("playing ")
-        second = self.next_line("playing ")
-        [task1, task2] = self.synthesis_tasks(session)
-        self.assertTrue(first.endswith(f"_{task1}_tts_queue_{session}_{task1}_s0.wav"), first)
-        self.assertTrue(second.endswith(f"_{task2}_tts_queue_{session}_{task2}_s0.wav"), second)
-        self.assertEqual([{"text": "Привет.", "voice": "supertonic-3", "speaker": 3,
-                           "speed": 1.7, "lang": "ru"},
-                          {"text": "Пока.", "voice": "supertonic-3", "speaker": 3,
-                           "speed": 1.7, "lang": "ru"}], self.tts.requests)
-        self.next_line("ended ")
-
-    def test_hook_task_is_taken_and_logged(self) -> None:
-        self.start_player()
-        self.register("sess")
-        reply = self.post_json("/speak", {"id": "abc", "session_id": "sess", "text": "Привет"})
-        self.assertEqual({"id": "abc"}, reply)
-        self.assertEqual("task abc sess 6 chars", self.next_line("task "))
-
-    def synthesis_task_ids(self) -> set[str]:
-        return set(self.synthesis_tasks())
-
-    def test_deferred_task_of_inactive_session_does_not_reach_synthesis(self) -> None:
-        self.write_sessions(self.session, [self.session, "sessb"])  # sessb закрыта
-        self.start_player()
-        self.wait_lock()
-        self.assertEqual(self.session, self.sessions_file()["active"])
-        before = self.synthesis_task_ids()
-        hook_id = self.put_hook_task("sessb")
-        self.assertEqual(f"task {hook_id} sessb deferred", self.next_line(f"task {hook_id} sessb d"))
-        self.assertEqual(before, self.synthesis_task_ids())
-        self.hook_task(self.session, "Привет")
-        self.assertEqual(1, len(self.synthesis_task_ids() - before))
-
-    def test_task_of_session_not_in_list_is_dropped(self) -> None:
-        self.write_sessions(self.session, [self.session, "sessa"])  # sessa закрыта
-        self.start_player()
-        self.wait_lock()
-        before = self.synthesis_task_ids()
-        hook_id = self.put_hook_task("ghost")
-        self.assertEqual(f"task {hook_id} ghost dropped: not in list",
-                         self.next_line(f"task {hook_id} ghost"))
-        self.assertEqual(before, self.synthesis_task_ids())
-
-    def test_restart_keeps_messages_per_session_and_deferred_is_not_sent(self) -> None:
-        self.write_sessions(self.session, [self.session, "sessb"])  # sessb закрыта
-        self.start_player()
-        self.wait_lock()
-        self.drop(self.sentence(self.session, "aaaaaa", 0, seconds=3.0))
-        self.drop(self.sentence(self.session, "aaaaaa", 1))
-        self.drop(self.sentence(self.session, "cccccc", 0))
-        self.played(1)
-        hook_id = self.put_hook_task("sessb")
-        self.next_line(f"task {hook_id} sessb deferred")
-        self.proc.send_signal(signal.SIGTERM)
-        self.assertEqual(0, self.proc.wait(timeout=WAIT))
-        self.assertEqual([(self.session, False), (self.session, False), ("sessb", True)],
-                         self.saved_messages())
-        sent = self.synthesis_task_ids()
-        self.lines = queue.Queue()
-        self.start_player()
-        self.wait_lock()
-        self.assert_quiet()  # при старте сам ничего не играет: ни открытая, ни sessb
-        self.assertEqual(sent, self.synthesis_task_ids())
-        self.proc.send_signal(signal.SIGTERM)  # отложенное sessb восстановлено — снова в снимке
-        self.assertEqual(0, self.proc.wait(timeout=WAIT))
-        self.assertEqual([(self.session, False), (self.session, False), ("sessb", True)],
-                         self.saved_messages())
-
-    def saved_messages(self) -> list[tuple[str, bool]]:
-        """(сессия, deferred) сообщений messages.json по порядку."""
-        saved = json.loads((self.runtime / "tts-player" / "messages.json").read_text())
-        return [(m["session_id"], m["deferred"]) for m in saved["messages"]]
-
-    def test_session_remove_deletes_its_message_files(self) -> None:
-        self.write_sessions(self.session, [self.session, "sessa"])  # sessa закрыта
-        self.start_player()
-        self.wait_lock()
-        self.drop(self.sentence(self.session, "bbbbbb", 0, seconds=3.0))
-        self.drop(self.sentence(self.session, "bbbbbb", 1))
-        self.played(1)
-        self.assertTrue(any(f"_{self.session}_" in p.name for p in self.store.iterdir()))
-        self.assertEqual(0, self.run_bin("session", "remove", self.session).returncode)
-        self.next_line(f"session remove {self.session}")
-        deadline = time.monotonic() + WAIT
-        while any(f"_{self.session}_" in p.name for p in self.store.iterdir()):
-            self.assertLess(time.monotonic(), deadline, "файлы сессии остались в store/")
-            time.sleep(0.05)
-        self.assertEqual({"active": None, "sessions": [{"id": "sessa", "project": "proj"}]},
-                         self.sessions_file())  # убранная открытая — открытой не остаётся
 
     def test_tray_conflicts(self) -> None:
         for extra in ("--show", "--no-gui"):

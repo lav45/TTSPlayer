@@ -5,10 +5,12 @@ from dataclasses import dataclass
 
 from tts_player.model import Message
 from tts_player.player import PlayerState
+from tts_player.sessions import SessionKey
 from tts_player.text_speaker import SOUNDING_STATUSES, TextState
 from tts_player.tts_client import CatalogVoice
 
 NO_PROJECT = "—"
+NO_TEXT = "нет текста"  # сервер текста не отдал (Message.no_text)
 TITLE_WORDS = 8
 CUT_MARK = "…"
 SIZE_UNITS = ("Б", "КБ", "МБ", "ГБ")
@@ -55,7 +57,10 @@ def _project(message: Message) -> str:
 
 
 def _subject(message: Message) -> str:
-    """Первые TITLE_WORDS слов озвученного текста одной строкой; без текста — проект."""
+    """Первые TITLE_WORDS слов озвученного текста одной строкой; сервер текста не отдал — NO_TEXT;
+    без текста — проект."""
+    if message.no_text:
+        return NO_TEXT
     words = (message.text or "").split()
     if not words:
         return _project(message)
@@ -65,10 +70,11 @@ def _subject(message: Message) -> str:
 
 @dataclass(frozen=True)
 class SessionRow:
-    """Заголовок папки сессии: открыта — активна."""
+    """Заголовок папки сессии: открыта — активна; id — сессия плеера (сервер и session_id), её окно
+    передаёт ядру (select_session, remove_session, move_session)."""
     title: str  # "<project> · <id[:8]>"; project пуст — NO_PROJECT
     open: bool
-    id: str
+    id: SessionKey
 
 
 def rows(state: PlayerState) -> list[MessageRow]:
@@ -90,8 +96,8 @@ def session_rows(state: PlayerState) -> list[SessionRow]:
     return [
         SessionRow(
             title=f"{session.project or NO_PROJECT} · {session.id[:8]}",
-            open=session.id == state.active,
-            id=session.id,
+            open=session.key == state.active,
+            id=session.key,
         )
         for session in state.sessions
     ]
@@ -122,7 +128,7 @@ def drop_gap(items: list[SessionRow | MessageRow], row_index: int | None,
     return above
 
 
-def dragged_rows(items: list[SessionRow | MessageRow], dragged: str) -> list[int]:
+def dragged_rows(items: list[SessionRow | MessageRow], dragged: SessionKey) -> list[int]:
     """Строки дерева, что уходят из списка, пока папку dragged тащат: её заголовок и, у открытой,
     её дорожки. Промежутки между оставшимися папками — места списка сессий для неё."""
     start = next(i for i, item in enumerate(items) if isinstance(item, SessionRow) and item.id == dragged)

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from tts_player.model import Message, Sentence
 from tts_player.player import PlayerState
-from tts_player.sessions import Session
+from tts_player.sessions import Session, SessionKey
 from tts_player.text_speaker import TextState
 from tts_player.tts_client import CatalogVoice
 from tts_player.view import (CatalogRow, MessageRow, SessionRow, catalog_rows, dragged_rows, drop_gap,
@@ -21,8 +21,11 @@ def hms(seconds: float) -> str:
     return time.strftime("%H:%M:%S", time.localtime(seconds))
 
 
+SERVER = "http://127.0.0.1:8737"
+
+
 def message(task="t", sentences=None, **kw) -> Message:
-    return Message("s", task_ids={task}, sentences=sentences or [], **kw)
+    return Message(SERVER, "s", 1, task_ids={task}, sentences=sentences or [], **kw)
 
 
 def state(status="idle", current=None, position_s=0.0, length_s=0.0, messages=(),
@@ -61,6 +64,11 @@ class RowsTest(unittest.TestCase):
             m = message(sentences=[sentence(CREATED_AT)], project=project)
             self.assertEqual("—", rows(state(messages=[m]))[0].title)
 
+    def test_title_without_text_from_server_says_so(self):
+        """Сервер текста не отдал (нет сообщения или связи): строка так и называется."""
+        m = message(received_at=CREATED_AT, project="p", no_text=True)
+        self.assertEqual("нет текста", rows(state(messages=[m]))[0].title)
+
     def test_title_is_first_words_of_text(self):
         m = message(received_at=CREATED_AT, project="p", text="Готово:  тесты\nпрошли.")
         self.assertEqual("Готово: тесты прошли.", rows(state(messages=[m]))[0].title)
@@ -97,14 +105,19 @@ class RowsTest(unittest.TestCase):
 
 
 class SessionRowsTest(unittest.TestCase):
-    SESSIONS = [Session("1dd2b064-b8fd-4c1e-9a77-000000000001", "TTSReader"),
-                Session("abcdef12-0000-4000-8000-000000000002", "")]
+    SESSIONS = [Session(SERVER, "1dd2b064-b8fd-4c1e-9a77-000000000001", "TTSReader"),
+                Session(SERVER, "abcdef12-0000-4000-8000-000000000002", "")]
 
-    def test_titles_ids_and_open(self):
-        result = session_rows(state(sessions=self.SESSIONS, active=self.SESSIONS[0].id))
+    def test_titles_keys_and_open(self):
+        result = session_rows(state(sessions=self.SESSIONS, active=self.SESSIONS[0].key))
         self.assertEqual(result, [
-            SessionRow("TTSReader · 1dd2b064", True, self.SESSIONS[0].id),
-            SessionRow("— · abcdef12", False, self.SESSIONS[1].id)])
+            SessionRow("TTSReader · 1dd2b064", True, self.SESSIONS[0].key),
+            SessionRow("— · abcdef12", False, self.SESSIONS[1].key)])
+
+    def test_same_id_on_other_server_is_not_open(self):
+        other = Session("http://10.0.0.2:8737", self.SESSIONS[0].id, "TTSReader")
+        result = session_rows(state(sessions=[*self.SESSIONS, other], active=self.SESSIONS[0].key))
+        self.assertEqual([True, False, False], [r.open for r in result])
 
     def test_none_open(self):
         current = state(sessions=self.SESSIONS)
@@ -120,7 +133,7 @@ class TreeRowsTest(unittest.TestCase):
     def test_messages_follow_open_session_header(self):
         a, b = message("a", received_at=CREATED_AT), message("b", received_at=CREATED_AT)
         current = state("playing", b, messages=[a, b], lengths=[1.0, 2.0],
-                        sessions=self.SESSIONS, active=self.SESSIONS[1].id)
+                        sessions=self.SESSIONS, active=self.SESSIONS[1].key)
         result = tree_rows(current)
         self.assertEqual([type(r) for r in result], [SessionRow, SessionRow, MessageRow, MessageRow])
         self.assertEqual(result[1:], [session_rows(current)[1], *rows(current)])
@@ -137,9 +150,9 @@ class DropTest(unittest.TestCase):
     """Перетаскивание папки: дерево [0] A, [1] B открыта, [2-3] её дорожки, [4] C, [5] D."""
 
     def setUp(self):
-        sessions = [Session(i, "p") for i in ("A", "B", "C", "D")]
+        sessions = [Session(SERVER, i, "p") for i in ("A", "B", "C", "D")]
         self.items = tree_rows(state(messages=[message("x"), message("y")], sessions=sessions,
-                                     active="B"))
+                                     active=SessionKey(SERVER, "B")))
 
     def test_gap_over_folder_is_above_or_below_it_by_half(self):
         self.assertEqual([0, 1, 2, 3, 3, 4],
@@ -152,7 +165,7 @@ class DropTest(unittest.TestCase):
 
     def test_dragged_rows_are_folder_and_tracks_of_open(self):
         self.assertEqual([[0], [1, 2, 3], [5]],
-                         [dragged_rows(self.items, i) for i in ("A", "B", "D")])
+                         [dragged_rows(self.items, SessionKey(SERVER, i)) for i in ("A", "B", "D")])
 
     def test_gap_is_drawn_above_its_folder_or_below_last_row(self):
         self.assertEqual([(0, True), (1, True), (4, True), (5, False)],
