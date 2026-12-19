@@ -61,6 +61,19 @@ class InstallServerTest(unittest.TestCase):
         stub.write_text(text)
         stub.chmod(0o755)
 
+    def path_without(self, *names: str) -> str:
+        """PATH без команд names: каталог со ссылками на все остальные команды PATH теста (первые по порядку)."""
+        directory = self.root / "path-without"
+        directory.mkdir()
+        for entry in (self.stubs, *os.environ["PATH"].split(os.pathsep)):
+            if not os.path.isdir(entry):
+                continue
+            for command in os.scandir(entry):
+                link = directory / command.name
+                if command.name not in names and not link.exists() and not link.is_symlink():
+                    link.symlink_to(command.path)
+        return str(directory)
+
     def run_script(self, script: str, *args: str, **env: str) -> subprocess.CompletedProcess:
         environment = {"HOME": str(self.home), "PATH": f"{self.stubs}:{os.environ['PATH']}",
                        "STUB_CALLS": str(self.calls), **env}
@@ -72,8 +85,8 @@ class InstallServerTest(unittest.TestCase):
         self.assertEqual(0, done.returncode, done.stderr)
         return done
 
-    def uninstall(self, **env: str) -> subprocess.CompletedProcess:
-        done = self.run_script("uninstall.sh", "server", **env)
+    def uninstall(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+        done = self.run_script("uninstall.sh", "server", *args, **env)
         self.assertEqual(0, done.returncode, done.stderr)
         return done
 
@@ -112,9 +125,18 @@ class InstallServerTest(unittest.TestCase):
     def test_service_is_linked_and_enabled(self) -> None:
         self.install()
         self.assertIn(f"systemctl --user link {self.clone}/server/systemd/tts-server.service", self.calls_log())
-        self.assertIn("systemctl --user enable --now tts-server.service", self.calls_log())
+        self.assertIn("systemctl --user enable tts-server.service", self.calls_log())
         service = self.home / ".local" / "bin" / "tts-server-service"
         self.assertEqual(self.clone / "server" / "systemd" / "tts-server-service", Path(os.readlink(service)))
+
+    def test_every_install_builds_image_then_restarts_service(self) -> None:
+        """Обновление: запущенный сервис получает новый код — образ собирается заново, сервис перезапускается."""
+        for _ in range(2):
+            self.install()
+            calls = self.calls_log()
+            self.calls.unlink()
+            build = calls.index("docker compose build")
+            self.assertLess(build, calls.index("systemctl --user restart tts-server.service"))
 
     def test_env_is_made_from_example_only_when_missing(self) -> None:
         env = self.clone / "server" / ".env"
@@ -123,6 +145,29 @@ class InstallServerTest(unittest.TestCase):
         env.write_text("TTS_SERVER_PORT=9999\n")
         self.install()
         self.assertEqual("TTS_SERVER_PORT=9999\n", env.read_text())
+
+    def test_hook_env_gets_server_address_from_server_env(self) -> None:
+        """Хук берёт адрес из bin/.env: порт и адрес сервера на хосте — из server/.env; 0.0.0.0 — все адреса хоста,
+        хук идёт на 127.0.0.1."""
+        server_env, hook_env = self.clone / "server" / ".env", self.clone / "bin" / ".env"
+        cases = [(None, "http://127.0.0.1:8737"),
+                 ("TTS_SERVER_PORT=9999\n", "http://127.0.0.1:9999"),
+                 ("# адрес\nTTS_SERVER_HOST=0.0.0.0\nTTS_SERVER_PORT=9000\n", "http://127.0.0.1:9000"),
+                 ("TTS_SERVER_HOST=192.168.5.5\n", "http://192.168.5.5:8737")]
+        for text, url in cases:
+            with self.subTest(env=text):
+                server_env.unlink(missing_ok=True)
+                hook_env.unlink(missing_ok=True)
+                if text is not None:
+                    server_env.write_text(text)
+                self.install()
+                self.assertEqual(f"TTS_SERVER_URL={url}\n", hook_env.read_text())
+
+    def test_existing_hook_env_stays(self) -> None:
+        hook_env = self.clone / "bin" / ".env"
+        hook_env.write_text("TTS_SERVER_URL=http://10.0.0.1:1\n")
+        self.install()
+        self.assertEqual("TTS_SERVER_URL=http://10.0.0.1:1\n", hook_env.read_text())
 
     def test_opencode_plugin_is_linked_and_foreign_plugin_stays(self) -> None:
         self.install()
@@ -144,6 +189,24 @@ class InstallServerTest(unittest.TestCase):
         self.assertFalse(self.settings.exists())
         self.assertEqual([], self.calls_log())
 
+    def test_refused_without_docker_or_systemctl_and_writes_nothing(self) -> None:
+        for command in ("docker", "systemctl"):
+            with self.subTest(command=command):
+                done = self.run_script("install.sh", "server", PATH=self.path_without(command))
+                shutil.rmtree(self.root / "path-without")
+                self.assertEqual(1, done.returncode)
+                self.assertIn(f"нет {command}", done.stderr)
+                self.assertFalse(self.settings.exists())
+                self.assertFalse((self.clone / "server" / ".env").exists())
+                self.assertEqual([], self.calls_log())
+
+    def test_claude_tts_source_is_refused_for_server(self) -> None:
+        done = self.run_script("install.sh", "server", "--claude-tts-source", "git+https://example.invalid/x")
+        self.assertEqual(1, done.returncode)
+        self.assertIn("--claude-tts-source", done.stderr)
+        self.assertFalse(self.settings.exists())
+        self.assertEqual([], self.calls_log())
+
     def test_unknown_role_is_refused(self) -> None:
         done = self.run_script("install.sh", "bogus")
         self.assertEqual(1, done.returncode)
@@ -160,6 +223,14 @@ class InstallServerTest(unittest.TestCase):
         self.assertFalse((self.home / ".local" / "bin" / "tts-server-service").is_symlink())
         self.assertFalse((self.home / ".config" / "opencode" / "plugins" / "tts-player").is_symlink())
         self.assertTrue((self.clone / "server" / ".env").exists(), "настройки сервера остаются")
+        self.assertTrue((self.clone / "bin" / ".env").exists(), "адрес хука остаётся")
+
+    def test_uninstall_purge_removes_server_and_hook_env(self) -> None:
+        self.install()
+        self.uninstall("--purge")
+        self.assertFalse((self.clone / "server" / ".env").exists())
+        self.assertFalse((self.clone / "bin" / ".env").exists())
+        self.assertIn("systemctl --user disable --now tts-server.service", self.calls_log())
 
     def test_uninstall_without_installed_service_does_not_disable_it(self) -> None:
         self.uninstall(STUB_UNIT_MISSING="1")
@@ -171,10 +242,10 @@ class InstallServerTest(unittest.TestCase):
         self.uninstall()
         self.assertEqual(["/h/tts-player-hook stop"], commands(self.read_settings(), "Stop"))
 
-    def test_uninstall_refuses_client_flags_for_server(self) -> None:
-        done = self.run_script("uninstall.sh", "server", "--purge")
+    def test_uninstall_refuses_claude_tts_flag_for_server(self) -> None:
+        done = self.run_script("uninstall.sh", "server", "--claude-tts")
         self.assertEqual(1, done.returncode)
-        self.assertIn("--purge", done.stderr)
+        self.assertIn("--claude-tts", done.stderr)
 
 
 class ComposeTranscriptVolumeTest(unittest.TestCase):

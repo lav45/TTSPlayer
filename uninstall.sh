@@ -22,10 +22,10 @@
 # и сам клон репозитория — его каталог скрипт называет в конце.
 # Повторный запуск безопасен: убранное он пропускает.
 #
-# Роль server (./uninstall.sh server) снимает то, что поставил install.sh server, вместо шагов 1–5 (флаги --purge
-# и --claude-tts к ней не относятся): хуки claude-code-hook убираются из settings.json, сервис tts-server
-# останавливается и снимается (systemctl --user disable --now), убираются ссылки ~/.local/bin/tts-server-service
-# и плагин OpenCode. server/.env, данные сервера и образ Docker остаются.
+# Роль server (./uninstall.sh server) снимает то, что поставил install.sh server, вместо шагов 1–5 (--claude-tts с ней —
+# ошибка): хуки claude-code-hook убираются из settings.json, сервис tts-server останавливается и снимается
+# (systemctl --user disable --now), убираются ссылки ~/.local/bin/tts-server-service и плагин OpenCode. С --purge —
+# ещё server/.env и bin/.env хука. Данные сервера и образ Docker остаются.
 
 set -euo pipefail
 
@@ -43,7 +43,7 @@ while [ "$#" -gt 0 ]; do
         server) ROLE=server; shift ;;
         --purge) PURGE=1; shift ;;
         --claude-tts) CLAUDE_TTS=1; shift ;;
-        -h | --help) sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) fail "неизвестный аргумент: $1 (см. --help)" ;;
     esac
 done
@@ -91,7 +91,7 @@ daemon_running() {
 }
 
 if [ "$ROLE" = server ]; then
-    [ "$PURGE" = 0 ] && [ "$CLAUDE_TTS" = 0 ] || fail "--purge и --claude-tts — не для роли server"
+    [ "$CLAUDE_TTS" = 0 ] || fail "--claude-tts — не для роли server"
 
     step "Хуки Claude Code"
     player_module tts_player.claude_settings --remove claude-code-hook
@@ -108,7 +108,21 @@ if [ "$ROLE" = server ]; then
     remove_link "$BIN_DIR/tts-server-service" "$REPO/server/systemd/tts-server-service"
     remove_link "$OPENCODE_PLUGIN" "$REPO/integrations/opencode/tts-player"
 
-    printf '\nГотово. server/.env, данные сервера и образ Docker остались. Клон %s удалите сами: rm -rf %q\n' "$REPO" "$REPO"
+    kept="server/.env, bin/.env, данные сервера и образ Docker остались"
+    if [ "$PURGE" = 1 ]; then
+        step "Настройки сервера и адрес хука"
+        for env in "$REPO/server/.env" "$REPO/bin/.env"; do
+            if [ -e "$env" ]; then
+                rm -f "$env"
+                echo "$env убран"
+            else
+                echo "$env нет"
+            fi
+        done
+        kept="данные сервера и образ Docker остались"
+    fi
+
+    printf '\nГотово. %s. Клон %s удалите сами: rm -rf %q\n' "$kept" "$REPO" "$REPO"
     exit 0
 fi
 

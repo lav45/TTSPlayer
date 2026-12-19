@@ -22,12 +22,15 @@
 #
 # Сбой шага — сообщение и выход 1; сделанные шаги остаются, повторный запуск их пропустит.
 #
-# Роль server (./install.sh server) — вместо шагов 1–8 ставит сервер на этой машине (только Linux, нужны docker
-# и systemd; системные пакеты плеера не ставятся):
+# Роль server (./install.sh server) — вместо шагов 1–8 ставит сервер на этой машине (только Linux; нет docker или
+# systemctl — ошибка до первого шага; системные пакеты плеера не ставятся; --claude-tts-source с ней — ошибка):
 #  s1. server/.env из server/.env.example, если его нет;
-#  s2. ссылка ~/.local/bin/tts-server-service и сервис systemd tts-server (systemctl --user link, enable --now);
-#  s3. хуки ~/.claude/settings.json на bin/claude-code-hook <событие> (прежние хуки озвучки заменяются);
-#  s4. плагин OpenCode: ссылка ~/.config/opencode/plugins/tts-player.
+#  s2. bin/.env хука, если его нет: TTS_SERVER_URL по адресу и порту на хосте из server/.env;
+#  s3. образ сервера из текущего кода клона (tts-server-service build);
+#  s4. ссылка ~/.local/bin/tts-server-service и сервис systemd tts-server (systemctl --user link, enable, restart:
+#      запущенный сервис перезапускается на новом образе, остановленный — запускается);
+#  s5. хуки ~/.claude/settings.json на bin/claude-code-hook <событие> (прежние хуки озвучки заменяются);
+#  s6. плагин OpenCode: ссылка ~/.config/opencode/plugins/tts-player.
 
 set -euo pipefail
 
@@ -51,16 +54,17 @@ fail() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 ARGS=("$@")
 TARGET_DIR=""
 ROLE=""
+SOURCE_GIVEN=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         server) ROLE=server; shift ;;
         --claude-tts-source) [ "$#" -ge 2 ] || fail "--claude-tts-source без значения"
-            CLAUDE_TTS_SOURCE="$2"; shift 2 ;;
+            CLAUDE_TTS_SOURCE="$2"; SOURCE_GIVEN=1; shift 2 ;;
         --dir) [ "$#" -ge 2 ] || fail "--dir без значения"
             TARGET_DIR="$2"; shift 2 ;;
         -h | --help)
             if [ -n "${BASH_SOURCE[0]:-}" ]; then
-                sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+                sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             else
                 echo "Справка: https://github.com/lav45/TTSReader#установка"
             fi
@@ -68,6 +72,8 @@ while [ "$#" -gt 0 ]; do
         *) fail "неизвестный аргумент: $1 (см. --help)" ;;
     esac
 done
+
+[ "$ROLE" != server ] || [ "$SOURCE_GIVEN" = 0 ] || fail "--claude-tts-source — не для роли server: claude-tts она не ставит"
 
 OS="$(uname -s)"
 case "$OS" in
@@ -216,10 +222,27 @@ state_dir() {
 print(runtime_dir() / APP_DIR)'
 }
 
+# Адрес сервера для хука по server/.env ($1): адрес и порт на хосте, TTS_SERVER_HOST и TTS_SERVER_PORT (нет ключа —
+# значение по умолчанию из ports в server/compose.yaml); 0.0.0.0 — все адреса хоста, хук идёт на 127.0.0.1.
+# Значения не исполняются.
+server_url() {
+    local host=127.0.0.1 port=8737 line
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            TTS_SERVER_HOST=?*) host="${line#TTS_SERVER_HOST=}" ;;
+            TTS_SERVER_PORT=?*) port="${line#TTS_SERVER_PORT=}" ;;
+        esac
+    done < "$1"
+    [ "$host" != 0.0.0.0 ] || host=127.0.0.1
+    printf 'http://%s:%s\n' "$host" "$port"
+}
+
 # Роль server. Хуки пишет системный python3: модулям tts_player хватает стандартной библиотеки.
 install_server() {
     [ "$OS" = Linux ] || fail "роль server — только Linux: сервис ставится в systemd"
-    local server="$REPO/server" plugin="$HOME/.config/opencode/plugins/tts-player"
+    command -v docker > /dev/null || fail "роль server: нет docker — поставьте Docker с плагином compose и запустите снова"
+    command -v systemctl > /dev/null || fail "роль server: нет systemctl — сервис ставится в systemd"
+    local server="$REPO/server" plugin="$HOME/.config/opencode/plugins/tts-player" hook_env="$REPO/bin/.env"
 
     step "Настройки сервера"
     if [ -f "$server/.env" ]; then
@@ -229,11 +252,24 @@ install_server() {
         echo "$server/.env — из .env.example"
     fi
 
+    step "Адрес сервера для хука"
+    if [ -f "$hook_env" ]; then
+        echo "$hook_env уже есть"
+    else
+        echo "TTS_SERVER_URL=$(server_url "$server/.env")" > "$hook_env"
+        echo "$hook_env — $(cat "$hook_env")"
+    fi
+
+    step "Образ сервера"
+    "$server/systemd/tts-server-service" build
+
+    # restart, а не enable --now: запущенный сервис иначе остался бы на прежнем образе
     step "Сервис systemd tts-server"
     mkdir -p "$BIN_DIR"
     ln -sfn "$server/systemd/tts-server-service" "$BIN_DIR/tts-server-service"
     systemctl --user link "$server/systemd/tts-server.service"
-    systemctl --user enable --now tts-server.service
+    systemctl --user enable tts-server.service
+    systemctl --user restart tts-server.service
 
     step "Хуки Claude Code"
     PYTHONPATH="$REPO" python3 -m tts_player.claude_settings "$REPO/bin/claude-code-hook"
