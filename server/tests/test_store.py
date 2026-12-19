@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import tempfile
 import threading
@@ -91,6 +92,35 @@ class CloseSessionTest(StoreTestCase):
         self.assertEqual(("session.closed", {"session_id": "s1"}), (last.type, last.data))
         self.assertEqual([("s2",)], self.rows("SELECT session_id FROM sessions"))
         self.assertEqual([("s2",)], self.rows("SELECT session_id FROM messages"))
+
+    def test_messages_of_closed_session_leave_the_journal_others_stay(self):
+        self.store.open_session("s1", "/proj", "opencode")
+        self.store.add_message("s1", "reply", "секрет")
+        self.store.open_session("s2", "/other", "opencode")
+        self.store.add_message("s2", "reply", "два")
+
+        self.store.close_session("s1")
+
+        events = self.events()
+        self.assertEqual(
+            ["session.opened", "session.opened", "message.created", "session.closed"],
+            [event.type for event in events],
+        )
+        self.assertEqual(["s2"], [event.data["session_id"] for event in events if event.type == "message.created"])
+        self.assertNotIn("секрет", json.dumps([event.data for event in events], ensure_ascii=False))
+
+    def test_numbers_keep_growing_after_the_last_events_are_deleted(self):
+        self.store.open_session("s1", "/proj", "opencode")
+        last = self.store.add_message("s1", "reply", "раз")
+        self.store.close_session("s1")
+
+        self.store.open_session("s1", "/proj", "opencode")
+        number = self.store.add_message("s1", "reply", "два")
+
+        self.assertGreater(number, last)
+        numbers = [event.n for event in self.events()]
+        self.assertEqual(sorted(set(numbers)), numbers)
+        self.assertEqual(numbers[-1], number)
 
     def test_unknown_session_writes_no_event(self):
         self.store.close_session("nope")

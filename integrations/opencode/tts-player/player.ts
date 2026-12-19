@@ -41,7 +41,7 @@ export function serverUrl(): string {
 let requests: Promise<void> = Promise.resolve()
 
 /** Запрос к серверу по очереди за предыдущими; сбой — строка в журнал, исключение наружу не уходит. */
-function request(method: string, path: string, body: Record<string, unknown> | null, what: string): Promise<void> {
+function request(method: string, path: string, body: Record<string, unknown> | null, label: string): Promise<void> {
   requests = requests.then(async () => {
     const url = serverUrl()
     try {
@@ -52,12 +52,12 @@ function request(method: string, path: string, body: Record<string, unknown> | n
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
       if (!response.ok) {
-        log(`${what}: ${method} ${url}${path} ответил ${response.status}: ${await response.text()}`)
+        log(`${label}: ${method} ${url}${path} ответил ${response.status}: ${await response.text()}`)
         return
       }
-      log(what)
+      log(label)
     } catch (error) {
-      log(`${what}: сервер ${url} недоступен: ${String(error)}`)
+      log(`${label}: сервер ${url} недоступен: ${String(error)}`)
     }
   })
   return requests

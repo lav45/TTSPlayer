@@ -81,6 +81,11 @@ class Store:
             if not self._is_known(session_id):
                 return
             self._db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            # текст сообщения уходит и из журнала; номер события не переиспользуется (_next_number)
+            self._db.execute(
+                "DELETE FROM events WHERE type = 'message.created' AND json_extract(data, '$.session_id') = ?",
+                (session_id,),
+            )
             self._db.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
             self._record(self._next_number(), "session.closed", {"session_id": session_id}, _now())
 
@@ -113,7 +118,14 @@ class Store:
         return row is not None
 
     def _next_number(self) -> int:
-        return self._db.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM events").fetchone()[0]
+        # Счётчик в meta, а не MAX(n): удаление последних событий не возвращает их номера.
+        # MAX(n) в максимуме — для журнала, записанного до счётчика.
+        row = self._db.execute("SELECT value FROM meta WHERE key = 'last_n'").fetchone()
+        last = int(row[0]) if row else 0
+        newest = self._db.execute("SELECT COALESCE(MAX(n), 0) FROM events").fetchone()[0]
+        number = max(last, newest) + 1
+        self._db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_n', ?)", (str(number),))
+        return number
 
     def _record(self, number: int, event_type: str, data: dict, at: str) -> None:
         self._db.execute(

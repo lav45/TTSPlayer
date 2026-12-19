@@ -1,8 +1,11 @@
+import contextlib
 import http.client
+import io
 import json
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from tts_server.api import MAX_BODY, make_server
@@ -62,6 +65,8 @@ class OpenSessionTest(ApiTestCase):
             {"session_id": 1, "cwd": "/p", "harness": "h"},
             {"session_id": "s", "cwd": 1, "harness": "h"},
             {"session_id": "s", "cwd": "/p", "harness": None},
+            {"session_id": "s", "cwd": "/p", "harness": ""},
+            {"session_id": "s", "cwd": "/p", "harness": "  "},
             {"session_id": "s", "cwd": "/p"},
             ["s"],
         ]
@@ -89,7 +94,7 @@ class CloseSessionTest(ApiTestCase):
         status, answer, _ = self.request("DELETE", "/sessions/s1")
 
         self.assertEqual((204, None), (status, answer))
-        self.assertEqual(["session.opened", "message.created", "session.closed"], self.types())
+        self.assertEqual(["session.opened", "session.closed"], self.types())
 
     def test_unknown_session_is_204_without_event(self):
         status, _, _ = self.request("DELETE", "/sessions/nope")
@@ -194,6 +199,32 @@ class DispatchTest(ApiTestCase):
 
                 self.assertEqual(404, status)
                 self.assertTrue(answer["error"])
+
+    def test_store_failure_is_500_without_details_and_server_lives(self):
+        def broken(*_args):
+            raise RuntimeError("секрет базы")
+
+        with unittest.mock.patch.object(self.store, "close_session", broken), contextlib.redirect_stderr(io.StringIO()):
+            status, answer, _ = self.request("DELETE", "/sessions/s1")
+
+        self.assertEqual(500, status)
+        self.assertNotIn("секрет", answer["error"])
+        status, _, _ = self.request("DELETE", "/sessions/s1")
+        self.assertEqual(204, status)
+
+    def test_bad_content_length_is_400(self):
+        for value in ("abc", "-1"):
+            with self.subTest(value=value):
+                connection = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1])
+                self.addCleanup(connection.close)
+                connection.putrequest("POST", "/sessions")
+                connection.putheader("Content-Length", value)
+                connection.endheaders()
+                response = connection.getresponse()
+
+                self.assertEqual(400, response.status)
+                self.assertTrue(json.loads(response.read())["error"])
+        self.assertEqual([], self.types())
 
     def test_unknown_method_is_405_with_allow(self):
         cases = {

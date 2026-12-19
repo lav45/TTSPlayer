@@ -77,7 +77,7 @@ class Handler(BaseHTTPRequestHandler):
         fields = self.json_object()
         session_id = string_field(fields, "session_id", empty=False)
         cwd = string_field(fields, "cwd")
-        harness = string_field(fields, "harness")
+        harness = string_field(fields, "harness", empty=False)
         created = self.server.store.open_session(session_id, cwd, harness)
         self.reply_empty(HTTPStatus.CREATED if created else HTTPStatus.OK)
 
