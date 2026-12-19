@@ -129,6 +129,26 @@ class CloseSessionTest(StoreTestCase):
         self.assertEqual([], self.events())
 
 
+class TransactionTest(StoreTestCase):
+    def test_operations_inside_transaction_roll_back_together(self):
+        with self.assertRaises(RuntimeError):
+            with self.store.transaction() as db:
+                self.store.open_session("s1", "/p", "h")
+                db.execute("INSERT INTO meta (key, value) VALUES ('probe', '1')")
+                raise RuntimeError("сбой после операций")
+
+        self.assertEqual([], self.events())
+        self.assertEqual([], self.rows("SELECT * FROM meta WHERE key = 'probe'"))
+
+    def test_operations_inside_transaction_commit_together(self):
+        with self.store.transaction() as db:
+            self.store.open_session("s1", "/p", "h")
+            db.execute("INSERT INTO meta (key, value) VALUES ('probe', '1')")
+
+        self.assertEqual(["session.opened"], [event.type for event in self.events()])
+        self.assertEqual([("probe", "1")], self.rows("SELECT * FROM meta WHERE key = 'probe'"))
+
+
 class SelectSessionTest(StoreTestCase):
     def test_known_session_writes_event_and_returns_true(self):
         self.store.open_session("s1", "/proj", "opencode")
@@ -306,7 +326,7 @@ class TransactionTest(StoreTestCase):
 
         def failing_writer():
             try:
-                with self.store._transaction():
+                with self.store.transaction():
                     self.store._record(1, "session.selected", {"session_id": "s1"}, "2026-12-19T00:00:00+00:00")
                     inserted.set()
                     release.wait()

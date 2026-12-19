@@ -8,8 +8,9 @@ import json
 import os
 import threading
 import time
+from functools import partial
 
-from tts_server.inbox import Stopped
+from tts_server.inbox import Stopped, Write
 from tts_server.store import Store
 
 HARNESS = "claude-code"
@@ -35,21 +36,22 @@ class ClaudeCode:
     def __init__(self, store: Store) -> None:
         self._store = store
 
-    def handle(self, event: str, data: dict, stopping: threading.Event) -> None:
+    def handle(self, event: str, data: dict, stopping: threading.Event) -> Write | None:
+        """Операция Store для записи хука или None — без событий; ожидание (is_typed) — здесь, до транзакции
+        разборщика, сама операция выполняется в ней."""
         session_id = field(data, "session_id")
         if not session_id:
             raise HookError("в JSON нет session_id")
         if event == "start":
-            self._store.open_session(session_id, field(data, "cwd"), HARNESS)
-        elif event == "end":
-            self._store.close_session(session_id)
-        elif event == "prompt":
-            if is_typed(data, stopping):
-                self._store.select_session(session_id)
-        elif event == "stop":
-            text = field(data, "last_assistant_message")
-            if text.strip():
-                self._store.add_message(session_id, "reply", text)
+            return partial(self._store.open_session, session_id, field(data, "cwd"), HARNESS)
+        if event == "end":
+            return partial(self._store.close_session, session_id)
+        if event == "prompt" and is_typed(data, stopping):
+            return partial(self._store.select_session, session_id)
+        text = field(data, "last_assistant_message")
+        if event == "stop" and text.strip():
+            return partial(self._store.add_message, session_id, "reply", text)
+        return None
 
 
 def field(data: dict, key: str) -> str:

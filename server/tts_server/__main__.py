@@ -41,7 +41,7 @@ def run_server() -> int:
         return 2
     config.data.mkdir(parents=True, exist_ok=True)
     store = Store(config.database)
-    inbox = Inbox(config.database, ClaudeCode(store).handle)
+    inbox = Inbox(store, ClaudeCode(store).handle)
     try:
         try:
             server = make_server(store, inbox, config.host, config.port)

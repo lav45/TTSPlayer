@@ -168,6 +168,22 @@ class IsTypedTest(unittest.TestCase):
         self.assertEqual([False, False, False, True], self.typed(*payloads))
 
 
+class ToolUseTest(ClaudeCodeTestCase):
+    def test_tool_use_records_are_accepted_removed_and_give_no_events(self):
+        self.hook("start", {"session_id": "s1", "cwd": "/proj"})
+        for event in ("post-tool-use", "pre-tool-use"):
+            status, _ = self.hook(event, {"session_id": "s1", "tool_name": "AskUserQuestion", "tool_input": {}})
+            self.assertEqual(202, status)
+
+        # записи сессии разбираются по порядку: после session.closed записи инструментов уже разобраны
+        self.hook("end", {"session_id": "s1"})
+        self.wait_for("session.closed")
+
+        self.assertEqual(["session.opened", "session.closed"], self.types())
+        with sqlite3.connect(self.database) as db:
+            self.assertEqual(0, db.execute("SELECT COUNT(*) FROM inbox").fetchone()[0])
+
+
 class SessionIdTest(ClaudeCodeTestCase):
     def test_record_without_session_id_fails_with_reason(self):
         handle = ClaudeCode(self.store).handle

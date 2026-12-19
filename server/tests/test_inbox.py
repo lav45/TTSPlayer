@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 import tts_server
@@ -33,13 +34,16 @@ class InboxTestCase(unittest.TestCase):
         self.database = Path(directory.name) / "server.db"
         self.calls = queue.Queue()
 
-    def open_inbox(self, handle=None):
-        inbox = Inbox(self.database, handle or self.record)
+    def open_inbox(self, handle=None, store_class=Store):
+        self.store = store_class(self.database)
+        self.addCleanup(self.store.close)
+        inbox = Inbox(self.store, handle or self.record)
         self.addCleanup(inbox.stop)
         return inbox
 
     def record(self, event, data, _stopping):
         self.calls.put((event, data["n"]))
+        return None
 
     def next_call(self):
         return self.calls.get(timeout=WAIT)
@@ -108,7 +112,7 @@ class FailureTest(InboxTestCase):
             if data["n"] == 0:
                 attempts.append(data["n"])
                 raise ValueError("битая запись")
-            self.record(event, data, stopping)
+            return self.record(event, data, stopping)
 
         inbox = self.open_inbox(failing)
         inbox.accept("stop", {"session_id": "s1", "n": 0})
@@ -127,6 +131,89 @@ class FailureTest(InboxTestCase):
         restarted.accept("end", {"session_id": "s1", "n": 2})
         self.assertEqual(("end", 2), self.next_call())
         self.assertEqual([0], attempts)
+
+
+class Failing:
+    """Соединение, на котором запрос с началом из `broken["prefixes"]` бросает OperationalError, пока
+    `broken["fails"]` не дойдёт до 0; None — всегда."""
+
+    def __init__(self, db, broken):
+        self.db, self.broken = db, broken
+
+    def execute(self, sql, *args):
+        broken = self.broken
+        if broken["fails"] != 0 and sql.lstrip().startswith(broken["prefixes"]):
+            if broken["fails"] is not None:
+                broken["fails"] -= 1
+            raise sqlite3.OperationalError("database is locked")
+        return self.db.execute(sql, *args)
+
+
+def failing_store(prefixes, fails):
+    """Класс Store, соединение транзакции которого — Failing; поломку меняет `<класс>.broken`."""
+
+    class FailingStore(Store):
+        broken = {"prefixes": prefixes, "fails": fails}
+
+        @contextmanager
+        def transaction(self):
+            with super().transaction() as db:
+                yield Failing(db, FailingStore.broken)
+
+    return FailingStore
+
+
+class BrokenDatabaseTest(InboxTestCase):
+    def test_result_not_recorded_is_reported_and_session_goes_on(self):
+        broken = failing_store(("DELETE FROM inbox", "UPDATE inbox"), None)
+        inbox = self.open_inbox(store_class=broken)
+        inbox.accept("stop", {"session_id": "s1", "n": 0})
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            inbox.start()
+            self.assertEqual(("stop", 0), self.next_call())
+            # итог первой записи не записался, а следующая запись сессии всё же разбирается
+            inbox.accept("stop", {"session_id": "s1", "n": 1})
+            self.assertEqual(("stop", 1), self.next_call())
+            stopper = threading.Thread(target=inbox.stop)
+            stopper.start()
+            stopper.join(WAIT)
+
+        self.assertFalse(stopper.is_alive(), "stop() не вернулся")
+        self.assertEqual(2, stderr.getvalue().count("итог разбора не записан"), stderr.getvalue())
+
+    def test_queue_read_failure_is_reported_and_retried(self):
+        inbox = self.open_inbox(store_class=failing_store(("SELECT id, event",), 1))
+        inbox.accept("start", {"session_id": "s1", "n": 0})
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            inbox.start()
+
+            self.assertEqual(("start", 0), self.next_call())
+
+        self.assertIn("database is locked", stderr.getvalue())
+
+    def test_store_write_and_record_removal_are_one_transaction(self):
+        def half_written(event, data, stopping):
+            self.record(event, data, stopping)
+
+            def write():
+                self.store.open_session("s1", "/p", "h")
+                raise ValueError("сбой после операции хранилища")
+
+            return write
+
+        inbox = self.open_inbox(half_written)
+        inbox.accept("start", {"session_id": "s1", "n": 0})
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            inbox.start()
+            self.assertEqual(("start", 0), self.next_call())
+            inbox.stop()
+
+        self.assertEqual([], self.store.events_after(0))
+        self.assertEqual([], self.pending())
+        self.assertIn("сбой после операции хранилища", stderr.getvalue())
 
 
 class DurabilityTest(InboxTestCase):

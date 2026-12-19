@@ -4,6 +4,7 @@ import json
 import sqlite3
 import threading
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -49,9 +50,12 @@ class Event(NamedTuple):
 
 class Store:
     def __init__(self, path: Path) -> None:
-        # Маршруты сервера зовут хранилище из потоков; операции идут по одной (_lock).
+        # Маршруты сервера и разборщик хуков зовут хранилище из потоков; операции идут по одной (_lock). Блокировка
+        # повторная: операция внутри transaction() того же потока — её часть.
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        # Вложенность transaction() в потоке, который держит _lock: BEGIN и COMMIT — только у внешней
+        self._depth = 0
         # Ждущие новых событий (wait_after); уведомляются после фиксации транзакции и по wake().
         self._changed = threading.Condition(self._lock)
         self._woken = False
@@ -63,11 +67,11 @@ class Store:
             self._db.close()
 
     def open_session(self, session_id: str, cwd: str | None, harness: str) -> bool:
-        with self._transaction():
+        with self.transaction():
             return self._open_session(session_id, cwd, harness)
 
     def add_message(self, session_id: str, kind: Kind, text: str) -> int:
-        with self._transaction():
+        with self.transaction():
             self._open_session(session_id, None, UNKNOWN_HARNESS)
             number = self._next_number()
             at = _now()
@@ -80,7 +84,7 @@ class Store:
             return number
 
     def close_session(self, session_id: str) -> None:
-        with self._transaction():
+        with self.transaction():
             if not self._is_known(session_id):
                 return
             self._db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
@@ -93,7 +97,7 @@ class Store:
             self._record(self._next_number(), "session.closed", {"session_id": session_id}, _now())
 
     def select_session(self, session_id: str) -> bool:
-        with self._transaction():
+        with self.transaction():
             if not self._is_known(session_id):
                 return False
             self._record(self._next_number(), "session.selected", {"session_id": session_id}, _now())
@@ -180,7 +184,7 @@ class Store:
         )
 
     def _read_or_create_epoch(self) -> str:
-        with self._transaction():
+        with self.transaction():
             row = self._db.execute("SELECT value FROM meta WHERE key = 'epoch'").fetchone()
             if row:
                 return row[0]
@@ -189,11 +193,21 @@ class Store:
             return epoch
 
     @contextmanager
-    def _transaction(self):
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Одна транзакция на всё, что поток делает внутри: операции Store и запросы к своим таблицам той же базы через
+        отданное соединение фиксируются или откатываются вместе. Соединение — только внутри блока."""
         with self._lock:
+            if self._depth:
+                self._depth += 1
+                try:
+                    yield self._db
+                finally:
+                    self._depth -= 1
+                return
             self._db.execute("BEGIN IMMEDIATE")
+            self._depth = 1
             try:
-                yield
+                yield self._db
                 self._db.execute("COMMIT")
             except BaseException:
                 self._db.execute("ROLLBACK")
@@ -201,6 +215,8 @@ class Store:
             else:
                 # после фиксации: ждущий читает журнал уже с новым событием
                 self._changed.notify_all()
+            finally:
+                self._depth = 0
 
 
 def _events(rows: list[tuple]) -> list[Event]:

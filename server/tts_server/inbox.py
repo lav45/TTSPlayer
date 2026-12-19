@@ -2,18 +2,18 @@
 
 Принятая запись уже в sqlite (`accept` возвращается после записи). Разборщик отдаёт записи обработчику по порядку
 прихода, по одной на сессию: следующая запись сессии ждёт, пока разбирается предыдущая, другие сессии не ждут.
-Разобранная запись удаляется; упавшая помечается (`failed` — причина) и больше не разбирается, причина — строкой в
-stderr. Остановка не теряет записей: неразобранные и прерванные (`Stopped`) остаются и разбираются после запуска.
+Обработчик решает (и может ждать), запись в хранилище, которую он вернул, и удаление записи из таблицы — одна
+транзакция Store. Упавшая запись помечается (`failed` — причина) и больше не разбирается, причина — строкой в stderr.
+Остановка не теряет записей: неразобранные и прерванные (`Stopped`) остаются и разбираются после запуска.
 """
 
 import json
-import sqlite3
 import sys
 import threading
 from collections.abc import Callable
-from datetime import datetime, timezone
-from pathlib import Path
 from typing import NamedTuple
+
+from tts_server.store import Store
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS inbox (
@@ -21,10 +21,11 @@ CREATE TABLE IF NOT EXISTS inbox (
     event      TEXT NOT NULL,
     session_id TEXT NOT NULL,
     body       TEXT NOT NULL,
-    at         TEXT NOT NULL,
     failed     TEXT
-);
+)
 """
+# Очередь не прочиталась (сбой базы) — разборщик пробует снова через столько секунд
+DISPATCH_RETRY = 1.0
 
 
 class Stopped(Exception):
@@ -32,8 +33,10 @@ class Stopped(Exception):
     неразобранной и разбирается после запуска."""
 
 
-# Обработчик записи: (событие, JSON-объект записи, флаг остановки, который ждут вместо sleep)
-type Handle = Callable[[str, dict, threading.Event], None]
+# Запись в хранилище, которую вернул обработчик: операции Store, выполняются в транзакции разборщика
+type Write = Callable[[], object]
+# Обработчик записи: (событие, JSON-объект записи, флаг остановки, который ждут вместо sleep) → запись или None
+type Handle = Callable[[str, dict, threading.Event], Write | None]
 
 
 class Record(NamedTuple):
@@ -44,18 +47,22 @@ class Record(NamedTuple):
 
 
 class Inbox:
-    def __init__(self, path: Path, handle: Handle) -> None:
-        # accept зовут потоки запросов, разбор идёт в своих потоках; операции с базой — по одной (_lock)
-        self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
-        self._db.executescript(SCHEMA)
+    def __init__(self, store: Store, handle: Handle) -> None:
+        # таблица — в базе хранилища, запросы — в его транзакциях (Store.transaction)
+        self._store = store
+        with store.transaction() as db:
+            db.execute(SCHEMA)
         self._handle = handle
+        # Порядок блокировок: эта, затем блокировка Store — не наоборот.
         self._lock = threading.Lock()
         # будит разборщик (новая запись, конец разбора, остановка) и остановку (конец разбора)
         self._changed = threading.Condition(self._lock)
         self._stopping = threading.Event()
-        self._closed = False
+        self._stopped = False
         # сессии, запись которых сейчас разбирается
         self._busy: set[str] = set()
+        # записи, итог разбора которых не записался (сбой базы): до перезапуска не берутся, иначе повторялись бы без конца
+        self._skipped: set[int] = set()
         self._dispatcher: threading.Thread | None = None
 
     def accept(self, event: str, fields: dict) -> None:
@@ -64,10 +71,11 @@ class Inbox:
         with self._changed:
             if self._stopping.is_set():
                 raise Stopped
-            self._db.execute(
-                "INSERT INTO inbox (event, session_id, body, at) VALUES (?, ?, ?, ?)",
-                (event, session_id if isinstance(session_id, str) else "", json.dumps(fields, ensure_ascii=False), _now()),
-            )
+            with self._store.transaction() as db:
+                db.execute(
+                    "INSERT INTO inbox (event, session_id, body) VALUES (?, ?, ?)",
+                    (event, session_id if isinstance(session_id, str) else "", json.dumps(fields, ensure_ascii=False)),
+                )
             self._changed.notify_all()
 
     def start(self) -> None:
@@ -75,9 +83,9 @@ class Inbox:
         self._dispatcher.start()
 
     def stop(self) -> None:
-        """Новые записи не принимаются, начатый разбор кончается или прерывается (`Stopped`), база закрывается."""
+        """Новые записи не принимаются, начатый разбор кончается или прерывается (`Stopped`). Хранилище не закрывается."""
         with self._changed:
-            if self._closed:
+            if self._stopped:
                 return
             self._stopping.set()
             self._changed.notify_all()
@@ -85,46 +93,74 @@ class Inbox:
             self._dispatcher.join()
         with self._changed:
             self._changed.wait_for(lambda: not self._busy)
-            self._closed = True
-            self._db.close()
+            self._stopped = True
 
     def _dispatch(self) -> None:
         with self._changed:
             while not self._stopping.is_set():
-                for record in self._ready():
+                try:
+                    records = self._ready()
+                except Exception as error:
+                    _report(f"очередь не прочитана, повтор через {DISPATCH_RETRY:g} с: {_reason(error)}")
+                    self._changed.wait_for(self._stopping.is_set, DISPATCH_RETRY)
+                    continue
+                for record in records:
                     self._busy.add(record.session_id)
                     threading.Thread(target=self._work, args=(record,), name=f"inbox-{record.id}", daemon=True).start()
                 self._changed.wait()
 
     def _ready(self) -> list[Record]:
         """Первая неразобранная запись каждой сессии, которая сейчас не разбирается, по порядку прихода."""
-        rows = self._db.execute(
-            """
-            SELECT id, event, session_id, body FROM inbox
-            WHERE id IN (SELECT MIN(id) FROM inbox WHERE failed IS NULL GROUP BY session_id)
-            ORDER BY id
-            """
-        ).fetchall()
+        with self._store.transaction() as db:
+            rows = db.execute(
+                """
+                SELECT id, event, session_id, body FROM inbox
+                WHERE id IN (SELECT MIN(id) FROM inbox
+                             WHERE failed IS NULL AND id NOT IN (SELECT value FROM json_each(?))
+                             GROUP BY session_id)
+                ORDER BY id
+                """,
+                (json.dumps(sorted(self._skipped)),),
+            ).fetchall()
         return [record for record in map(Record._make, rows) if record.session_id not in self._busy]
 
     def _work(self, record: Record) -> None:
+        recorded = False
         try:
-            self._handle(record.event, json.loads(record.body), self._stopping)
-        except Stopped:
-            finish = None
+            self._finish(record)
+            recorded = True
         except Exception as error:
-            reason = f"{type(error).__name__}: {error}"
-            print(f"inbox: запись {record.id} ({record.event}, сессия {record.session_id!r}) не разобрана: {reason}",
-                  file=sys.stderr, flush=True)
-            finish = ("UPDATE inbox SET failed = ? WHERE id = ?", (reason, record.id))
-        else:
-            finish = ("DELETE FROM inbox WHERE id = ?", (record.id,))
-        with self._changed:
-            if finish is not None:
-                self._db.execute(*finish)
-            self._busy.discard(record.session_id)
-            self._changed.notify_all()
+            _report(f"{_title(record)}: итог разбора не записан, до перезапуска не разбирается: {_reason(error)}")
+        finally:
+            with self._changed:
+                if not recorded:
+                    self._skipped.add(record.id)
+                self._busy.discard(record.session_id)
+                self._changed.notify_all()
+
+    def _finish(self, record: Record) -> None:
+        """Разбор записи: запись в хранилище и удаление из таблицы — одна транзакция; сбой — пометка `failed`."""
+        try:
+            write = self._handle(record.event, json.loads(record.body), self._stopping)
+            with self._store.transaction() as db:
+                if write is not None:
+                    write()
+                db.execute("DELETE FROM inbox WHERE id = ?", (record.id,))
+        except Stopped:
+            return
+        except Exception as error:
+            _report(f"{_title(record)} не разобрана: {_reason(error)}")
+            with self._store.transaction() as db:
+                db.execute("UPDATE inbox SET failed = ? WHERE id = ?", (_reason(error), record.id))
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).astimezone().isoformat()
+def _title(record: Record) -> str:
+    return f"запись {record.id} ({record.event}, сессия {record.session_id!r})"
+
+
+def _reason(error: Exception) -> str:
+    return f"{type(error).__name__}: {error}"
+
+
+def _report(text: str) -> None:
+    print(f"inbox: {text}", file=sys.stderr, flush=True)

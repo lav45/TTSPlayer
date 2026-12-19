@@ -21,7 +21,7 @@ class ApiTestCase(unittest.TestCase):
         self.database = Path(directory.name) / "server.db"
         self.store = Store(self.database)
         self.addCleanup(self.store.close)
-        self.inbox = Inbox(self.database, ClaudeCode(self.store).handle)
+        self.inbox = Inbox(self.store, ClaudeCode(self.store).handle)
         self.addCleanup(self.inbox.stop)
         self.inbox.start()
         self.server = make_server(self.store, self.inbox, "127.0.0.1", 0)
