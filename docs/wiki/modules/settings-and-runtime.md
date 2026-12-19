@@ -1,0 +1,61 @@
+---
+type: Module
+title: "Настройки и служебные модули"
+description: "PlayerSettings, SettingsError, runtime_dir, Instance, Background, atomic_json."
+sources:
+  - resource: ../../../tts_player/player_settings.py
+  - resource: ../../../tts_player/settings_error.py
+  - resource: ../../../tts_player/runtime_dir.py
+  - resource: ../../../tts_player/instance.py
+  - resource: ../../../tts_player/background.py
+  - resource: ../../../tts_player/atomic_json.py
+verified: 2026-12-19T00:00:01Z
+---
+
+# Настройки и служебные модули
+
+## PlayerSettings
+
+`PlayerSettings` (`player_settings.py`) — собственные настройки плеера в `$XDG_CONFIG_HOME/tts-player/settings.json`
+(иначе `~/.config/tts-player/settings.json`). `Prefs` и значения по умолчанию:
+
+- `tail` = 5, целое 1–20 — длина хвоста очереди;
+- `autoplay` = true — кнопка ⏩;
+- `pause_others` = true — пауза других плееров;
+- `gap_ms` = 3000, целое 0–10000 — тишина до и после речи;
+- `listen_host` = 127.0.0.1 и `listen_port` = 8737, 1–65535 — адрес [HTTP API](player-api.md).
+
+`load` не бросает: на порче возвращает значения по умолчанию и пишет предупреждение; лишние ключи игнорируются. `save`
+пишет файл. Настройки голоса и скорости claude-tts лежат отдельно — [DaemonSettings](synthesis-and-storage.md). Оба
+экрана настроек — в [окне](window-and-view.md).
+
+## SettingsError
+
+`SettingsError` (`settings_error.py`) — причина, по которой настройки не прочитаны или не сохранены; текст показывается
+на экране.
+
+## Каталог состояния
+
+`runtime_dir()` (`runtime_dir.py`) возвращает `$XDG_RUNTIME_DIR`; на macOS без него — `$TMPDIR`; иначе `None`.
+`player_log_path` — путь `player.log`: сюда дописывает запуск из хука и плеер, ушедший в фон. Модуль использует только
+стандартную библиотеку: его импортируют хук и приёмник звука. Внутри каталога плеер держит `sessions.json`,
+`messages.json`, `store/`, `text/`, `player.lock`.
+
+## Instance
+
+`Instance` (`instance.py`) — единственный экземпляр плеера: `flock` на `player.lock`, в файле PID владельца. `acquire`
+возвращает экземпляр или `None`, если блокировка занята. `holder_pid`, `read_pid` читают PID, `is_locked` проверяет
+блокировку без записи. Клиенты блокировку не смотрят: запущен ли плеер, узнают по `GET /health`.
+
+## Background
+
+`detach(log)` (`background.py`) делит процесс надвое: потомок уходит в новую сессию процессов (`setsid`), stdin —
+`/dev/null`, пока не готов, вывод идёт в терминал. Родитель ждёт: готов — строка «работает в фоне» и выход 0; потомок
+вышел раньше — выход с его кодом. `Background.ready()` в потомке переводит вывод в журнал. Звать до первого потока и до
+открытия окна. Использует только стандартную библиотеку.
+
+## atomic_json
+
+`write_json(path, data, create=True)` (`atomic_json.py`) пишет временный файл рядом и делает `os.replace`; сбой до
+замены убирает временный. `create=False` и пропавший файл — `FileGone`. `OSError` наружу как есть. Пользуются
+`DaemonSettings` и `PlayerSettings`.
