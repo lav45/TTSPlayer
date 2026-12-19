@@ -25,7 +25,7 @@ claude-code-tts](claude-code-tts.md)).
 | Stop                | `stop`          | 180        | да    | `*`               |
 | PostToolUse         | `post-tool-use` | 30         | да    | `*`               |
 | PreToolUse          | `pre-tool-use`  | 30         | да    | `AskUserQuestion` |
-| UserPromptSubmit    | `prompt`        | 5          | нет   | `*`               |
+| UserPromptSubmit    | `prompt`        | 5          | да    | `*`               |
 
 - `start` — гейт режима: если `mode` в `~/.claude-tts/config.json` не `queue` (нет файла, нет поля, файл нечитаем —
   `direct`), в `hook.log` одна строка, код 0, ничего не запускается. Иначе: демона claude-tts запускает
@@ -40,10 +40,10 @@ claude-code-tts](claude-code-tts.md)).
 - `pre-tool-use` (вопрос AskUserQuestion) — та же промежуточная речь до показа вопроса, затем `claude-tts speak` с
   текстом вопросов и вариантов («Вопрос? Варианты: А, Б.»). Перед этим хук ждёт до 10 с, пока в transcript появится
   строка с `tool_use_id`; не дождался — речь отдаётся как есть.
-- `prompt` — `claude-tts handy tone-context` (его stdout попадает в контекст запроса) и отвязанный процесс, который
-  решает, введён ли запрос пользователем (поле `source`, иначе запись в transcript до 3 с, иначе начало текста служебных
-  сообщений); если введён — `session select`. Ответ пользователя на вопрос агента (`post-tool-use` с `tool_name` =
-  AskUserQuestion) тоже выбирает сессию.
+- `prompt` — `claude-tts handy tone-context` (хук async: его stdout в контекст запроса не попадает) и отвязанный
+  процесс, который решает, введён ли запрос пользователем (поле `source`, иначе запись в transcript до 3 с, иначе начало
+  текста служебных сообщений); если введён — `session select`. Ответ пользователя на вопрос агента (`post-tool-use` с
+  `tool_name` = AskUserQuestion) тоже выбирает сессию.
 
 Гейт сессии у `stop`, `post-tool-use`, `pre-tool-use`, `prompt`: нет `session_id` или сессии нет в списке плеера — выход
 0 молча. stdout `start` и `end` пуст; строки состояния — в `<runtime>/tts-player/hook.log`, ошибки — в stderr.

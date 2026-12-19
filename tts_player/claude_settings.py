@@ -26,7 +26,8 @@ EVENTS: dict[str, tuple[str, int, bool, str | None]] = {
     "PostToolUse": ("post-tool-use", 30, True, "*"),
     # PostToolUse вопроса приходит только после ответа: текст перед вопросом озвучивается до него
     "PreToolUse": ("pre-tool-use", 30, True, "AskUserQuestion"),
-    "UserPromptSubmit": ("prompt", 5, False, "*"),
+    # async: чат не ждёт хук и не видит его ошибок; stdout tone-context в контекст не попадает
+    "UserPromptSubmit": ("prompt", 5, True, "*"),
 }
 PLAYER_MARKER = "tts-player-hook"
 MARKERS = (
