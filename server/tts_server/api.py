@@ -1,4 +1,5 @@
-"""Маршруты К2 (приём сессий и сообщений) и К3 (поток событий `GET /events`). Операции — только через Store."""
+"""Маршруты К1 (хуки Claude Code — во входящую таблицу), К2 (приём сессий и сообщений) и К3 (поток событий
+`GET /events`). Операции — только через Store, хуки — через Inbox."""
 
 import json
 import re
@@ -10,6 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import NamedTuple, get_args
 from urllib.parse import unquote, urlsplit
 
+from tts_server.claude_code import EVENTS
+from tts_server.inbox import Inbox, Stopped
 from tts_server.store import Event, Kind, Store
 
 # Предел тела запроса по К2: 1 МБ
@@ -119,6 +122,16 @@ class Handler(BaseHTTPRequestHandler):
         number = self.server.store.add_message(session_id, kind, text)
         self.reply_json(HTTPStatus.CREATED, {"id": number})
 
+    def accept_hook(self, event: str) -> None:
+        if event not in EVENTS:
+            raise ApiError(HTTPStatus.BAD_REQUEST, f"событие: {', '.join(EVENTS)}, а не {event!r}")
+        fields = self.json_object()
+        try:
+            self.server.inbox.accept(event, fields)
+        except Stopped:
+            raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "сервер останавливается") from None
+        self.reply_empty(HTTPStatus.ACCEPTED)
+
     def stream_events(self) -> None:
         with self.server.streaming(self.connection):
             start = self.replay(self.headers.get("Last-Event-ID"))
@@ -208,13 +221,14 @@ class Handler(BaseHTTPRequestHandler):
         """Журнал запросов не ведётся; ошибки (`log_error`) идут в stderr."""
 
 
-# Таблица маршрутов К2 и К3: (путь, метод, обработчик); путь с несколькими методами — несколько строк
+# Таблица маршрутов К1, К2 и К3: (путь, метод, обработчик); путь с несколькими методами — несколько строк
 ROUTES = (
     (re.compile(r"/sessions"), "POST", Handler.open_session),
     (re.compile(r"/sessions/([^/]+)"), "DELETE", Handler.close_session),
     (re.compile(r"/sessions/([^/]+)/select"), "POST", Handler.select_session),
     (re.compile(r"/sessions/([^/]+)/messages"), "POST", Handler.add_message),
     (re.compile(r"/events"), "GET", Handler.stream_events),
+    (re.compile(r"/claude-code/([^/]+)"), "POST", Handler.accept_hook),
 )
 Handler.routes = ROUTES
 
@@ -229,11 +243,12 @@ def string_field(fields: dict, name: str, *, empty: bool = True) -> str:
 
 
 class EventServer(ThreadingHTTPServer):
-    """HTTP-сервер К2 и К3; `server_close` кончает открытые потоки событий и ждёт, пока они выйдут."""
+    """HTTP-сервер К1, К2 и К3; `server_close` кончает открытые потоки событий и ждёт, пока они выйдут."""
 
-    def __init__(self, address: tuple[str, int], store: Store) -> None:
+    def __init__(self, address: tuple[str, int], store: Store, inbox: Inbox) -> None:
         # до super().__init__: не заняв адрес, он зовёт server_close
         self.store = store
+        self.inbox = inbox
         self.ping_interval = PING_INTERVAL
         self.stopping = False
         # сокеты открытых потоков событий
@@ -279,6 +294,6 @@ def cursor_number(cursor: str, epoch: str) -> int | None:
     return int(number)
 
 
-def make_server(store: Store, host: str, port: int) -> EventServer:
-    """HTTP-сервер К2 и К3 над `store`; port 0 — любой свободный."""
-    return EventServer((host, port), store)
+def make_server(store: Store, inbox: Inbox, host: str, port: int) -> EventServer:
+    """HTTP-сервер К1, К2 и К3 над `store`, хуки — во входящую таблицу `inbox`; port 0 — любой свободный."""
+    return EventServer((host, port), store, inbox)

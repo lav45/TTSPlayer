@@ -1,15 +1,19 @@
 ---
 type: Module
 title: "Сервер: хранилище и журнал событий"
-description: "tts_server: хранилище Store, маршруты К2, поток событий К3, окружение и запуск serve."
+description: "tts_server: хранилище Store, приём хуков Claude Code К1, маршруты К2, поток событий К3, окружение и запуск serve."
 sources:
   - resource: ../../../server/tts_server/store.py
   - resource: ../../../server/tts_server/api.py
+  - resource: ../../../server/tts_server/inbox.py
+  - resource: ../../../server/tts_server/claude_code.py
   - resource: ../../../server/tts_server/config.py
   - resource: ../../../server/tts_server/__main__.py
   - resource: ../../../server/tests/test_store.py
   - resource: ../../../server/tests/test_api.py
   - resource: ../../../server/tests/test_events.py
+  - resource: ../../../server/tests/test_inbox.py
+  - resource: ../../../server/tests/test_claude_code.py
   - resource: ../../../server/tests/test_config.py
   - resource: ../../../server/tests/test_service.py
   - resource: ../../../server/Dockerfile
@@ -17,7 +21,7 @@ sources:
   - resource: ../../../server/.env.example
   - resource: ../../../server/systemd/tts-server-service
   - resource: ../../../server/systemd/tts-server.service
-verified: 2026-12-19T11:12:04Z
+verified: 2026-12-19T11:29:10Z
 ---
 
 # Сервер: хранилище и журнал событий
@@ -62,7 +66,7 @@ verified: 2026-12-19T11:12:04Z
 
 ## Маршруты К2
 
-`api.make_server(store, host, port)` — `api.EventServer` (`ThreadingHTTPServer`); таблица `ROUTES` и диспетчер в
+`api.make_server(store, inbox, host, port)` — `api.EventServer` (`ThreadingHTTPServer`); таблица `ROUTES` и диспетчер в
 `api.Handler`. Тела запросов и ответов — JSON, `session_id` в пути — после процентного декодирования.
 
 | Запрос                                                                                                        | Ответ                                          | Событие            |
@@ -75,6 +79,53 @@ verified: 2026-12-19T11:12:04Z
 Ошибки: 400 — битый JSON, не объект, поле не того вида; 413 — `Content-Length` больше 1 МБ (`MAX_BODY`), тело не
 читается и хранилище не меняется; 404 — неизвестный путь; 405 — неизвестный метод пути, с заголовком `Allow`; 500 — сбой
 при обработке. У каждой ошибки тело `{"error": "<причина>"}`. Журнал запросов не ведётся, ошибки идут в stderr.
+
+## Хуки Claude Code К1
+
+`POST /claude-code/{event}`, тело — JSON хука Claude Code как есть. `event` — из `claude_code.EVENTS`: `start`, `end`,
+`prompt`, `stop`, `post-tool-use`, `pre-tool-use`. Ответ 202 без тела — запись уже во входящей таблице; 400 —
+неизвестное событие или тело не JSON-объект, таблица не меняется; 503 — сервер останавливается, запись не принята.
+Ошибки — как у К2, `{"error": …}`.
+
+### Входящая таблица и разборщик
+
+`inbox.Inbox(path, handle)` держит таблицу `inbox` в той же базе `server.db` (своё соединение sqlite): `id` — порядок
+прихода, `event`, `session_id` из тела (нет строки — пусто), `body`, `at`, `failed`. `accept(event, fields)`
+возвращается после записи — маршрут отвечает 202 только после неё, и запись переживает убитый сразу после ответа сервер.
+
+Разборщик (`start()`) отдаёт записи обработчику `handle(event, data, stopping)` по порядку прихода, по одной на сессию:
+следующая запись сессии ждёт конца предыдущей, записи других сессий разбираются параллельно, каждая в своём потоке. Итог
+записи:
+
+| Обработчик             | Запись                                                                                   |
+|------------------------|------------------------------------------------------------------------------------------|
+| вернулся               | удаляется                                                                                |
+| бросил исключение      | `failed` — причина, строка `inbox: запись … не разобрана: …` в stderr; больше не берётся |
+| бросил `inbox.Stopped` | остаётся неразобранной, разбирается после следующего запуска                             |
+
+`stop()`: новые записи не принимаются (`accept` бросает `Stopped`), флаг `stopping` взведён — обработчик, который ждёт,
+прерывается `Stopped`; остановка ждёт конца начатых разборов и закрывает соединение. Неразобранные записи остаются в
+таблице, запуск продолжает с них.
+
+### Разбор событий
+
+`claude_code.ClaudeCode(store).handle` — обработчик разборщика. Нет `session_id` непустой строкой — `HookError` (запись
+помечается упавшей).
+
+| event                           | Операция `Store`                                                                            |
+|---------------------------------|---------------------------------------------------------------------------------------------|
+| `start`                         | `open_session(session_id, cwd, "claude-code")` → `session.opened`                           |
+| `end`                           | `close_session` → `session.closed`                                                          |
+| `prompt`                        | `select_session` → `session.selected`, только если `is_typed`                               |
+| `stop`                          | `add_message(session_id, "reply", last_assistant_message)`; пустой или из пробелов — ничего |
+| `post-tool-use`, `pre-tool-use` | ничего: запись принимается и удаляется без событий                                          |
+
+`is_typed(data, stopping, wait)` — текст ввёл человек, а не Claude Code (уведомление задачи, сообщение другой сессии или
+субагента, пробуждение `/loop`, продолжение после лимита). Признаки по порядку: поле `source` (`user` — ввод); запись
+запроса в transcript по `transcript_path` (`transcript_prompt_kind`: запись `user` с `promptId` входа или `attachment`
+`queued_command` с началом текста; `origin.kind` или `turnOrigin` `human` — ввод), её ждут до `PROMPT_WAIT` (3 с) с
+паузой `PROMPT_POLL`; записи нет — служебным считается текст с началом из `SYSTEM_PROMPT_STARTS`. Остановка во время
+ожидания — `Stopped`: запрос разбирается после запуска.
 
 ## Поток событий К3
 
@@ -121,8 +172,9 @@ stderr. Другой сбой после начала ответа — стро�
 | `TTS_SERVER_PORT` | `8737`       | целое 1–65535                                     |
 | `TTS_SERVER_DATA` | `/data`      | каталог данных, создаётся; в нём файл `server.db` |
 
-Первая строка вывода — `http://<host>:<port>/`. Выход: 0 — SIGTERM или SIGINT (открытые потоки событий кончаются до
-закрытия хранилища); 1 — адрес не занять (причина в stderr, первая строка начинается с `<host>:<port>`); 2 — неверное
+Первая строка вывода — `http://<host>:<port>/`. Разборщик хуков запускается вместе с сервером. Выход: 0 — SIGTERM или
+SIGINT (открытые потоки событий кончаются, затем останавливается разборщик — неразобранные записи остаются в `inbox` — и
+закрывается хранилище); 1 — адрес не занять (причина в stderr, первая строка начинается с `<host>:<port>`); 2 — неверное
 окружение или аргументы (первая строка stderr начинается с имени переменной). Пакет должен быть в пути импорта: режим
 `-I` каталог запуска туда не кладёт.
 
@@ -130,10 +182,14 @@ stderr. Другой сбой после начала ответа — стро�
 
 `server/tests/`: `test_store.py` — на временных файлах; `test_api.py` — маршруты на сервере в процессе теста (свободный
 порт, временное хранилище); `test_events.py` — `GET /events` на таком же сервере, поток читается `http.client`,
-`ping_interval` сервера тест уменьшает; `test_config.py` — окружение и процесс `serve` (вывод, коды выхода, SIGTERM, в
-том числе при открытом потоке событий); `test_service.py` — usage и выход 2 `tts-server-service`. Запуск в контейнере
-`python:3.15-slim` из каталога `server`: `python3 -I -m unittest discover -s tests -t .` (`-t .` нужен: режим `-I` не
-кладёт каталог пакета в путь импорта). В образе то же делает стадия `test`:
+`ping_interval` сервера тест уменьшает; `test_claude_code.py` — `POST /claude-code/{event}` на таком же сервере с
+запущенным разборщиком (разбор ждётся по событиям хранилища) и правило `is_typed`, перенесённое из
+`tests/test_player_hook.py`; `test_inbox.py` — порядок разбора, упавшие и прерванные записи на `Inbox` с обработчиком
+теста и процесс `serve` (запись после SIGKILL и SIGTERM разбирается при следующем запуске); `test_config.py` — окружение
+и процесс `serve` (вывод, коды выхода, SIGTERM, в том числе при открытом потоке событий); `test_service.py` — usage и
+выход 2 `tts-server-service`. Запуск в контейнере `python:3.15-slim` из каталога `server`:
+`python3 -I -m unittest discover -s tests -t .` (`-t .` нужен: режим `-I` не кладёт каталог пакета в путь импорта). В
+образе то же делает стадия `test`:
 `docker build --target test -t tts-server:test server && docker run --rm tts-server:test`.
 
 ## Образ и установка

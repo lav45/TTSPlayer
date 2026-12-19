@@ -9,6 +9,8 @@ import unittest.mock
 from pathlib import Path
 
 from tts_server.api import MAX_BODY, make_server
+from tts_server.claude_code import ClaudeCode
+from tts_server.inbox import Inbox
 from tts_server.store import Store
 
 
@@ -16,9 +18,13 @@ class ApiTestCase(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.store = Store(Path(directory.name) / "server.db")
+        self.database = Path(directory.name) / "server.db"
+        self.store = Store(self.database)
         self.addCleanup(self.store.close)
-        self.server = make_server(self.store, "127.0.0.1", 0)
+        self.inbox = Inbox(self.database, ClaudeCode(self.store).handle)
+        self.addCleanup(self.inbox.stop)
+        self.inbox.start()
+        self.server = make_server(self.store, self.inbox, "127.0.0.1", 0)
         thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(thread.join)
