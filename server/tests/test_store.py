@@ -2,6 +2,7 @@ import json
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -143,6 +144,97 @@ class SelectSessionTest(StoreTestCase):
 
         self.assertFalse(selected)
         self.assertEqual([], self.events())
+
+
+class StateTest(StoreTestCase):
+    def test_empty_store_has_no_events_and_zero_last_number(self):
+        self.assertEqual(([], 0), self.store.state())
+
+    def test_open_sessions_with_latest_opened_and_their_messages_in_order(self):
+        self.store.open_session("s1", "/p", "claude-code")
+        self.store.add_message("s1", "reply", "раз")
+        self.store.open_session("s2", "/q", "opencode")
+        self.store.add_message("s1", "reply", "два")
+        self.store.select_session("s2")
+        self.store.open_session("s3", "/gone", "opencode")
+        self.store.add_message("s3", "reply", "секрет")
+        self.store.close_session("s3")
+
+        events, last = self.store.state()
+
+        self.assertEqual(
+            [("session.opened", "s1"), ("session.opened", "s2"), ("message.created", "s1"), ("message.created", "s1")],
+            sorted(((event.type, event.data["session_id"]) for event in events), key=lambda pair: pair[0] != "session.opened"),
+        )
+        self.assertEqual([event.n for event in events], sorted(event.n for event in events))
+        opened = {event.data["session_id"]: event.data for event in events if event.type == "session.opened"}
+        self.assertEqual(("/p", "claude-code"), (opened["s1"]["cwd"], opened["s1"]["harness"]))
+        self.assertEqual(["раз", "два"], [event.data["text"] for event in events if event.type == "message.created"])
+        self.assertEqual(self.events()[-1].n, last)
+
+    def test_numbers_increase_through_the_whole_list(self):
+        self.store.open_session("s1", "/p", "opencode")
+        self.store.add_message("s1", "reply", "раз")
+        self.store.open_session("s2", "/q", "opencode")
+
+        events, _ = self.store.state()
+
+        numbers = [event.n for event in events]
+        self.assertEqual(sorted(set(numbers)), numbers)
+
+    def test_last_number_counts_events_state_does_not_hold(self):
+        self.store.open_session("s1", "/p", "opencode")
+        self.store.select_session("s1")
+
+        events, last = self.store.state()
+
+        self.assertEqual(1, len(events))
+        self.assertEqual(2, last)
+
+
+class WaitAfterTest(StoreTestCase):
+    def after_delay(self, action, delay=0.2):
+        timer = threading.Timer(delay, action)
+        timer.start()
+        self.addCleanup(timer.join)
+
+    def test_returns_existing_events_at_once(self):
+        self.store.open_session("s1", "/p", "opencode")
+
+        started = time.monotonic()
+        events = self.store.wait_after(0, 5)
+
+        self.assertEqual(["session.opened"], [event.type for event in events])
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_returns_event_written_by_another_thread_before_the_timeout(self):
+        self.after_delay(lambda: self.store.open_session("s1", "/p", "opencode"))
+
+        started = time.monotonic()
+        events = self.store.wait_after(0, 5)
+
+        self.assertEqual(["session.opened"], [event.type for event in events])
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_times_out_with_empty_list_when_nothing_new(self):
+        self.store.open_session("s1", "/p", "opencode")
+        last = self.events()[-1].n
+
+        started = time.monotonic()
+        events = self.store.wait_after(last, 0.2)
+
+        self.assertEqual([], events)
+        self.assertGreaterEqual(time.monotonic() - started, 0.15)
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_wake_interrupts_waiting(self):
+        self.after_delay(self.store.wake)
+
+        started = time.monotonic()
+        events = self.store.wait_after(0, 5)
+
+        self.assertEqual([], events)
+        self.assertLess(time.monotonic() - started, 1)
 
 
 class PersistenceTest(StoreTestCase):

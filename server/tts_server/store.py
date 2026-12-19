@@ -52,6 +52,9 @@ class Store:
         # Маршруты сервера зовут хранилище из потоков; операции идут по одной (_lock).
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._lock = threading.Lock()
+        # Ждущие новых событий (wait_after); уведомляются после фиксации транзакции и по wake().
+        self._changed = threading.Condition(self._lock)
+        self._wakes = 0
         self._db.executescript(SCHEMA)
         self.epoch = self._read_or_create_epoch()
 
@@ -98,8 +101,44 @@ class Store:
 
     def events_after(self, n: int) -> list[Event]:
         with self._lock:
-            rows = self._db.execute("SELECT n, type, data, at FROM events WHERE n > ? ORDER BY n", (n,)).fetchall()
-        return [Event(number, event_type, json.loads(data), at) for number, event_type, data, at in rows]
+            return self._events_after(n)
+
+    def state(self) -> tuple[list[Event], int]:
+        """Текущее состояние для нового клиента и последний номер журнала на тот же момент."""
+        with self._lock:
+            rows = self._db.execute(
+                """
+                SELECT n, type, data, at FROM events
+                WHERE json_extract(data, '$.session_id') IN (SELECT session_id FROM sessions)
+                  AND (type = 'message.created'
+                       OR (type = 'session.opened'
+                           AND n IN (SELECT MAX(n) FROM events WHERE type = 'session.opened'
+                                     GROUP BY json_extract(data, '$.session_id'))))
+                ORDER BY n
+                """
+            ).fetchall()
+            last = self._db.execute("SELECT COALESCE(MAX(n), 0) FROM events").fetchone()[0]
+        return _events(rows), last
+
+    def wait_after(self, n: int, timeout: float) -> list[Event]:
+        """События с номером больше `n`; их нет — ждёт новое до `timeout` секунд, не дождался — пустой список."""
+        with self._changed:
+            wakes = self._wakes
+            self._changed.wait_for(lambda: self._wakes != wakes or self._has_events_after(n), timeout)
+            return self._events_after(n)
+
+    def wake(self) -> None:
+        """Будит все wait_after: они возвращают, что есть (остановка сервера)."""
+        with self._changed:
+            self._wakes += 1
+            self._changed.notify_all()
+
+    def _events_after(self, n: int) -> list[Event]:
+        rows = self._db.execute("SELECT n, type, data, at FROM events WHERE n > ? ORDER BY n", (n,)).fetchall()
+        return _events(rows)
+
+    def _has_events_after(self, n: int) -> bool:
+        return self._db.execute("SELECT 1 FROM events WHERE n > ?", (n,)).fetchone() is not None
 
     def _open_session(self, session_id: str, cwd: str | None, harness: str) -> bool:
         if self._is_known(session_id):
@@ -149,9 +188,15 @@ class Store:
             try:
                 yield
                 self._db.execute("COMMIT")
+                # после фиксации: ждущий читает журнал уже с новым событием
+                self._changed.notify_all()
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
+
+
+def _events(rows: list[tuple]) -> list[Event]:
+    return [Event(number, event_type, json.loads(data), at) for number, event_type, data, at in rows]
 
 
 def _now() -> str:
