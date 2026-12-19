@@ -1,5 +1,7 @@
 # Активные сессии и сообщения постранично (К6) — план реализации
 
+**Status:** accepted
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers-extended-cc:subagent-driven-development (recommended) or superpowers-extended-cc:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** сервер хранит сессии и сообщения по сроку (закрытие не стирает), отдаёт список активных сессий и сообщения
