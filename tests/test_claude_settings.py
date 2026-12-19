@@ -189,6 +189,14 @@ class MainTest(unittest.TestCase):
         self.assertEqual({"hooks": {}}, json.loads(self.path.read_text()))
         self.assertIn("убраны", out)
 
+    def test_remove_messages_name_the_removed_hook(self) -> None:
+        self.run_main(SERVER_HOOK)
+        removed = self.run_main("--remove", "claude-code-hook")[1]
+        absent = self.run_main("--remove", "claude-code-hook")[1]
+        self.assertIn("хуки claude-code-hook убраны", removed)
+        self.assertIn("хуков claude-code-hook", absent)
+        self.assertNotIn("плеера", removed + absent)
+
     def test_remove_without_file_creates_nothing(self) -> None:
         self.assertEqual(0, self.run_main("--remove")[0])
         self.assertFalse(self.path.exists())

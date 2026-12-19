@@ -103,6 +103,8 @@ def main(args: list[str], settings_path: Path | None = None) -> int:
               file=sys.stderr)
         return 2
     marker = args[1] if removing and len(args) == 2 else PLAYER_MARKER
+    # имя хука в сообщениях: убираемого или вписываемого
+    name = marker if removing else Path(args[0]).name
     path = Path.home() / ".claude" / "settings.json" if settings_path is None else settings_path
     if removing and not path.exists():
         print(f"{path} нет — убирать нечего")
@@ -118,7 +120,7 @@ def main(args: list[str], settings_path: Path | None = None) -> int:
         return 1
     updated = remove_hooks(settings, marker) if removing else install_hooks(settings, args[0])
     if updated == settings:
-        print(f"хуков плеера в {path} нет" if removing else f"хуки плеера уже в {path}")
+        print(f"хуков {name} в {path} нет" if removing else f"хуки {name} уже в {path}")
         return 0
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -126,7 +128,7 @@ def main(args: list[str], settings_path: Path | None = None) -> int:
         shutil.copy2(path, backup)
         print(f"копия: {backup}")
     write_atomic(path, json.dumps(updated, indent=2, ensure_ascii=False) + "\n")
-    print(f"хуки плеера убраны из {path}" if removing else f"хуки плеера вписаны в {path}")
+    print(f"хуки {name} убраны из {path}" if removing else f"хуки {name} вписаны в {path}")
     return 0
 
 
