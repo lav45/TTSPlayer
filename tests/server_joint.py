@@ -1,6 +1,7 @@
-"""Общее тестов стыка с сервером в compose (test_sse_joint, test_hook_joint): адрес, сторожевой таймер, ожидание
-запуска сервера и уборка сессии."""
+"""Общее тестов стыка с сервером в compose (test_sse_joint, test_hook_joint, test_paging_joint): адрес, сторожевой
+таймер, ожидание запуска сервера, запросы К2 и уборка сессии."""
 import contextlib
+import json
 import os
 import time
 import urllib.error
@@ -26,6 +27,26 @@ def wait_for_server() -> None:
             if time.monotonic() > deadline:
                 raise
             time.sleep(0.1)
+
+
+def send(method: str, path: str, body: dict | None = None) -> bytes:
+    """Запрос К2 к серверу; тело ответа (у 201 на сообщение — {"id": …}). Ответ не 2xx — исключение."""
+    data = None if body is None else json.dumps(body).encode()
+    headers = {} if body is None else {"Content-Type": "application/json"}
+    request = urllib.request.Request(SERVER_URL + path, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(request, timeout=WATCHDOG) as response:
+        return response.read()
+
+
+def open_session(session_id: str) -> None:
+    """POST /sessions: открыть сессию (или открыть закрытую снова)."""
+    send("POST", "/sessions", {"session_id": session_id, "cwd": "/tmp", "harness": "joint"})
+
+
+def add_message(session_id: str, text: str, kind: str = "reply") -> int:
+    """POST /sessions/{session_id}/messages; номер сообщения."""
+    path = f"/sessions/{urllib.parse.quote(session_id, safe='')}/messages"
+    return json.loads(send("POST", path, {"text": text, "kind": kind}))["id"]
 
 
 def delete_session(session_id: str) -> None:

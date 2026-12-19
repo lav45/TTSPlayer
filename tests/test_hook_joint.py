@@ -12,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from tests.server_joint import SERVER_URL, SKIP_REASON, WATCHDOG, delete_session, wait_for_server
+from tts_player.server_api import ServerApi
 from tts_player.sse_client import EventStream, ServerEvent
 
 PROJECTS_DIR = os.environ.get("CLAUDE_PROJECTS_DIR")
@@ -112,6 +113,13 @@ class HookJointTest(unittest.TestCase):
         self.assertIsNotNone(event, f"{event_type} {data} не пришло по К3")
         return event
 
+    def expect_message(self, kind: str, text: str) -> None:
+        """message.created вида kind пришло без текста; текст сообщения — тот, что нашёл хук (ServerApi.message)."""
+        event = self.expect("message.created", kind=kind)
+        self.assertNotIn("text", event.data)
+        message = ServerApi(SERVER_URL).message(self.session_id, event.data["id"])
+        self.assertEqual((kind, text), (message.kind, message.text))
+
     def test_hook_calls_of_one_turn_arrive_as_events_of_the_stream(self) -> None:
         self.call_hook("start", cwd=CWD)
         self.assertEqual(CWD, self.expect("session.opened", harness="claude-code").data["cwd"])
@@ -122,17 +130,17 @@ class HookJointTest(unittest.TestCase):
 
         self.append_transcript("intermediate")
         self.call_hook("post-tool-use", tool_name="Bash", prompt_id="p1")
-        self.expect("message.created", kind="intermediate", text=INTERMEDIATE_TEXT)
+        self.expect_message("intermediate", INTERMEDIATE_TEXT)
 
         self.append_transcript("question-tool-use")
         options = [{"label": "cli.py"}, {"label": "config.py"}]
         self.call_hook("pre-tool-use", tool_name="AskUserQuestion", tool_use_id=QUESTION_TOOL_USE_ID,
                        tool_input={"questions": [{"question": "Какое место оставить?", "options": options}]})
-        self.expect("message.created", kind="question", text=QUESTION_TEXT)
+        self.expect_message("question", QUESTION_TEXT)
 
         self.append_transcript("reply")
         self.call_hook("stop", prompt_id="p1", last_assistant_message=REPLY_TEXT)
-        self.expect("message.created", kind="reply", text=REPLY_TEXT)
+        self.expect_message("reply", REPLY_TEXT)
 
         self.call_hook("end")
         self.expect("session.closed")
