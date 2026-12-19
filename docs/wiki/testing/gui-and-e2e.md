@@ -6,7 +6,7 @@ sources:
   - resource: ../../../tests/test_window_gui.py
   - resource: ../../../tests/gui_window_cases.py
   - resource: ../../../tests/test_player_e2e.py
-verified: 2026-12-19T18:05:17Z
+verified: 2026-12-19T19:02:06Z
 ---
 
 # GUI-тесты окна и e2e плеера

@@ -157,12 +157,18 @@ class CatalogRow:
     action: str  # у установленного — удалить, у неустановленного — скачать
 
 
+class ServerListed(Exception):
+    """«Добавить» адрес, который уже в списке серверов: текст — строка для окна."""
+
+
 def with_server(servers: list[str], address: str) -> list[str]:
-    """Список серверов после «Добавить»: адрес без пробелов по краям в конце списка, если его там нет.
-    Не http://хост:порт — ValueError с причиной, список прежний."""
+    """Список серверов после «Добавить»: адрес без пробелов по краям в конце списка. Не http://хост:порт —
+    ValueError с причиной; уже в списке — ServerListed; список прежний."""
     address = address.strip()
     parse_server_address(address)
-    return servers if address in servers else [*servers, address]
+    if address in servers:
+        raise ServerListed(f"{address} уже в списке")
+    return [*servers, address]
 
 
 def format_size(size: int) -> str:

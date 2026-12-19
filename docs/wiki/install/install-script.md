@@ -8,7 +8,7 @@ sources:
   - resource: ../../../tests/test_install_client.py
   - resource: ../../../tests/install_scripts.py
   - resource: ../../../tts/compose.macos.yaml
-verified: 2026-12-19T18:26:56Z
+verified: 2026-12-19T19:02:06Z
 ---
 
 # Установка и обновление: install.sh
@@ -107,8 +107,8 @@ Transcript Claude Code сервер читает через том compose (см
    `claude-tts` есть в PATH и процесс из `~/.claude-tts/daemon.pid` жив — `claude-tts daemon stop` и одна строка
    (остановлен или не остановился); файлы `~/.claude-tts` не трогаются.
 8. Запущенный плеер (держит блокировку экземпляра в каталоге сеанса: `$XDG_RUNTIME_DIR`, на macOS `$TMPDIR`)
-   останавливается и стартует снова как `tts-player --tray` с журналом в `player.log`; не запущен — скрипт называет
-   команду запуска.
+   останавливается и стартует снова как `tts-player --tray` в своей сессии (`setsid`, на macOS — `nohup`) с журналом в
+   `player.log`; не запущен — скрипт называет команду запуска.
 
 claude-tts и форк роль не ставит и не зовёт; демон только останавливает (шаг 7).
 

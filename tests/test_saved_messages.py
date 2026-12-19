@@ -53,12 +53,12 @@ class SavedMessagesTest(unittest.TestCase):
                 message.sent, message.heard, message.deferred,
                 message.played_indices, message.pieces)
 
-    def test_round_trip_and_file_deleted_after_load(self):
+    def test_round_trip_and_file_kept_after_load(self):
+        """Файл остаётся после чтения: процесс, убитый до следующей записи, найдёт его снова."""
         snapshot = self.snapshot()
         self.saved.save(snapshot, HEARD, NAMES)
-        self.assertTrue(self.path.exists())
         loaded, heard, names = self.saved.load()
-        self.assertFalse(self.path.exists())
+        self.assertEqual(len(snapshot.messages), len(self.saved.load()[0].messages))
         self.assertEqual((HEARD, NAMES), (heard, names))
         self.assertEqual([self.fields(m) for m in snapshot.messages],
                          [self.fields(m) for m in loaded.messages])
@@ -86,15 +86,14 @@ class SavedMessagesTest(unittest.TestCase):
 
     def test_file_before_servers_is_not_carried_over(self):
         """messages.json сообщений демона (version 1, без сервера и номера): сообщения не переносятся,
-        файл удалён — сообщения придут с серверов."""
+        сообщения придут с серверов; файл заменит следующая запись."""
         self.path.write_text(json.dumps({"version": 1, "task_order": {}, "delivered": 0, "messages": [
             {"session_id": "S", "text": "старое"}]}), encoding="utf-8")
         with self.assertLogs("tts_player.saved_messages", "INFO"):
             loaded = self.saved.load()
         self.assertEqual((QueueSnapshot([], [], {}, 0), {}, {}), loaded)
-        self.assertFalse(self.path.exists())
 
-    def test_corrupt_file_warns_starts_empty_and_is_deleted(self):
+    def test_corrupt_file_warns_and_starts_empty(self):
         item = {"server": SERVER, "session_id": "S", "number": 1, "no_text": False, "project": None,
                 "text": None, "voice": None, "task_ids": [], "received_at": None, "sent": True,
                 "heard": False, "deferred": False, "started": False, "sentences": [],
@@ -120,7 +119,6 @@ class SavedMessagesTest(unittest.TestCase):
             with self.assertLogs("tts_player.saved_messages", "WARNING"):
                 loaded, heard, names = self.saved.load()
             self.assertEqual([], loaded.messages)
-            self.assertFalse(self.path.exists())
 
     def test_save_failure_warns(self):
         saved = SavedMessages(self.store / "missing" / "messages.json", self.store)

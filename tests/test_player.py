@@ -23,7 +23,7 @@ from tts_player.dictation_gate import DictationGate  # noqa: E402
 from tts_player.sentence_store import NAME_PATTERN, SentenceStore  # noqa: E402
 from tts_player.model import Message, Sentence, SpeechVoice  # noqa: E402
 from tts_player.mpris_pause import MprisPause  # noqa: E402
-from tts_player.player import Player, PlayerState  # noqa: E402
+from tts_player.player import SERVER_RETENTION_DAYS, Player, PlayerState  # noqa: E402
 from tts_player.player_settings import Prefs  # noqa: E402
 from tts_player.server_api import MessageInfo, SessionInfo  # noqa: E402
 from tts_player.sessions import Session, SessionKey, Sessions  # noqa: E402
@@ -194,6 +194,9 @@ class PlayerCase(unittest.TestCase):
         glib = mock.patch("tts_player.player.GLib")
         self.glib = glib.start()
         self.addCleanup(glib.stop)
+        saver_glib = mock.patch("tts_player.throttled_write.GLib")  # таймер записи messages.json на ходу
+        self.saver_glib = saver_glib.start()
+        self.addCleanup(saver_glib.stop)
         self.glib.timeout_add_seconds.return_value = 42
         self.synth = FakeSynthesizer()
         self.prefs = Prefs()
@@ -373,7 +376,6 @@ class PlayerOutputAndExitTest(PlayerCase):
         self.player.shutdown()
         self.assertEqual(sorted([A0, A1, B0]), sorted(p.name for p in self.store_dir.iterdir()))
         self.restart()
-        self.assertFalse(self.saved_file().exists())
         self.assertEqual(["aa", "bb"], [self.task_of(m) for m in self.state().messages])
         self.assertEqual(["text aa", "text bb"], [m.text for m in self.state().messages])
         self.assertEqual(("idle", None, []),
@@ -3545,14 +3547,47 @@ class PlayerFeedTest(PlayerCase):
         self.player.message_created(SERVER, "S", MessageInfo(1, "reply", AT))
         self.assertEqual([1], self.numbers())
 
-    def test_heard_numbers_older_than_text_retention_are_dropped(self) -> None:
-        self.heard_first()
-        self.player._heard[SERVER][1] -= 31 * 86400  # прослушано 31 день назад, текст хранится 30
-        self.player.apply_prefs(Prefs())
-        self.player.server_reset(SERVER, False)
-        self.open_session("S")
+    def heard_days_ago(self, days: int) -> None:
+        """Сообщение 1 дослушано days дней назад (текст хранится prefs.text_cache_days), плеер перезапущен."""
+        with mock.patch("tts_player.player.time.time", return_value=time.time() - days * 86400):
+            self.heard_first()
+        self.player.shutdown()
+        self.restart()
+
+    def test_heard_numbers_older_than_server_retention_are_dropped_at_start(self) -> None:
+        self.heard_days_ago(SERVER_RETENTION_DAYS + 1)
         self.player.message_created(SERVER, "S", MessageInfo(1, "reply", AT))
         self.assertEqual([1], self.numbers())
+
+    def test_heard_numbers_outlive_short_text_cache_while_server_keeps_messages(self) -> None:
+        """Текст хранится день, сервер — месяц: прослушанное позавчера страницей не возвращается."""
+        self.prefs = Prefs(text_cache_days=1)
+        self.player.apply_prefs(self.prefs)
+        self.heard_days_ago(2)
+        self.listed([1])
+        self.assertNotIn(1, self.numbers())
+
+    def test_heard_number_survives_kill_without_shutdown(self) -> None:
+        """Плеер убит без shutdown (kill -9, сбой питания): прослушанное не возвращается новым."""
+        self.heard_first()
+        self.restart()
+        self.player.message_created(SERVER, "S", MessageInfo(1, "reply", AT))
+        self.listed([1])
+        self.assertNotIn(1, self.numbers())
+
+    def test_unheard_messages_survive_kill_after_hearing(self) -> None:
+        self.start_with(A0)
+        self.announce("bb")
+        self.end_by_count()
+        self.finish()  # aa прослушано, bb ждёт звука
+        self.restart()
+        self.assertEqual([2], self.numbers())
+
+    def test_names_of_sessions_removed_here_survive_kill_without_shutdown(self) -> None:
+        self.player.remove_session(key("S"))
+        self.restart()
+        self.player.message_created(SERVER, "S", MessageInfo(7, "reply", AT))
+        self.assertIn(Session(SERVER, "S", "proj"), self.state().sessions)
 
     def test_heard_numbers_keep_their_time_across_restart(self) -> None:
         self.heard_first()
@@ -3606,8 +3641,9 @@ class PlayerFeedTest(PlayerCase):
     def test_names_of_sessions_removed_long_ago_are_dropped(self) -> None:
         self.player.remove_session(key("S"))
         name, removed_at = self.player._names[key("S")]
-        self.player._names[key("S")] = (name, removed_at - 31 * 86400)  # текст хранится 30 дней
-        self.player.apply_prefs(Prefs())
+        self.player._names[key("S")] = (name, removed_at - (SERVER_RETENTION_DAYS + 1) * 86400)
+        self.player.shutdown()
+        self.restart()
         self.player.message_created(SERVER, "S", MessageInfo(7, "reply", AT))
         self.assertIn(Session(SERVER, "S", ""), self.state().sessions)
 
@@ -3650,6 +3686,13 @@ class PlayerFeedTest(PlayerCase):
         self.player.message_created(SERVER, "S", MessageInfo(7, "reply", AT))
         self.assertIn(Session(SERVER, "S", "proj"), self.state().sessions)
         self.assertEqual([7], self.numbers())
+
+    def test_sessions_of_server_gone_from_settings_are_dropped_at_start(self) -> None:
+        """Сервер убран из настроек, пока плеер не работал: его сессии не висят в списке."""
+        self.open_session("X", server=OTHER)
+        self.player.shutdown()
+        self.restart()
+        self.assertEqual([key("S")], [s.key for s in self.state().sessions])
 
     def test_server_reset_forgets_sessions_of_that_server_only(self) -> None:
         self.open_session("X", server=OTHER)

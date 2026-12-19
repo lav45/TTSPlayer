@@ -482,7 +482,7 @@ class PlayerE2ETest(PlayerProcessCase):
         self.start_player()
         self.wait_lock()
         self.assert_quiet()
-        self.assertFalse((self.state / "messages.json").exists())
+        self.assertEqual([(self.session, first, False)], self.saved_messages())  # файл остаётся до записи
         self.assertEqual(kept, sorted(p.name for p in self.store.iterdir()))
 
     def test_sentence_in_synthesis_at_exit_is_sent_again_after_restart_and_plays(self) -> None:

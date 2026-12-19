@@ -10,10 +10,11 @@ from unittest import mock
 
 from gi.repository import GLib
 
-from tests.server_joint import (SERVER_URL, SKIP_REASON, WATCHDOG, add_message, close_session, delete_session, open_session,
-                                wait_for_server)
+from tests.server_joint import (SERVER_URL, SKIP_REASON, WATCHDOG, add_message, close_session, delete_session,
+                                open_session, wait_for_server)
 from tts_player.model import Sentence, SpeechVoice
-from tts_player.player import Player, PlayerState
+from tts_player.player import Player
+from tts_player.player_settings import Prefs
 from tts_player.sentence_store import SentenceStore
 from tts_player.server_api import ServerApi
 from tts_player.server_feed import ServerFeed
@@ -95,12 +96,14 @@ class FeedJointTest(unittest.TestCase):
         self.addCleanup(lambda: self.player.shutdown())  # тот, что идёт к концу теста, — после перезапусков другой
 
     def start_player(self) -> Player:
-        """Процесс плеера в $XDG_RUNTIME_DIR теста: сессии и курсоры прошлого запуска — из его файлов."""
+        """Процесс плеера в $XDG_RUNTIME_DIR теста: сессии и курсоры прошлого запуска — из его файлов; настройки с
+        сервером стыка — до start, как в __main__ (сессии серверов не из настроек start убирает)."""
         sessions = Sessions(self.runtime / "sessions.json")
         sessions.load()
         player = Player(self.runtime, None, store=SentenceStore(self.runtime), synthesizer=self.synth,
                         sessions=sessions, splitter=StubSplitter(),
                         feed=lambda port, cursor_file: ServerFeed([SERVER_URL], port, cursor_file))
+        player.apply_prefs(Prefs(servers=(SERVER_URL,)))
         player.start()
         return player
 
@@ -125,12 +128,14 @@ class FeedJointTest(unittest.TestCase):
         self.pump_until(lambda: self.numbers_in_core() == self.numbers, "все сообщения сессии в ядре")
 
     def hear_first(self) -> int:
-        """Первое сообщение проиграно и доиграно до конца (синтез — заглушка: предложение приходит файлом); его номер."""
+        """Первое сообщение проиграно и доиграно до конца (синтез — заглушка: предложение приходит файлом); его
+        номер."""
         first = self.player.state().messages[0]
         self.player.play_message(first)
         self.pump_until(lambda: self.synth.puts, "текст первого сообщения в синтезе")
         task_id = f"{len(self.synth.puts):x}"
-        path = self.runtime / "tts-player" / "store" / f"{RECV_NS}_{task_id}_tts_queue_{self.session_id}_{task_id}_s0.wav"
+        name = f"{RECV_NS}_{task_id}_tts_queue_{self.session_id}_{task_id}_s0.wav"
+        path = self.runtime / "tts-player" / "store" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         with wave.open(str(path), "wb") as wav:
             wav.setnchannels(1)
@@ -180,7 +185,7 @@ class FeedJointTest(unittest.TestCase):
         self.pump_until(lambda: self.player.state().messages[0].text is not None, "текст первого сообщения")
         first = self.player.state().messages[0]
         self.assertEqual(self.texts[first.number], first.text)
-        self.assertIn([self.texts[first.number]], self.synth.puts)  # следующие сообщения скачиваются заранее
+        self.assertIn([self.texts[first.number]], self.synth.puts)
 
 
 if __name__ == "__main__":

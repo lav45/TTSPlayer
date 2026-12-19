@@ -360,13 +360,17 @@ class MessageQueue:
             if message.heard:
                 for sentence in message.sentences:
                     self._unlink(sentence)
+        snapshot = self.snapshot()
+        self._forget()
+        return snapshot
+
+    def snapshot(self) -> QueueSnapshot:
+        """Снимок без прослушанных на ходу: очередь и файлы не трогаются (Player пишет его в messages.json на
+        случай, если процесс умрёт без выхода; следующий запуск начнёт текущее с начала)."""
         kept = [m for m in self._messages if not m.heard]
         task_ids = [task_id for message in kept for task_id in message.task_ids]
         task_order, delivered = self._order.snapshot(task_ids)
-        snapshot = QueueSnapshot(kept, [m for m in self._started if not m.heard], task_order,
-                                 delivered)
-        self._forget()
-        return snapshot
+        return QueueSnapshot(kept, [m for m in self._started if not m.heard], task_order, delivered)
 
     def _drop_played(self, message: Message, position_s: float) -> None:
         played = [s for s in message.sentences if not self._unfinished(message, s, position_s)]

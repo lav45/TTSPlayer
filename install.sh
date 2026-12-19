@@ -433,7 +433,13 @@ install_client() {
     if [ -n "$pid" ]; then
         kill "$pid"
         for _ in $(seq 20); do kill -0 "$pid" 2> /dev/null || break; sleep 0.25; done
-        nohup "$BIN_DIR/tts-player" --tray < /dev/null >> "$(player_log)" 2>&1 &
+        # своя сессия (setsid), как у перезапуска в CLAUDE.md: плеер не держится за терминал установки; на macOS
+        # setsid нет — nohup
+        if command -v setsid > /dev/null; then
+            setsid "$BIN_DIR/tts-player" --tray < /dev/null >> "$(player_log)" 2>&1 &
+        else
+            nohup "$BIN_DIR/tts-player" --tray < /dev/null >> "$(player_log)" 2>&1 &
+        fi
         echo "плеер перезапущен"
     else
         echo "плеер не запущен — запуск: $BIN_DIR/tts-player"

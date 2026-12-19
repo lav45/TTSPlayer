@@ -1289,6 +1289,14 @@ class SettingsScreenTest(unittest.TestCase):
         self.assertEqual({"error"}, css_classes(w.settings_status))
         self.assertEqual("example.com", w.server_entry.get_text())
 
+    def test_server_already_listed_shows_neutral_line_and_changes_nothing(self) -> None:
+        w = self.window
+        w.settings_button.clicked()
+        self.add_server("http://127.0.0.1:8737")
+        self.assertEqual(["http://127.0.0.1:8737"], self.listed_servers())
+        self.assertEqual(("http://127.0.0.1:8737 уже в списке", set()),
+                         (w.settings_status.get_text(), css_classes(w.settings_status)))
+
     def test_any_server_can_be_removed_and_save_applies_the_rest(self) -> None:
         w = self.window
         self.prefs.loaded = Prefs(tail=7, servers=("http://a:1", "http://b:2", "http://c:3"))

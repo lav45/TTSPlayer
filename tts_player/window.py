@@ -26,7 +26,7 @@ from tts_player.synthesizer import pick_voice  # noqa: E402
 from tts_player.text_speaker import (MARKED_STATUSES, SOUNDING_STATUSES,  # noqa: E402
                                      TextSpeaker, TextState)
 from tts_player.tts_client import CatalogVoice, TtsClient, TtsError, Voice  # noqa: E402
-from tts_player.view import (CatalogRow, MessageRow, SessionRow, catalog_rows,  # noqa: E402
+from tts_player.view import (CatalogRow, MessageRow, ServerListed, SessionRow, catalog_rows,  # noqa: E402
                              dragged_rows, drop_gap, gap_row, play_pause_enabled,
                              play_pause_label, position_label, stop_enabled, text_play_enabled,
                              text_play_pause_label, text_position_label, tree_rows, with_server)
@@ -435,12 +435,15 @@ class PlayerWindow(Gtk.Window):
         self.servers_box.show_all()
 
     def _add_server(self) -> None:
-        """Адрес из поля — в список экрана; не http://хост:порт — красная строка с причиной,
-        поле остаётся как набрано."""
+        """Адрес из поля — в список экрана; не http://хост:порт — красная строка с причиной, уже в
+        списке — нейтральная строка; в обоих случаях поле остаётся как набрано."""
         try:
             self._servers = with_server(self._servers, self.server_entry.get_text())
         except ValueError as error:
             self._show_status(str(error), STATUS_ERROR)
+            return
+        except ServerListed as listed:
+            self._show_status(str(listed), STATUS_NOTE)
             return
         self.server_entry.set_text("")
         self._show_servers()

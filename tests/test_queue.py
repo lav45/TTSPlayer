@@ -646,6 +646,18 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual([unheard], second.sentences)
         self.assertEqual([], self.queue.messages)
 
+    def test_snapshot_leaves_heard_out_and_touches_neither_queue_nor_files(self):
+        """Снимок на ходу: тот же состав, что у release, но очередь и файлы прослушанного остаются."""
+        heard = self.add(1, task="t1")
+        self.add(2, task="t2")
+        first, second = self.queue.messages
+        self.queue.start(first)
+        self.queue.mark_heard(first)
+        snapshot = self.queue.snapshot()
+        self.assertEqual(([second], [], {"t2": 2}), (snapshot.messages, snapshot.started, snapshot.task_order))
+        self.assertEqual([first, second], self.queue.messages)
+        self.assertTrue(heard.path.exists())
+
     def test_release_keeps_task_order_and_delivered(self):
         self.add(1, task="t1")
         self.message("t2")

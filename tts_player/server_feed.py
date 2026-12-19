@@ -21,6 +21,7 @@ from tts_player.server_address import parse_server_address
 from tts_player.server_api import MessageInfo, ServerApi, ServerError, SessionInfo
 from tts_player.server_reply import field
 from tts_player.sse_client import EventStream, ServerEvent
+from tts_player.throttled_write import ThrottledWrite
 
 log = logging.getLogger(__name__)
 
@@ -61,14 +62,13 @@ def run_once(call: Callable, args: tuple) -> bool:
 class CursorStore:
     """Курсоры потоков К3 по адресу сервера в файле JSON {адрес: Last-Event-ID}; каталог файла создаётся при записи.
 
-    Работает в главном цикле GLib: запись отложена до CURSOR_WRITE_INTERVAL с прошлой, flush пишет сразу."""
+    Работает в главном цикле GLib: запись отложена до CURSOR_WRITE_INTERVAL с прошлой (ThrottledWrite), flush пишет
+    сразу."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self.cursors = self.load()
-        self.dirty = False
-        self.written_at = float("-inf")
-        self.timer: int | None = None
+        self.writer = ThrottledWrite(CURSOR_WRITE_INTERVAL, self.write)
 
     def load(self) -> dict[str, str]:
         try:
@@ -89,33 +89,16 @@ class CursorStore:
     def set(self, url: str, cursor: str, *, at_once: bool = False) -> None:
         if self.cursors.get(url) != cursor:
             self.cursors[url] = cursor
-            self.changed(at_once)
+            self.writer.changed(at_once=at_once)
 
     def forget(self, url: str) -> None:
         if self.cursors.pop(url, None) is not None:
-            self.changed(False)
-
-    def changed(self, at_once: bool) -> None:
-        self.dirty = True
-        wait = self.written_at + CURSOR_WRITE_INTERVAL - time.monotonic()
-        if at_once or wait <= 0:
-            self.flush()
-        elif self.timer is None:
-            self.timer = GLib.timeout_add(int(wait * 1000) + 1, self.on_timer)
-
-    def on_timer(self) -> bool:
-        self.timer = None
-        self.flush()
-        return GLib.SOURCE_REMOVE
+            self.writer.changed(at_once=False)
 
     def flush(self) -> None:
-        if self.timer is not None:
-            GLib.source_remove(self.timer)
-            self.timer = None
-        if not self.dirty:
-            return
-        self.dirty = False
-        self.written_at = time.monotonic()
+        self.writer.flush()
+
+    def write(self) -> None:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             write_json(self.path, self.cursors)
@@ -273,6 +256,8 @@ class ServerLink:
             if page is None:  # сессии на сервере нет: листать нечего
                 pages.done = True
             else:
+                # prev_iterator null при done false (сервер так не отвечает, но формат допускает): следующий older
+                # запросит ту же страницу снова — безвредно, ядро отбросит повтор по номерам (MessageQueue.has_number)
                 pages.iterator = page.prev_iterator or pages.iterator
                 pages.done = page.done
             self.post("messages_listed", session_id, [] if page is None else page.items, pages.done)

@@ -6,7 +6,7 @@ sources:
   - resource: ../../../uninstall.sh
   - resource: ../../../tests/test_install_server.py
   - resource: ../../../tests/test_install_client.py
-verified: 2026-12-19T18:17:28Z
+verified: 2026-12-19T19:02:06Z
 ---
 
 # Удаление: uninstall.sh

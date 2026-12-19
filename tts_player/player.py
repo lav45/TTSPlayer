@@ -27,12 +27,17 @@ from tts_player.runtime_dir import APP_DIR  # noqa: E402
 from tts_player.sessions import Session, SessionKey, Sessions  # noqa: E402
 from tts_player.speech_text import speech_sentences  # noqa: E402
 from tts_player.synthesizer import Synthesizer  # noqa: E402
+from tts_player.throttled_write import ThrottledWrite  # noqa: E402
 
 log = logging.getLogger("tts_player.player")
 
 Status = Literal["playing", "paused", "stopped", "idle"]
 
 CURSOR_FILE = "cursors.json"  # курсоры потоков К3 серверов — рядом с messages.json
+SAVE_INTERVAL = 1.0  # messages.json на ходу — не чаще раза в секунду, как файл курсоров (CURSOR_WRITE_INTERVAL)
+# Сколько дней сервер хранит сообщения по умолчанию (TTS_SERVER_RETENTION_DAYS, design.md «Настройки сервера»):
+# столько он может вернуть прослушанное страницей, и столько, не меньше text_cache_days, помнятся номера прослушанных.
+SERVER_RETENTION_DAYS = 30
 
 
 class FeedSource(Protocol):
@@ -123,7 +128,10 @@ class Player:
     Message.no_text: сообщение не звучит, не прослушано, очередь идёт дальше; начало
     проигрывания спросит снова. Прослушанное до конца сообщение уходит из кэша: его номер
     запоминается (_heard) и в messages.json не сохраняется — ни события, ни страницы сервера
-    (и после server_reset, и после перезапуска) его не возвращают. Кэш текста и озвучки
+    (и после server_reset, и после перезапуска) его не возвращают. Номера прослушанных и папки
+    убранных здесь сессий помнятся max(text_cache_days, SERVER_RETENTION_DAYS) дней (_forget_old).
+    messages.json пишется и на ходу — после прослушивания и уборки сессии, не чаще SAVE_INTERVAL
+    (_saver): процесс, убитый без shutdown, прослушанное новым не вернёт. Кэш текста и озвучки
     чистится по количеству и дням настроек (_expire_cache).
 
     Сообщение активной сессии, пока свой текст не звучит, получив текст, сразу уходит в синтез
@@ -232,6 +240,8 @@ class Player:
         self._store = store
         saved_file = Path(state_dir) / APP_DIR / "messages.json"
         self._saved = SavedMessages(saved_file, store.store)
+        self._saver = ThrottledWrite(SAVE_INTERVAL, self._save_running)
+        self._servers = defaults.servers  # адреса серверов из настроек (apply_prefs)
         # сроки кэша текста и озвучки: сколько сообщений и дней (apply_prefs)
         self._text_count, self._text_days = defaults.text_cache_count, defaults.text_cache_days
         self._audio_count, self._audio_days = defaults.audio_cache_count, defaults.audio_cache_days
@@ -294,6 +304,7 @@ class Player:
         server_reset), сроки кэша — с этого же _changed. Звук отсюда не начинается: путь только
         к обрезке и окну (_changed)."""
         self._source.set_servers(list(prefs.servers))
+        self._servers = prefs.servers
         self._text_count, self._text_days = prefs.text_cache_count, prefs.text_cache_days
         self._audio_count, self._audio_days = prefs.audio_cache_count, prefs.audio_cache_days
         self._tail = prefs.tail
@@ -362,9 +373,15 @@ class Player:
         нет), восстановленные очереди без фокуса режутся до tail; новые ответы играют как
         обычно; у открытой сессии запрашивается самая новая страница. Деление текста на
         предложения в messages.json не хранится — восстановленным оно запрашивается заново (та же
-        функция — то же деление)."""
+        функция — то же деление). Сессии серверов, которых уже нет в настройках, убираются, как
+        server_reset; старые номера прослушанных забываются (_forget_old)."""
         snapshot, self._heard, self._names = self._saved.load()
+        self._forget_old()
         self._restore(snapshot)
+        for session in list(self._sessions.sessions):
+            if session.server not in self._servers:
+                self._end_session(session.key)
+                log.info("session %s %s убрана: сервера нет в настройках", session.id, session.server)
         self._trim_history()
         for queue in self._queues.values():
             for message in queue.messages:
@@ -500,6 +517,7 @@ class Player:
         if epoch_changed:
             self._heard.pop(server, None)
             self._names = {k: v for k, v in self._names.items() if k.server != server}
+            self._saver.changed(at_once=False)
         log.info("server reset %s: %d sessions%s", server, len(keys),
                  ", new epoch" if epoch_changed else "")
         self._changed()
@@ -548,6 +566,7 @@ class Player:
             return None
         if project:
             self._names[session_key] = (project, time.time())
+        self._saver.changed(at_once=False)
         if was_active:
             self._halt()
             self._reset_cursor()
@@ -732,15 +751,26 @@ class Player:
         self._synthesizer.stop()
         position = self._now()
         self._halt()
+        self._saver.cancel()  # снимок выхода — последний: запись на ходу после него не нужна
         self._saved.save(self._release(position), self._heard, self._names)
 
+    def _save_running(self) -> None:
+        """messages.json на ходу (_saver): снимки очередей без прослушанных, очереди и файлы не трогаются."""
+        snapshot = self._merged([queue.snapshot() for queue in self._queues.values()])
+        self._saved.save(snapshot, self._heard, self._names)
+
     def _release(self, position: float) -> QueueSnapshot:
-        """Снимки очередей всех сессий одним снимком (сообщение помнит свою сессию); текущее
-        с позицией — только у играемой. Порядок задач общий: delivered у снимков один."""
+        """Снимки выхода очередей всех сессий одним снимком; текущее с позицией — только у
+        играемой."""
+        return self._merged([queue.release(self._current if queue is self._queue else None, position)
+                             for queue in self._queues.values()])
+
+    @staticmethod
+    def _merged(snapshots: list[QueueSnapshot]) -> QueueSnapshot:
+        """Снимки очередей сессий одним снимком (сообщение помнит свою сессию). Порядок задач
+        общий: delivered у снимков один."""
         messages, started, task_order, delivered = [], [], {}, 0
-        for queue in self._queues.values():
-            current = self._current if queue is self._queue else None
-            snapshot = queue.release(current, position)
+        for snapshot in snapshots:
             messages += snapshot.messages
             started += snapshot.started
             task_order.update(snapshot.task_order)
@@ -1001,6 +1031,17 @@ class Player:
             return
         self._queue.mark_heard(message)
         self._heard.setdefault(message.server, {})[message.number] = time.time()
+        self._forget_old()
+        self._saver.changed(at_once=False)
+
+    def _forget_old(self) -> None:
+        """Номера прослушанных и папки убранных здесь сессий старше max(text_cache_days,
+        SERVER_RETENTION_DAYS) дней забываются: сервер старше их не вернёт. Зовут start и
+        _mark_heard — там, где они меняются, а не каждый _changed."""
+        oldest = time.time() - max(self._text_days, SERVER_RETENTION_DAYS) * DAY_SECONDS
+        for server, numbers in self._heard.items():
+            self._heard[server] = {number: at for number, at in numbers.items() if at >= oldest}
+        self._names = {key: (name, at) for key, (name, at) in self._names.items() if at >= oldest}
 
     def _begin(self, message: Message, requested: bool) -> None:
         self._start(message, 0.0, requested)
@@ -1347,9 +1388,7 @@ class Player:
         text_cache_days дней убран (озвучка, если есть, играет; понадобится — скачается снова),
         озвучка сверх audio_cache_count или старше audio_cache_days — удалена, сообщение снова
         отложено. Текущее, следующее за ним (его текст и первое предложение берутся заранее —
-        убранные, они скачивались бы снова) и озвучиваемое (MessageQueue.in_flight) не трогаются.
-        Номера прослушанных и папки убранных здесь сессий старше text_cache_days дней забываются:
-        столько хранится и текст."""
+        убранные, они скачивались бы снова) и озвучиваемое (MessageQueue.in_flight) не трогаются."""
         current = self._current
         upcoming = self._queue.following(current) if current in self._queue.messages else None
         owned = [(queue, m) for queue in self._queues.values() for m in queue.messages
@@ -1363,10 +1402,6 @@ class Player:
         for message in expired(voiced, self._audio_count, self._audio_days, now):
             log.info("озвучка %s %d убрана из кэша", message.session_id, message.number)
             queue_of[id(message)].uncache_audio(message)
-        oldest = now - self._text_days * DAY_SECONDS
-        for server, numbers in self._heard.items():
-            self._heard[server] = {number: at for number, at in numbers.items() if at >= oldest}
-        self._names = {key: (name, at) for key, (name, at) in self._names.items() if at >= oldest}
 
     def _changed(self) -> None:
         """Каждая смена статуса доходит сюда: сначала длина очередей по фокусу, предложения
