@@ -29,7 +29,7 @@ from tts_player.tts_client import CatalogVoice, TtsClient, TtsError, Voice  # no
 from tts_player.view import (CatalogRow, MessageRow, SessionRow, catalog_rows,  # noqa: E402
                              dragged_rows, drop_gap, gap_row, play_pause_enabled,
                              play_pause_label, position_label, stop_enabled, text_play_enabled,
-                             text_play_pause_label, text_position_label, tree_rows)
+                             text_play_pause_label, text_position_label, tree_rows, with_server)
 
 log = logging.getLogger(__name__)
 
@@ -192,6 +192,8 @@ class PlayerWindow(Gtk.Window):
     SAVED_HIDE_MS = 2000  # «Настройки сохранены» гаснет само; ошибка остаётся до закрытия экрана
     TRACK_INDENT = 28  # отступ дорожки от левого края: под значком папки
     SPEED_STEP = 0.1
+    CACHE_LIMIT_MAX = GLib.MAXINT  # потолок поля Gtk.SpinButton; файл допускает любое целое ≥ 1
+    CACHE_DIGITS = 4  # ширина полей срока и количества: без неё спин по MAXINT растянул бы окно; до 9999 видно целиком
     SPEED_DIGITS = 2  # 1.25 из настроек не округляется спином при потере фокуса
     GAP_STEP_MS = 100
     CATALOG_MIN_HEIGHT = 120  # список каталога виден хотя бы в несколько строк
@@ -320,8 +322,8 @@ class PlayerWindow(Gtk.Window):
 
     def _settings_screen(self) -> Gtk.Box:
         """Экран настроек: стрелка назад, голос, скорость, хвост, флажок паузы других плееров,
-        пауза до и после речи, продолжение после диктовки, адрес и порт приёма по сети,
-        «Сохранить», блок итога."""
+        пауза до и после речи, сколько хранить текста и озвучки (сообщений и дней), список
+        серверов с полем «Добавить», «Сохранить», блок итога."""
         self.back_button = self._icon_button("go-previous-symbolic", "Назад", self._show_main)
         self.voice_combo = Gtk.ComboBoxText()
         self.speaker_combo = Gtk.ComboBoxText()
@@ -341,13 +343,16 @@ class PlayerWindow(Gtk.Window):
         self.gap_spin = Gtk.SpinButton.new_with_range(
             PlayerSettings.GAP_MIN_MS, PlayerSettings.GAP_MAX_MS, self.GAP_STEP_MS)
         self.gap_spin.set_digits(0)
-        self.listen_host_entry = Gtk.Entry()
-        self.listen_port_spin = Gtk.SpinButton.new_with_range(
-            PlayerSettings.PORT_MIN, PlayerSettings.PORT_MAX, 1)
-        self.listen_port_spin.set_digits(0)
-        # узкое: окно не шире, чем было (Gtk.Entry по умолчанию просит ~20 знаков). Порт — спин по
-        # диапазону: ширина ровно на 5 цифр, как у паузы, 65535 не обрезается
-        self.listen_host_entry.set_width_chars(8)
+        self.text_count_spin = self._cache_spin()
+        self.text_days_spin = self._cache_spin()
+        self.audio_count_spin = self._cache_spin()
+        self.audio_days_spin = self._cache_spin()
+        self._servers: list[str] = []  # список экрана: в файл и в плеер — по «Сохранить»
+        self.servers_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.server_entry = Gtk.Entry(placeholder_text="http://хост:порт")
+        self.server_entry.set_width_chars(8)  # узкое: Gtk.Entry по умолчанию просит ~20 знаков
+        self.server_entry.connect("activate", lambda _entry: self._add_server())
+        self.server_add_button = self._button("Добавить", self._add_server)
         self.save_button = self._button("Сохранить", self._save_settings)
         self.settings_status = self._status_label()
         self.settings_status.get_style_context().add_class(STATUS_BAR)
@@ -366,9 +371,10 @@ class PlayerWindow(Gtk.Window):
         if self._pause_others_available:
             rows += [("", self.pause_others_check),
                      ("Пауза до и после речи, мс", self.gap_spin)]
-        # HTTP API плеера (tts_player.api_server) — его единственный вход: адрес и порт
-        rows += [("Адрес API плеера", self.listen_host_entry),
-                 ("Порт API плеера", self.listen_port_spin)]
+        rows += [("Текст, сообщений", self.text_count_spin),
+                 ("Текст, дней", self.text_days_spin),
+                 ("Озвучка, сообщений", self.audio_count_spin),
+                 ("Озвучка, дней", self.audio_days_spin)]
         for row, (label, widget) in enumerate(rows):
             if label:
                 fields.attach(Gtk.Label(label=label, xalign=0.0), 0, row, 1, 1)
@@ -384,6 +390,7 @@ class PlayerWindow(Gtk.Window):
         form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=SCREEN_MARGIN)
         form.pack_start(header, False, False, 0)
         form.pack_start(fields, False, False, 0)
+        form.pack_start(self._servers_block(), False, False, 0)
         form.pack_start(self._catalog_block(), True, True, 0)
         form.pack_end(actions, False, False, 0)  # «Сохранить» внизу справа, над блоком итога
 
@@ -392,6 +399,55 @@ class PlayerWindow(Gtk.Window):
         screen.pack_start(form, True, True, 0)
         screen.pack_end(self.settings_status, False, False, 0)
         return screen
+
+    def _cache_spin(self) -> Gtk.SpinButton:
+        spin = Gtk.SpinButton.new_with_range(
+            PlayerSettings.CACHE_LIMIT_MIN, self.CACHE_LIMIT_MAX, 1)
+        spin.set_digits(0)
+        spin.set_width_chars(self.CACHE_DIGITS)
+        return spin
+
+    def _servers_block(self) -> Gtk.Box:
+        """Заголовок, список адресов серверов (у каждого «убрать») и поле с кнопкой «Добавить»."""
+        adding = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        adding.pack_start(self.server_entry, True, True, 0)
+        adding.pack_start(self.server_add_button, False, False, 0)
+        block = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        block.pack_start(Gtk.Label(label="Серверы", xalign=0.0), False, False, 0)
+        block.pack_start(self.servers_box, False, False, 0)
+        block.pack_start(adding, False, False, 0)
+        return block
+
+    def _show_servers(self) -> None:
+        """Список экрана — в строки: адрес (длинный обрезается) и значок «убрать»."""
+        for row in self.servers_box.get_children():
+            self.servers_box.remove(row)
+        for address in self._servers:
+            label = Gtk.Label(label=address, xalign=0.0, hexpand=True,
+                              ellipsize=Pango.EllipsizeMode.END)
+            label.set_tooltip_text(address)
+            remove = self._icon_button("list-remove-symbolic", "Убрать сервер",
+                                       lambda address=address: self._remove_server(address))
+            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            line.pack_start(label, True, True, 0)
+            line.pack_start(remove, False, False, 0)
+            self.servers_box.add(line)
+        self.servers_box.show_all()
+
+    def _add_server(self) -> None:
+        """Адрес из поля — в список экрана; не http://хост:порт — красная строка с причиной,
+        поле остаётся как набрано."""
+        try:
+            self._servers = with_server(self._servers, self.server_entry.get_text())
+        except ValueError as error:
+            self._show_status(str(error), STATUS_ERROR)
+            return
+        self.server_entry.set_text("")
+        self._show_servers()
+
+    def _remove_server(self, address: str) -> None:
+        self._servers = [server for server in self._servers if server != address]
+        self._show_servers()
 
     def _catalog_block(self) -> Gtk.Box:
         """Заголовок и список голосов каталога: у каждого размер и кнопка «Скачать» или «Удалить»."""
@@ -609,8 +665,13 @@ class PlayerWindow(Gtk.Window):
         self.tail_spin.set_value(loaded_prefs.tail)
         self.pause_others_check.set_active(loaded_prefs.pause_others)
         self.gap_spin.set_value(loaded_prefs.gap_ms)
-        self.listen_host_entry.set_text(loaded_prefs.listen_host)
-        self.listen_port_spin.set_value(loaded_prefs.listen_port)
+        self.text_count_spin.set_value(loaded_prefs.text_cache_count)
+        self.text_days_spin.set_value(loaded_prefs.text_cache_days)
+        self.audio_count_spin.set_value(loaded_prefs.audio_cache_count)
+        self.audio_days_spin.set_value(loaded_prefs.audio_cache_days)
+        self._servers = list(loaded_prefs.servers)
+        self._show_servers()
+        self.server_entry.set_text("")
         self.speed_spin.set_value(loaded_prefs.speed)
         self._voices = []
         self._fill_combo(self.voice_combo, [loaded_prefs.voice], loaded_prefs.voice)
@@ -727,21 +788,26 @@ class PlayerWindow(Gtk.Window):
             self._player.older()
 
     def _save_settings(self) -> None:
-        """Хвост, флажок паузы, пауза до и после речи, адрес и порт приёма по сети, голос и
+        """Хвост, флажок паузы, пауза до и после речи, сроки хранения, список серверов, голос и
         скорость, говорящий и язык — в файл плеера и в плеер. Адрес TTS сервиса остаётся из файла.
         Экран остаётся, итог — в блоке внизу."""
         try:
             self.tail_spin.update()  # набранный текст без потери фокуса
             self.gap_spin.update()
-            self.listen_port_spin.update()
+            for spin in (self.text_count_spin, self.text_days_spin,
+                         self.audio_count_spin, self.audio_days_spin):
+                spin.update()
             self.speed_spin.update()
             prefs = replace(self._prefs.load(),
                             tail=self.tail_spin.get_value_as_int(),
                             autoplay=self.autoplay_button.get_active(),
                             pause_others=self.pause_others_check.get_active(),
                             gap_ms=self.gap_spin.get_value_as_int(),
-                            listen_host=self.listen_host_entry.get_text().strip(),
-                            listen_port=self.listen_port_spin.get_value_as_int(),
+                            text_cache_count=self.text_count_spin.get_value_as_int(),
+                            text_cache_days=self.text_days_spin.get_value_as_int(),
+                            audio_cache_count=self.audio_count_spin.get_value_as_int(),
+                            audio_cache_days=self.audio_days_spin.get_value_as_int(),
+                            servers=tuple(self._servers),
                             voice=self.voice_combo.get_active_id(),
                             speaker=int(self.speaker_combo.get_active_id()),
                             lang=self.lang_combo.get_active_id(),

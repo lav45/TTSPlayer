@@ -1,7 +1,6 @@
 """Собственные настройки плеера: сколько последних реплик озвучивать (tail),
 кнопка автовоспроизведения ⏩ (autoplay: открываются ли новые сессии и ввод текста сами), пауза других проигрывателей на время речи (pause_others) и
-тишина до и после речи, пока они стоят (gap_ms), адрес и порт HTTP API плеера — его
-единственного входа (listen_host, listen_port; tts_player.api_server), адрес TTS сервиса
+тишина до и после речи, пока они стоят (gap_ms), адрес TTS сервиса
 (tts_url), голос озвучки (voice, speaker, lang, speed — поля POST /synthesize, К5), адреса серверов
 сообщений (servers: К3 и К6, tts_player.server_feed) и сроки кэша плеера — текста и озвучки, каждого
 по количеству сообщений и дням (text_cache_count, text_cache_days, audio_cache_count,
@@ -9,7 +8,7 @@ audio_cache_days; решение плана К7: 500 и 30, 200 и 7).
 
 Файл $XDG_CONFIG_HOME/tts-player/settings.json (иначе ~/.config/tts-player/settings.json):
 {"tail": <целое 1-20>, "autoplay": <true|false>, "pause_others": <true|false>,
- "gap_ms": <целое 0-10000>, "listen_host": <строка>, "listen_port": <целое 1-65535>,
+ "gap_ms": <целое 0-10000>,
  "tts_url": "http://<хост>:<порт>", "voice": <строка>, "speaker": <целое ≥ 0>,
  "lang": <строка>, "speed": <число 0.5-4.0>, "servers": ["http://<хост>:<порт>", …],
  "text_cache_count": <целое ≥ 1>, "text_cache_days": <целое ≥ 1>,
@@ -17,7 +16,8 @@ audio_cache_days; решение плана К7: 500 и 30, 200 и 7).
 Голос по умолчанию — персона supertonic-3, которую ставил install.sh (claude_tts_config);
 первый запуск без голоса в файле берёт его из активной персоны claude-tts (import_voice).
 Лишние ключи игнорируются (и dictation_gap_ms прежних версий: поле «Продолжать после диктовки
-через» убрано — диктовка ставит озвучку на паузу, продолжает ▶). Чтение не бросает:
+через» убрано — диктовка ставит озвучку на паузу, продолжает ▶; и listen_host, listen_port: адрес и порт
+API плеера убраны — плеер ничего не слушает). Чтение не бросает:
 на любой порче возвращаются значения по умолчанию и пишется предупреждение в лог (stderr).
 """
 import json
@@ -45,8 +45,6 @@ class Prefs:
     autoplay: bool = True
     pause_others: bool = True
     gap_ms: int = 3000
-    listen_host: str = "127.0.0.1"
-    listen_port: int = 8737
     tts_url: str = "http://127.0.0.1:8738"  # TTS сервис на хосте (tts/.env)
     voice: str = SUPERTONIC
     speaker: int = SUPERTONIC_PERSONA["speaker_sherpa"]
@@ -68,8 +66,7 @@ class PlayerSettings:
     TAIL_MAX = 20
     GAP_MIN_MS = 0
     GAP_MAX_MS = 10000
-    PORT_MIN = 1  # API — единственный вход плеера: «не слушать» нет
-    PORT_MAX = 65535
+    CACHE_LIMIT_MIN = 1  # кэш на ноль ничего не хранил бы
     SPEED_MIN = 0.5  # TTS сервис: speed вне 0.5–4.0 — 400 (К5)
     SPEED_MAX = 4.0
 
@@ -111,19 +108,7 @@ class PlayerSettings:
             log.warning("%s: gap_ms %r вне %d-%d или не целое, взято %d",
                         self._path, gap_ms, self.GAP_MIN_MS, self.GAP_MAX_MS, defaults.gap_ms)
             gap_ms = defaults.gap_ms
-        listen_host = data.get("listen_host", defaults.listen_host)
-        if not self._host_valid(listen_host):
-            log.warning("%s: listen_host %r не непустая строка, взято %s",
-                        self._path, listen_host, defaults.listen_host)
-            listen_host = defaults.listen_host
-        listen_port = data.get("listen_port", defaults.listen_port)
-        if not self._port_valid(listen_port):
-            log.warning("%s: listen_port %r вне %d-%d или не целое, взято %d",
-                        self._path, listen_port, self.PORT_MIN, self.PORT_MAX,
-                        defaults.listen_port)
-            listen_port = defaults.listen_port
         return Prefs(tail=tail, autoplay=autoplay, pause_others=pause_others, gap_ms=gap_ms,
-                     listen_host=listen_host, listen_port=listen_port,
                      tts_url=self._loaded(data, "tts_url", defaults, self._url_valid),
                      voice=self._loaded(data, "voice", defaults, self._text_valid),
                      speaker=self._loaded(data, "speaker", defaults, self._speaker_valid),
@@ -166,12 +151,6 @@ class PlayerSettings:
             raise SettingsError(
                 f"gap_ms {prefs.gap_ms!r} вне диапазона {self.GAP_MIN_MS}-{self.GAP_MAX_MS}"
             )
-        if not self._host_valid(prefs.listen_host):
-            raise SettingsError("Адрес API плеера пуст или содержит пробелы")
-        if not self._port_valid(prefs.listen_port):
-            raise SettingsError(
-                f"Порт {prefs.listen_port!r} вне диапазона {self.PORT_MIN}-{self.PORT_MAX}"
-            )
         if not self._url_valid(prefs.tts_url):
             raise SettingsError(f"Адрес TTS сервиса {prefs.tts_url!r} не http://хост:порт")
         if not self._text_valid(prefs.voice) or not self._text_valid(prefs.lang):
@@ -190,7 +169,6 @@ class PlayerSettings:
                 raise SettingsError(f"{key} {getattr(prefs, key)!r} не целое ≥ 1")
         data = {"tail": prefs.tail, "autoplay": prefs.autoplay,
                 "pause_others": prefs.pause_others, "gap_ms": prefs.gap_ms,
-                "listen_host": prefs.listen_host, "listen_port": prefs.listen_port,
                 "tts_url": prefs.tts_url, "voice": prefs.voice, "speaker": prefs.speaker,
                 "lang": prefs.lang, "speed": prefs.speed, "servers": list(prefs.servers),
                 **{key: getattr(prefs, key) for key in CACHE_LIMITS}}
@@ -226,10 +204,6 @@ class PlayerSettings:
     def _gap_valid(cls, value) -> bool:
         return cls._int_within(value, cls.GAP_MIN_MS, cls.GAP_MAX_MS)
 
-    @classmethod
-    def _port_valid(cls, value) -> bool:
-        return cls._int_within(value, cls.PORT_MIN, cls.PORT_MAX)
-
     @staticmethod
     def _url_valid(value) -> bool:
         if not isinstance(value, str):
@@ -244,10 +218,10 @@ class PlayerSettings:
     def _servers_valid(cls, value) -> bool:
         return isinstance(value, (list, tuple)) and all(cls._url_valid(url) for url in value)
 
-    @staticmethod
-    def _cache_limit_valid(value) -> bool:
-        """Сколько сообщений или дней хранить: целое ≥ 1 (кэш на ноль ничего не хранил бы)."""
-        return not isinstance(value, bool) and isinstance(value, int) and value >= 1
+    @classmethod
+    def _cache_limit_valid(cls, value) -> bool:
+        """Сколько сообщений или дней хранить: целое ≥ CACHE_LIMIT_MIN."""
+        return not isinstance(value, bool) and isinstance(value, int) and value >= cls.CACHE_LIMIT_MIN
 
     @staticmethod
     def _text_valid(value) -> bool:
@@ -262,10 +236,6 @@ class PlayerSettings:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return False
         return cls.SPEED_MIN <= value <= cls.SPEED_MAX
-
-    @staticmethod
-    def _host_valid(value) -> bool:
-        return isinstance(value, str) and bool(value) and not any(c.isspace() for c in value)
 
     @staticmethod
     def _int_within(value, low: int, high: int) -> bool:

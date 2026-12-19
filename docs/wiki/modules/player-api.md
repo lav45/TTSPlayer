@@ -6,14 +6,14 @@ sources:
   - resource: ../../../tts_player/api_server.py
   - resource: ../../../tts_player/player_api.py
   - resource: ../../../tts_player/session_command.py
-verified: 2026-12-19T14:53:11Z
+verified: 2026-12-19T17:43:25Z
 ---
 
 # HTTP API плеера и клиент
 
 HTTP API — единственный вход плеера: хуки Claude Code, `tts-player session`, `claude-tts speak`, `tts-player sink`
-демона, плагин OpenCode и любой сетевой клиент говорят с ним только так. Адрес и порт — из
-[настроек](settings-and-runtime.md) (по умолчанию 127.0.0.1:8737). Проверки доступа нет.
+демона, плагин OpenCode и любой сетевой клиент говорят с ним только так. Адреса в [настройках](settings-and-runtime.md)
+нет; клиент ходит на `TTS_PLAYER_URL`, иначе на 127.0.0.1:8737. Проверки доступа нет.
 
 ## Сервер
 
@@ -40,8 +40,8 @@ HTTP API — единственный вход плеера: хуки Claude Cod
 ## Клиент
 
 `player_api.py` — клиент на стандартной библиотеке: `health`, `sessions`, `session`, `sentence`. Адрес — `player_url`
-(адрес «все интерфейсы» заменяется на 127.0.0.1). Плеер не отвечает — `PlayerUnavailable`, ответил ошибкой —
-`PlayerError` с кодом HTTP.
+(`TTS_PLAYER_URL`, иначе `DEFAULT_URL`). Плеер не отвечает — `PlayerUnavailable`, ответил ошибкой — `PlayerError` с
+кодом HTTP.
 
 ## Команда session
 

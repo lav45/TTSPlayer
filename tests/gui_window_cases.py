@@ -1216,23 +1216,126 @@ class SettingsScreenTest(unittest.TestCase):
         self.assertEqual("Настройки сохранены", w.settings_status.get_text())
         self.assertEqual({"success"}, css_classes(w.settings_status))
 
-    def test_listen_fields_loaded_on_open_and_saved(self) -> None:
+    def listed_servers(self) -> list[str]:
+        """Адреса в списке серверов экрана настроек, сверху вниз."""
+        return [row.get_child().get_children()[0].get_text()
+                for row in self.window.servers_box.get_children()]
+
+    def remove_server(self, index: int) -> None:
+        row = self.window.servers_box.get_children()[index]
+        row.get_child().get_children()[1].clicked()
+
+    def add_server(self, address: str) -> None:
+        self.window.server_entry.set_text(address)
+        self.window.server_add_button.clicked()
+
+    def test_no_api_fields_on_settings_screen(self) -> None:
         w = self.window
-        self.prefs.loaded = Prefs(listen_host="0.0.0.0", listen_port=9000)
+        self.assertFalse(hasattr(w, "listen_host_entry") or hasattr(w, "listen_port_spin"))
+
+    def test_servers_listed_on_open_and_reloaded_on_each_open(self) -> None:
+        w = self.window
+        self.prefs.loaded = Prefs(tail=7, servers=("http://a:1", "http://b:2"))
         w.settings_button.clicked()
-        self.assertEqual("0.0.0.0", w.listen_host_entry.get_text())
-        self.assertEqual(9000, w.listen_port_spin.get_value_as_int())
-        w.listen_host_entry.set_text(" 192.168.1.5 ")
-        w.listen_port_spin.set_value(9001)
+        self.assertEqual(["http://a:1", "http://b:2"], self.listed_servers())
+        self.add_server("http://c:3")  # не сохранено: следующий вход читает файл заново
+        w.back_button.clicked()
+        w.settings_button.clicked()
+        self.assertEqual(["http://a:1", "http://b:2"], self.listed_servers())
+
+    def test_added_server_is_listed_and_saved_with_apply(self) -> None:
+        w = self.window
+        w.settings_button.clicked()
+        self.add_server(" http://10.0.0.5:8737 ")
+        self.assertEqual(["http://127.0.0.1:8737", "http://10.0.0.5:8737"], self.listed_servers())
+        self.assertEqual("", w.server_entry.get_text())
+        self.assertEqual([], self.player.calls)  # до «Сохранить» плеер не трогается
         w.save_button.clicked()
-        expected = Prefs(listen_host="192.168.1.5", listen_port=9001)
+        expected = Prefs(tail=7, servers=("http://127.0.0.1:8737", "http://10.0.0.5:8737"))
         self.assertEqual(("save", expected), self.prefs.calls[-1])
         self.assertEqual([("apply_prefs", expected)], self.player.calls)
 
-    def test_listen_port_spin_range(self) -> None:
-        spin = self.window.listen_port_spin
-        self.assertEqual((1.0, 65535.0), tuple(spin.get_range()))
-        self.assertEqual(0, spin.get_digits())
+    def test_enter_in_address_field_adds_server(self) -> None:
+        w = self.window
+        w.settings_button.clicked()
+        w.server_entry.set_text("http://h:9")
+        w.server_entry.activate()
+        self.assertEqual(["http://127.0.0.1:8737", "http://h:9"], self.listed_servers())
+
+    def test_bad_address_shows_error_and_changes_nothing(self) -> None:
+        w = self.window
+        w.settings_button.clicked()
+        self.add_server("example.com")
+        self.assertEqual(["http://127.0.0.1:8737"], self.listed_servers())
+        self.assertEqual("адрес сервера: нужен http://хост:порт без пути, а не 'example.com'",
+                         w.settings_status.get_text())
+        self.assertEqual({"error"}, css_classes(w.settings_status))
+        self.assertEqual("example.com", w.server_entry.get_text())
+
+    def test_any_server_can_be_removed_and_save_applies_the_rest(self) -> None:
+        w = self.window
+        self.prefs.loaded = Prefs(tail=7, servers=("http://a:1", "http://b:2", "http://c:3"))
+        w.settings_button.clicked()
+        self.remove_server(1)
+        self.assertEqual(["http://a:1", "http://c:3"], self.listed_servers())
+        w.save_button.clicked()
+        expected = Prefs(tail=7, servers=("http://a:1", "http://c:3"))
+        self.assertEqual([("apply_prefs", expected)], self.player.calls)
+
+    def test_last_server_can_be_removed(self) -> None:
+        w = self.window
+        w.settings_button.clicked()
+        self.remove_server(0)
+        self.assertEqual([], self.listed_servers())
+        w.save_button.clicked()
+        self.assertEqual(Prefs(tail=7, servers=()), self.player.calls[-1][1])
+
+    def test_save_error_keeps_servers_in_list(self) -> None:
+        w = self.window
+        w.settings_button.clicked()
+        self.add_server("http://h:9")
+        self.prefs.save_error = SettingsError("не записать")
+        w.save_button.clicked()
+        self.assertEqual(["http://127.0.0.1:8737", "http://h:9"], self.listed_servers())
+        self.assertEqual({"error"}, css_classes(w.settings_status))
+
+    def test_cache_spins_loaded_on_open_and_saved(self) -> None:
+        w = self.window
+        self.prefs.loaded = Prefs(tail=7, text_cache_count=11, text_cache_days=12,
+                                  audio_cache_count=13, audio_cache_days=14)
+        w.settings_button.clicked()
+        self.assertEqual((11, 12, 13, 14),
+                         (w.text_count_spin.get_value_as_int(), w.text_days_spin.get_value_as_int(),
+                          w.audio_count_spin.get_value_as_int(), w.audio_days_spin.get_value_as_int()))
+        w.text_count_spin.set_value(21)
+        w.text_days_spin.set_value(22)
+        w.audio_count_spin.set_value(23)
+        w.audio_days_spin.set_value(24)
+        w.save_button.clicked()
+        expected = Prefs(tail=7, text_cache_count=21, text_cache_days=22,
+                         audio_cache_count=23, audio_cache_days=24)
+        self.assertEqual(("save", expected), self.prefs.calls[-1])
+        self.assertEqual([("apply_prefs", expected)], self.player.calls)
+
+    def test_cache_spins_start_at_one_and_take_typed_text(self) -> None:
+        w = self.window
+        for spin in (w.text_count_spin, w.text_days_spin, w.audio_count_spin, w.audio_days_spin):
+            self.assertEqual(1.0, spin.get_range()[0])
+            self.assertEqual(0, spin.get_digits())
+        w.settings_button.clicked()
+        w.audio_days_spin.set_text("30")
+        w.save_button.clicked()
+        self.assertEqual(30, self.prefs.calls[-1][1].audio_cache_days)
+
+    def test_settings_with_servers_and_cache_fit_420(self) -> None:
+        w = self.window
+        self.prefs.loaded = Prefs(tail=7, servers=("http://очень-длинное-имя-хоста-" * 6 + ":8737",
+                                                    "http://b:2"))
+        self.open_settings()
+        w.show_all()
+        flush()
+        minimum, _natural = w.get_preferred_width()
+        self.assertLessEqual(minimum, 420)
 
     def test_settings_screen_fields_are_voice_speed_tail_pause_others_gap(self) -> None:
         labels = []
@@ -1246,8 +1349,9 @@ class SettingsScreenTest(unittest.TestCase):
         collect(self.window.stack.get_child_by_name("settings"))
         self.assertEqual({"Настройки", "Голос", "Говорящий", "Язык", "Скорость", "Хвост очереди",
                           "Ставить другие плееры на паузу",
-                          "Пауза до и после речи, мс", "Адрес API плеера",
-                          "Порт API плеера", "Сохранить", "Голоса в каталоге"},
+                          "Пауза до и после речи, мс", "Серверы",
+                          "Текст, сообщений", "Текст, дней", "Озвучка, сообщений", "Озвучка, дней",
+                          "Добавить", "Сохранить", "Голоса в каталоге"},
                          {text for text in labels if text})
 
     def wait_ms(self, ms: int) -> None:

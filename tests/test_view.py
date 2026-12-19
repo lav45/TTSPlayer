@@ -12,7 +12,7 @@ from tts_player.view import (CatalogRow, MessageRow, SessionRow, catalog_rows, d
                              format_size, gap_row, play_pause_enabled,
                              play_pause_label, position_label, rows, session_rows,
                              stop_enabled, text_play_enabled,
-                             text_play_pause_label, text_position_label, tree_rows)
+                             text_play_pause_label, text_position_label, tree_rows, with_server)
 
 CREATED_AT = 1_700_000_000.0
 
@@ -223,6 +223,26 @@ class CatalogViewTest(unittest.TestCase):
         self.assertEqual([CatalogRow("a", "123 МБ", False, "Скачать"),
                           CatalogRow("b", "2 КБ", True, "Удалить")], catalog_rows(catalog))
 
+
+
+class WithServerTest(unittest.TestCase):
+    """Список серверов экрана настроек: что получается после «Добавить»."""
+
+    def test_valid_address_is_appended_without_spaces_around(self):
+        self.assertEqual(["http://a:1", "http://b:2"], with_server(["http://a:1"], " http://b:2 "))
+
+    def test_address_already_in_list_changes_nothing(self):
+        self.assertEqual(["http://a:1"], with_server(["http://a:1"], "http://a:1"))
+
+    def test_bad_address_is_refused_with_reason(self):
+        for text in ("", "a:1", "https://a:1", "http://a:1/x"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "нужен http://хост:порт"):
+                with_server(["http://a:1"], text)
+
+    def test_given_list_is_not_changed(self):
+        servers = ["http://a:1"]
+        with_server(servers, "http://b:2")
+        self.assertEqual(["http://a:1"], servers)
 
 if __name__ == "__main__":
     unittest.main()

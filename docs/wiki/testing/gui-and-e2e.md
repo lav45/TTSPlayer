@@ -6,7 +6,7 @@ sources:
   - resource: ../../../tests/test_window_gui.py
   - resource: ../../../tests/gui_window_cases.py
   - resource: ../../../tests/test_player_e2e.py
-verified: 2026-12-19T17:26:26Z
+verified: 2026-12-19T17:43:25Z
 ---
 
 # GUI-тесты окна и e2e плеера
@@ -21,7 +21,9 @@ verified: 2026-12-19T17:26:26Z
 `TrayMenuTest`, `TrayClickTest`, `MissingMechanismsTest`, `TrayFallbackTest`. Имя не `test_*.py`, поэтому `discover`
 модуль не подбирает. Без `GDK_BACKEND=broadway` и без `TTS_PLAYER_GUI_TESTS=1` модуль пропускается (`SkipTest`); с
 `TTS_PLAYER_GUI_TESTS=1` случаи идут на настоящем дисплее, только вручную. Значок XApp в случаях не создаётся; запасной
-`Gtk.StatusIcon` — только в `TrayFallbackTest`.
+`Gtk.StatusIcon` — только в `TrayFallbackTest`. `SettingsScreenTest` проверяет и экран настроек: список серверов
+(добавить, неверный адрес — красная строка, убрать любой, «Сохранить» зовёт `apply_prefs`), четыре поля хранения и
+ширину экрана не больше 420.
 
 `tests/test_window_gui.py` (`WindowGuiTest`) запускает эти случаи:
 

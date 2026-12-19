@@ -2,8 +2,7 @@
 `tts-player sink`. Только стандартная библиотека и лёгкие модули плеера: хук и sink зовут на каждом
 событии и предложении.
 
-Адрес: TTS_PLAYER_URL (http://host:port), иначе listen_host и listen_port из settings.json плеера
-(PlayerSettings, $XDG_CONFIG_HOME/tts-player); адрес «все интерфейсы» (0.0.0.0, ::) — значит 127.0.0.1.
+Адрес: TTS_PLAYER_URL (http://host:port), иначе DEFAULT_URL: в настройках плеера адреса API больше нет.
 Плеер не отвечает (нет соединения, таймаут) — PlayerUnavailable; ответил ошибкой — PlayerError.
 """
 import json
@@ -13,11 +12,9 @@ import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 
-from tts_player.player_settings import PlayerSettings
-
 REQUEST_TIMEOUT = 5.0
 HEALTH_TIMEOUT = 1.0
-LOOPBACK = "127.0.0.1"
+DEFAULT_URL = "http://127.0.0.1:8737"
 
 
 class PlayerUnavailable(Exception):
@@ -32,20 +29,12 @@ class PlayerError(Exception):
         self.status = status
 
 
-def connect_host(host: str) -> str:
-    """Адрес «все интерфейсы» — к нему со своей машины ходим через 127.0.0.1; IPv6 — в скобках."""
-    if host in ("", "0.0.0.0", "::"):
-        return LOOPBACK
-    return f"[{host}]" if ":" in host else host
-
-
 def player_url(environ: Mapping[str, str] = os.environ) -> str:
     """Адрес API плеера без завершающего /."""
     from_env = environ.get("TTS_PLAYER_URL", "").strip()
     if from_env:
         return from_env.rstrip("/")
-    prefs = PlayerSettings(PlayerSettings.default_path(environ)).load()
-    return f"http://{connect_host(prefs.listen_host)}:{prefs.listen_port}"
+    return DEFAULT_URL
 
 
 def health(url: str | None = None, timeout: float = HEALTH_TIMEOUT) -> bool:
