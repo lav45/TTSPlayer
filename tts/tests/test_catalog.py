@@ -5,8 +5,11 @@ import threading
 import unittest
 
 from tests.github import make_archive, voice_files
-from tests.service import TIMEOUT, ServiceTestCase
+from tests import TIMEOUT
+from tests.service import ServiceTestCase
 from tests.voices import make_voice
+from tts_service.catalog import Catalog
+from tts_service.voices import Voices
 
 ARCHIVE = ".tar.bz2"
 
@@ -76,10 +79,45 @@ class InstallTest(ServiceTestCase):
         self.assertEqual(["supertonic-a" + ARCHIVE], self.github.downloads)
 
     def test_install_of_a_voice_that_is_not_in_the_catalog_is_404(self):
-        for voice_id in ("supertonic-zzz", "vits-vctk", "..", "supertonic-old"):
+        for voice_id in ("supertonic-zzz", "vits-vctk", ".."):
             with self.subTest(voice_id=voice_id):
                 self.assertError(404, voice_id, self.request("POST", "/voices/" + voice_id))
         self.assertEqual([], self.github.downloads)
+
+    def test_install_of_an_installed_voice_is_200_without_asking_github(self):
+        # supertonic-old лежит в папке, но в каталоге его нет
+        self.github.release_status = 500
+
+        status, _, body = self.request("POST", "/voices/supertonic-old")
+
+        self.assertEqual((200, "supertonic-old"), (status, json.loads(body)["id"]))
+        self.assertEqual([], self.github.downloads)
+
+    def test_install_ignores_assets_with_a_url_that_is_not_http(self):
+        self.github.assets["supertonic-file" + ARCHIVE] = make_archive(voice_files())
+        self.github.urls["supertonic-file" + ARCHIVE] = "file:///etc/passwd"
+
+        listed = [asset["id"] for asset in json.loads(self.request("GET", "/voices/catalog")[2])]
+        self.assertEqual(["supertonic-a"], listed)
+        self.assertError(404, "supertonic-file", self.request("POST", "/voices/supertonic-file"))
+
+    def test_install_of_one_voice_does_not_block_another_install_or_a_delete(self):
+        self.github.assets["supertonic-b" + ARCHIVE] = make_archive(voice_files(speakers=3))
+        gate = self.github.gates["supertonic-a" + ARCHIVE] = threading.Event()
+        installing = threading.Thread(target=self.request, args=("POST", "/voices/supertonic-a"))
+        installing.start()
+        self.addCleanup(installing.join, TIMEOUT)
+        self.addCleanup(gate.set)
+        self.assertTrue(self.github.started.wait(TIMEOUT))
+
+        self.assertEqual(201, self.request("POST", "/voices/supertonic-b")[0])
+        self.assertEqual(204, self.request("DELETE", "/voices/supertonic-old")[0])
+
+    def test_install_is_502_when_the_download_takes_longer_than_the_limit(self):
+        with unittest.mock.patch("tts_service.catalog.DOWNLOAD_DEADLINE", 0):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertError(502, "дольше", self.request("POST", "/voices/supertonic-a"))
+        self.assertEqual(["supertonic-old"], self.folders())
 
     def test_install_is_502_when_github_is_down(self):
         self.github.release_status = 500
@@ -88,12 +126,12 @@ class InstallTest(ServiceTestCase):
             self.assertError(502, "500", self.request("POST", "/voices/supertonic-a"))
 
     def test_voices_do_not_show_the_download_in_progress(self):
-        self.github.gate = threading.Event()
+        gate = self.github.gates["supertonic-a" + ARCHIVE] = threading.Event()
         installing = threading.Thread(target=self.request, args=("POST", "/voices/supertonic-a"))
         installing.start()
         # очистка идёт с конца: сначала раздача отпускается, потом ждёт POST
         self.addCleanup(installing.join, TIMEOUT)
-        self.addCleanup(self.github.gate.set)
+        self.addCleanup(gate.set)
         self.assertTrue(self.github.started.wait(TIMEOUT))
         errors = io.StringIO()
 
@@ -104,14 +142,14 @@ class InstallTest(ServiceTestCase):
         self.assertEqual(2, len(self.folders()))
 
     def test_two_simultaneous_installs_download_once_and_both_succeed(self):
-        self.github.gate = threading.Event()
+        gate = self.github.gates["supertonic-a" + ARCHIVE] = threading.Event()
         statuses = []
         threads = [threading.Thread(target=lambda: statuses.append(self.request("POST", "/voices/supertonic-a")[0]))
                    for _ in range(2)]
         for thread in threads:
             thread.start()
         self.assertTrue(self.github.started.wait(TIMEOUT))
-        self.github.gate.set()
+        gate.set()
         for thread in threads:
             thread.join(TIMEOUT)
 
@@ -177,11 +215,14 @@ class RemoveTest(ServiceTestCase):
         self.assertEqual(["supertonic-b"], [voice["id"] for voice in json.loads(self.request("GET", "/voices")[2])])
         self.assertEqual(["supertonic-b"], sorted(path.name for path in self.folder.iterdir()))
 
-    def test_delete_of_a_missing_voice_is_404(self):
-        for voice_id in ("supertonic-zzz", "..", ".tmp-x"):
+    def test_delete_of_a_missing_voice_or_a_folder_that_is_not_a_voice_is_404_and_changes_nothing(self):
+        (self.folder / "no-json").mkdir()
+        (self.folder / ".tmp-x").mkdir()
+        for voice_id in ("supertonic-zzz", "..", ".tmp-x", "no-json"):
             with self.subTest(voice_id=voice_id):
                 self.assertError(404, voice_id, self.request("DELETE", "/voices/" + voice_id))
-        self.assertEqual(["supertonic-a", "supertonic-b"], sorted(path.name for path in self.folder.iterdir()))
+        self.assertEqual([".tmp-x", "no-json", "supertonic-a", "supertonic-b"],
+                         sorted(path.name for path in self.folder.iterdir()))
 
     def test_delete_unloads_the_model(self):
         self.assertEqual(200, self.synthesize("supertonic-a"))
@@ -193,6 +234,18 @@ class RemoveTest(ServiceTestCase):
         self.assertEqual(200, self.synthesize("supertonic-b"))
 
         self.assertEqual(["supertonic-a", "supertonic-b", "supertonic-a"], [path.name for path in self.engine.loads])
+
+
+class LeftoversTest(ServiceTestCase):
+    def test_clear_temp_removes_only_temporary_folders(self):
+        make_voice(self.folder, "supertonic-a")
+        (self.folder / ".tmp-abc").mkdir()
+        (self.folder / ".tmp-abc" / "archive").write_bytes(b"half")
+        (self.folder / ".other").mkdir()
+
+        Catalog(self.github.url, Voices(self.folder)).clear_temp()
+
+        self.assertEqual([".other", "supertonic-a"], sorted(path.name for path in self.folder.iterdir()))
 
 
 if __name__ == "__main__":

@@ -50,10 +50,6 @@ class Voices:
                 print(f"voices: {path.name} пропущен: {error}", file=sys.stderr, flush=True)
         return voices
 
-    def exists(self, voice_id: str) -> bool:
-        """Есть ли подпапка voice_id — голос или нет."""
-        return is_voice_id(voice_id) and (self._folder / voice_id).is_dir()
-
     def find(self, voice_id: str) -> Voice | None:
         """Голос с этим id; нет такого — None. Читается только папка этого голоса, молча: id, который не имя подпапки
         (см. is_voice_id), — не голос."""

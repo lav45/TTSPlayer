@@ -6,10 +6,12 @@ import shutil
 import tarfile
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from tts_service.voices import Voice, VoiceError, Voices, is_voice_id, read_voice
 
@@ -21,6 +23,13 @@ ARCHIVE_SUFFIX = ".tar.bz2"
 USER_AGENT = "tts-service"
 # Предел ожидания ответа GitHub (на соединение и на каждое чтение), с
 TIMEOUT = 30
+# Предел всего скачивания одного архива, с: на медленной раздаче (по байту за TIMEOUT) оно не держит голос вечно;
+# архив до 130 МБ при 2 Мбит/с укладывается
+DOWNLOAD_DEADLINE = 600
+# Размер куска чтения при скачивании, байт
+CHUNK = 1024 * 1024
+# Адрес скачивания из ответа GitHub — только по этим схемам (не file: и не ftp:)
+URL_SCHEMES = ("http", "https")
 
 
 # Префикс временной папки в папке голосов: с точки — Voices её не видит; рядом с голосами — переименование в голос
@@ -49,8 +58,10 @@ class Catalog:
     def __init__(self, api_url: str, voices: Voices) -> None:
         self._api_url = api_url
         self._voices = voices
-        # установка и удаление идут по очереди: второй POST того же голоса ждёт первый и получает «уже есть»
-        self._lock = threading.Lock()
+        # установка и удаление одного голоса идут по очереди: второй POST ждёт первый и получает «уже есть»; медленная
+        # раздача одного голоса не держит другие. Замки заводятся только на id из каталога и на подпапки-голоса
+        self._locks: dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
 
     def list(self) -> list[Asset]:
         """Голоса выпуска в порядке GitHub. Нет ответа или он не тот — CatalogError."""
@@ -61,10 +72,8 @@ class Catalog:
         try:
             with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
                 release = json.load(response)
-            return [Asset(name.removesuffix(ARCHIVE_SUFFIX), asset["size"], asset["browser_download_url"])
-                    for asset in release["assets"]
-                    if KEYWORD in (name := asset["name"]) and name.endswith(ARCHIVE_SUFFIX)
-                    and is_voice_id(name.removesuffix(ARCHIVE_SUFFIX))]
+            assets = (parse_asset(raw) for raw in release["assets"])
+            return [asset for asset in assets if asset is not None]
         except urllib.error.HTTPError as error:
             error.close()
             raise CatalogError(f"GitHub: {error}") from error
@@ -78,10 +87,13 @@ class Catalog:
         """(голос, скачан ли сейчас). Архив скачивается и распаковывается во временную папку рядом с голосами и
         переименовывается в голос целиком: при любом сбое папка голосов не меняется. Нет в каталоге —
         NotInCatalogError, сбой скачивания и битый архив — CatalogError."""
+        voice = self._voices.find(voice_id)
+        if voice is not None:
+            return voice, False
         asset = next((asset for asset in self.list() if asset.id == voice_id), None)
         if asset is None:
             raise NotInCatalogError(voice_id)
-        with self._lock:
+        with self._lock_of(voice_id):
             voice = self._voices.find(voice_id)
             if voice is not None:
                 return voice, False
@@ -100,21 +112,52 @@ class Catalog:
             return self._voices.find(voice_id), True
 
     def remove(self, voice_id: str) -> bool:
-        """Удалена ли папка голоса voice_id (нет такой — False). Папка сначала переименовывается во временную: список
-        голосов не увидит наполовину удалённый голос."""
-        with self._lock:
-            if not self._voices.exists(voice_id):
+        """Удалена ли папка голоса voice_id (нет такого голоса — False; подпапка, которая не голос, остаётся). Папка
+        сначала переименовывается во временную: список голосов не увидит наполовину удалённый голос."""
+        if self._voices.find(voice_id) is None:
+            return False
+        with self._lock_of(voice_id):
+            if self._voices.find(voice_id) is None:
                 return False
             with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX, dir=self._voices.folder) as work:
                 (self._voices.folder / voice_id).rename(Path(work) / voice_id)
             return True
 
+    def clear_temp(self) -> None:
+        """Убирает временные папки, оставшиеся от прерванных скачивания и удаления; вызывается при старте сервиса."""
+        for path in self._voices.folder.glob(TEMP_PREFIX + "*"):
+            shutil.rmtree(path)
+
+    def _lock_of(self, voice_id: str) -> threading.Lock:
+        with self._locks_guard:
+            return self._locks.setdefault(voice_id, threading.Lock())
+
+
+def parse_asset(raw: dict) -> Asset | None:
+    """Голос каталога из ассета выпуска; ассет, который не голос (имя без supertonic или расширения, id не имя
+    подпапки, адрес не http и не https), — None."""
+    name = raw["name"]
+    voice_id = name.removesuffix(ARCHIVE_SUFFIX)
+    if KEYWORD not in name or not name.endswith(ARCHIVE_SUFFIX) or not is_voice_id(voice_id):
+        return None
+    url = raw["browser_download_url"]
+    if urlsplit(url).scheme not in URL_SCHEMES:
+        return None
+    return Asset(voice_id, raw["size"], url)
+
 
 def download(asset: Asset, path: Path) -> None:
     """Архив asset — в файл path; размер должен совпасть с размером ассета, иначе скачивание оборвано."""
     try:
+        deadline = time.monotonic() + DOWNLOAD_DEADLINE
         with urllib.request.urlopen(asset.url, timeout=TIMEOUT) as response, path.open("wb") as stream:
-            shutil.copyfileobj(response, stream)
+            while True:
+                if time.monotonic() >= deadline:
+                    raise CatalogError(f"скачать {asset.id}: дольше {DOWNLOAD_DEADLINE} с")
+                chunk = response.read(CHUNK)
+                if not chunk:
+                    break
+                stream.write(chunk)
     except urllib.error.HTTPError as error:
         error.close()
         raise CatalogError(f"скачать {asset.id}: {error}") from error

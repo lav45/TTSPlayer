@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 import tts_service
+from tests import TIMEOUT
 from tests.voices import make_voice
 from tts_service.config import ConfigError, load_config
 
@@ -56,7 +57,7 @@ class LoadConfigTest(unittest.TestCase):
 class ServeTest(unittest.TestCase):
     # Каталог, из которого пакет импортируется: `-I` не кладёт его в путь поиска, а процесс serve запускается без `-I`
     PACKAGE_ROOT = Path(tts_service.__file__).resolve().parent.parent
-    TIMEOUT = 20
+    TIMEOUT = TIMEOUT
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -117,6 +118,15 @@ class ServeTest(unittest.TestCase):
         process.send_signal(signal.SIGTERM)
         process.wait(self.TIMEOUT)
         self.assertEqual(0, process.returncode)
+
+    def test_start_removes_temporary_folders_left_in_the_voices_folder(self):
+        (self.voices / ".tmp-left").mkdir(parents=True)
+        make_voice(self.voices, "supertonic-3")
+        process = self.start(TTS_SERVICE_HOST="127.0.0.1", TTS_SERVICE_PORT=str(self.free_port()))
+
+        process.stdout.readline()
+
+        self.assertEqual(["supertonic-3"], [path.name for path in self.voices.iterdir()])
 
     def test_busy_port_exits_1_and_names_the_address(self):
         with socket.socket() as busy:

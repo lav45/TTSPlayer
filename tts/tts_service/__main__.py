@@ -38,8 +38,9 @@ def run_server(environ: dict[str, str]) -> int:
     config.voices.mkdir(parents=True, exist_ok=True)
     try:
         voices = Voices(config.voices)
-        server = make_server(voices, Synthesizer(SherpaEngine()), Catalog(config.github_api, voices), config.host,
-                             config.port)
+        catalog = Catalog(config.github_api, voices)
+        catalog.clear_temp()
+        server = make_server(voices, Synthesizer(SherpaEngine()), catalog, config.host, config.port)
     except OSError as error:
         print(f"{config.host}:{config.port}: адрес не занять: {error}", file=sys.stderr)
         return 1

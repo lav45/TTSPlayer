@@ -5,10 +5,10 @@ import json
 import tarfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
+from tests import TIMEOUT
 from tests.voices import voice_bin
-TIMEOUT = 20
+
 # Путь API GitHub к выпуску tts-models sherpa-onnx
 RELEASE_PATH = "/repos/k2-fsa/sherpa-onnx/releases/tags/tts-models"
 
@@ -29,17 +29,22 @@ def voice_files(speakers: int = 10) -> dict[str, bytes]:
 
 
 class GithubStub:
-    """Выпуск с архивами assets (имя → байты). Состояние: release_status — код ответа API; download_status — код ответа
-    на скачивание; downloads — имена скачанных архивов; cut — имя → сколько байт архива отдать до обрыва; gate — раздача ждёт, пока событие не будет выставлено, а
-    started выставляется, когда скачивание началось."""
+    """Выпуск с архивами assets (имя -> байты) на свободном порту. Настройки теста:
+    - release_status: код ответа API выпуска;
+    - download_status: код ответа на скачивание;
+    - urls: имя -> адрес скачивания вместо адреса заглушки;
+    - cut: имя -> сколько байт архива отдать до обрыва;
+    - gates: имя -> событие, пока оно не выставлено, раздача этого архива ждёт.
+    Что видит тест: downloads — имена скачанных архивов; started — скачивание началось."""
 
     def __init__(self) -> None:
         self.assets: dict[str, bytes] = {}
         self.release_status = 200
-        self.downloads: list[str] = []
-        self.cut: dict[str, int] = {}
         self.download_status = 200
-        self.gate: threading.Event | None = None
+        self.urls: dict[str, str] = {}
+        self.cut: dict[str, int] = {}
+        self.gates: dict[str, threading.Event] = {}
+        self.downloads: list[str] = []
         self.started = threading.Event()
         stub = self
 
@@ -71,7 +76,8 @@ class GithubStub:
         if self.release_status != 200:
             handler.send_error(self.release_status)
             return
-        assets = [{"name": name, "size": len(content), "browser_download_url": f"{self.url}/download/{name}"}
+        assets = [{"name": name, "size": len(content),
+                   "browser_download_url": self.urls.get(name, f"{self.url}/download/{name}")}
                   for name, content in self.assets.items()]
         body = json.dumps({"tag_name": "tts-models", "assets": assets}).encode()
         handler.send_response(200)
@@ -82,8 +88,8 @@ class GithubStub:
     def send_archive(self, handler: BaseHTTPRequestHandler, name: str) -> None:
         self.downloads.append(name)
         self.started.set()
-        if self.gate is not None:
-            self.gate.wait(TIMEOUT)
+        if name in self.gates:
+            self.gates[name].wait(TIMEOUT)
         if self.download_status != 200:
             handler.send_error(self.download_status)
             return

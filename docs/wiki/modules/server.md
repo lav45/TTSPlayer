@@ -20,7 +20,7 @@ sources:
   - resource: ../../../server/systemd/tts-server.service
   - resource: ../../../tts/tts_service/api.py
   - resource: ../../../tts/tts_service/config.py
-verified: 2026-12-19T13:54:54Z
+verified: 2026-12-19T14:13:19Z
 ---
 
 # Сервер: хранилище и журнал событий

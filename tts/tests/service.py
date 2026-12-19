@@ -7,14 +7,13 @@ import threading
 import unittest
 from pathlib import Path
 
+from tests import TIMEOUT
 from tests.engines import FakeEngine
 from tests.github import GithubStub
 from tts_service.api import make_server
 from tts_service.catalog import Catalog
 from tts_service.engine import Synthesizer
 from tts_service.voices import Voices
-
-TIMEOUT = 20
 
 
 class ServiceTestCase(unittest.TestCase):
