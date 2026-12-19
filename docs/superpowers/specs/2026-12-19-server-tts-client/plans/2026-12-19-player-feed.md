@@ -1,5 +1,7 @@
 # Серверы → ядро плеера (К7) — план реализации
 
+**Status:** accepted
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers-extended-cc:subagent-driven-development (recommended) or superpowers-extended-cc:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** плеер получает активные сессии и сообщения с серверов из своих настроек (К3 + К6), скачивает текст сообщения,
