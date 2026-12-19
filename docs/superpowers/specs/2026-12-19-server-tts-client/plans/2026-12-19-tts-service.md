@@ -1,5 +1,7 @@
 # TTS сервис: синтез и каталог голосов (К5) — план реализации
 
+**Status:** accepted
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers-extended-cc:subagent-driven-development (recommended) or superpowers-extended-cc:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** TTS сервис в Docker синтезирует речь голосами Supertonic и управляет папкой голосов (каталог, скачать,
