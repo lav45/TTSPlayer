@@ -1,0 +1,5 @@
+# macOS: systemd нет — контейнер держит Docker Desktop (install.sh client: docker compose -f compose.yaml
+# -f compose.macos.yaml up -d); restart: unless-stopped поднимает его вместе с Docker Desktop, пока его не остановили.
+services:
+  tts-service:
+    restart: unless-stopped

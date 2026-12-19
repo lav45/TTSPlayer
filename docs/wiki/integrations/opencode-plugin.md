@@ -7,7 +7,7 @@ sources:
   - resource: ../../../integrations/opencode/tts-player/index.ts
   - resource: ../../../integrations/opencode/tts-player/player.ts
   - resource: ../../../integrations/opencode/tts-player/tui.ts
-verified: 2026-12-19T18:05:17Z
+verified: 2026-12-19T18:17:52Z
 ---
 
 # Плагин OpenCode
@@ -34,8 +34,7 @@ verified: 2026-12-19T18:05:17Z
 - `session.deleted` — `DELETE /sessions/{id}`.
 - Вкладки TUI: плагин следит за `~/.local/state/opencode/<канал>/tui/tabs.json`: новая вкладка — `POST /sessions`,
   закрытая — `DELETE /sessions/{id}`; закрытые без плагина убираются по `tabs-seen.json`.
-- Речь не отправляется, если в `~/.claude-tts/config.json` этой машины режим не `queue` или `muted` = true; файла нет —
-  отправляется. Предел длины — `max_chars` активной персоны, по умолчанию 10000.
+- Речь каждого шага отправляется всегда; ответ длиннее `MAX_CHARS` (10000 знаков) обрезается.
 
 ## Плагин TUI (tui.ts)
 

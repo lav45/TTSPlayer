@@ -1,12 +1,12 @@
 ---
 type: Install
 title: "Удаление: uninstall.sh"
-description: "uninstall.sh: роли server и client, флаг --purge, что остаётся"
+description: "uninstall.sh: роли server (Linux) и client (Linux и macOS), флаг --purge, что остаётся"
 sources:
   - resource: ../../../uninstall.sh
   - resource: ../../../tests/test_install_server.py
   - resource: ../../../tests/test_install_client.py
-verified: 2026-12-19T18:04:26Z
+verified: 2026-12-19T18:17:28Z
 ---
 
 # Удаление: uninstall.sh
@@ -19,16 +19,17 @@ verified: 2026-12-19T18:04:26Z
 
 ## Роль server
 
-Из `settings.json` убираются только хуки `claude-code-hook` (хуки прежнего плеера и чужие остаются); снимается сервис
-`tts-server`; убираются ссылки `~/.local/bin/tts-server-service` и плагин OpenCode. С `--purge` — ещё `server/.env` и
-`bin/.env` хука. Данные сервера и образ Docker остаются.
+Только Linux: на macOS — ошибка до первого шага. Из `settings.json` убираются только хуки `claude-code-hook` (хуки
+прежнего плеера и чужие остаются); снимается сервис `tts-server`; убираются ссылки `~/.local/bin/tts-server-service` и
+плагин OpenCode. С `--purge` — ещё `server/.env` и `bin/.env` хука. Данные сервера и образ Docker остаются.
 
 ## Роль client
 
 1. Хуки прежнего плеера `tts-player-hook` убираются из `~/.claude/settings.json` (копия — `settings.json.bak-<дата>`);
    остальные хуки остаются.
 2. Запущенный плеер останавливается (`kill`, ожидание до 5 с; не остановился — ошибка).
-3. Снимается сервис `tts-service`.
+3. Снимается сервис `tts-service`; на macOS — контейнер под Docker Desktop:
+   `docker compose -f compose.yaml -f compose.macos.yaml down` в `tts/`.
 4. Ссылки `~/.local/bin/tts-player`, `tts-service-service` и `tts-player-hook` убираются.
 5. С `--purge` — ещё каталоги данных плеера: настройки (`$XDG_CONFIG_HOME/tts-player`, без переменной
    `~/.config/tts-player`), состояние (`$XDG_STATE_HOME/tts-player`, без неё `~/.local/state/tts-player`), озвучка

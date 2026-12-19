@@ -1,6 +1,6 @@
 # TTS Player
 
-Озвучка ответов агентов (Claude Code, OpenCode) для Linux. Три части:
+Озвучка ответов агентов (Claude Code, OpenCode): сервер — Linux, клиент — Linux и macOS. Три части:
 
 - **сервер** (`server/`, контейнер Docker) — принимает события хуков Claude Code и сообщения плагина OpenCode, хранит
   сессии и сообщения и отдаёт их клиентам потоком событий;
@@ -32,21 +32,26 @@ curl -fsSL https://raw.githubusercontent.com/lav45/TTSReader/master/install.sh |
 curl -fsSL https://raw.githubusercontent.com/lav45/TTSReader/master/install.sh | bash -s -- --dir ~/Programs/TTSPlayer client
 ```
 
-Нужны Linux, Docker с плагином compose и systemd (сервисы — пользовательские юниты `systemctl --user`); без `docker` или
-`systemctl` скрипт выходит с ошибкой до первого шага. Каталог клона после установки не переносить: ссылки в
-`~/.local/bin`, юниты systemd и хуки ведут в него. Повторный запуск — обновление: образы собираются из текущего кода,
-сервисы перезапускаются, сделанные шаги пропускаются.
+Роли `server` нужны Linux, Docker с плагином compose и systemd (сервис — пользовательский юнит `systemctl --user`). Роли
+`client` — Linux (apt, Docker, systemd) или macOS ([Homebrew](https://brew.sh), Docker Desktop: контейнер TTS сервиса
+держит он, `restart: unless-stopped`). Без `docker` (на Linux — и `systemctl`) или `server` на macOS скрипт выходит с
+ошибкой до первого шага. Каталог клона после установки не переносить: ссылки в `~/.local/bin`, юниты systemd и хуки
+ведут в него. Повторный запуск — обновление: образы собираются из текущего кода, сервисы перезапускаются, сделанные шаги
+пропускаются.
 
 **server**: `server/.env` из `server/.env.example` (адрес, порт, срок хранения), `bin/.env` с адресом сервера для хука,
 образ и сервис `tts-server`, хуки `bin/claude-code-hook` в `~/.claude/settings.json` (копия —
 `settings.json.bak-<дата>`, чужие хуки остаются), ссылка плагина OpenCode в `~/.config/opencode/plugins/tts-player`.
 
-**client**: системные пакеты (apt: GTK 3, GStreamer, PyGObject, `pactl`, `curl`; без apt скрипт называет пакеты), Python
-с PyGObject (путь — в `.python` клона, его читает `bin/tts-player`), `tts/.env` из `tts/.env.example` (адрес, порт,
-папка голосов), папка голосов (по умолчанию `~/.local/share/tts/voices`), образ и сервис `tts-service`, ссылка
+**client**: системные пакеты (apt: GTK 3, GStreamer, PyGObject, `pactl`, `curl`; без apt скрипт называет пакеты; macOS —
+brew: `pygobject3`, `gtk+3`, `gstreamer`, `adwaita-icon-theme`), Python с PyGObject (путь — в `.python` клона, его
+читает `bin/tts-player`), `tts/.env` из `tts/.env.example` (адрес, порт, папка голосов), папка голосов (по умолчанию
+`~/.local/share/tts/voices`), образ и сервис `tts-service` (на macOS — контейнер под Docker Desktop), ссылка
 `~/.local/bin/tts-player`. Если голосов в папке нет, скрипт скачивает `supertonic-3` через каталог TTS сервиса (~130
-МБ); сервис не ответил — голос скачивается в плеере: настройки, «Голоса в каталоге», «Скачать». Хуки и ссылка прежнего
-плеера (`tts-player-hook`) убираются. Запущенный плеер перезапускается с новым кодом.
+МБ); сервис не ответил — голос скачивается в плеере: настройки, «Голоса в каталоге», «Скачать». Голос, который есть или
+скачан, становится голосом плеера, если в его настройках голоса ещё нет. Запущенный демон claude-tts прежней установки
+останавливается. Хуки и ссылка прежнего плеера (`tts-player-hook`) убираются. Запущенный плеер перезапускается с новым
+кодом.
 
 Адрес сервера плеер берёт из своих настроек (список «Серверы» на экране настроек), адрес TTS сервиса — `tts_url`
 настроек (по умолчанию `http://127.0.0.1:8738`).
@@ -74,7 +79,8 @@ OpenCode ──плагин integrations/opencode──POST /sessions…──�
 ### OpenCode
 
 OpenCode не зовёт хуки Claude Code: ответы на сервер отправляет плагин
-[`integrations/opencode/tts-player`](integrations/opencode/tts-player/README.md) (ставит роль `server`).
+[`integrations/opencode/tts-player`](integrations/opencode/tts-player/README.md) (ставит роль `server`). Речь каждого
+шага уходит на сервер всегда; ответ длиннее 10000 знаков обрезается.
 
 ## Удаление
 
@@ -86,8 +92,9 @@ OpenCode не зовёт хуки Claude Code: ответы на сервер о
 ```
 
 **client**: убирает хуки прежнего плеера, останавливает плеер, останавливает и снимает сервис `tts-service`
-(`systemctl --user disable --now`), убирает ссылки `~/.local/bin/tts-player`, `tts-service-service` (только если ведут в
-этот клон) и `.python`. `--purge` — ещё настройки, состояние и озвучку плеера, папку голосов и `tts/.env`.
+(`systemctl --user disable --now`; на macOS — `docker compose down`), убирает ссылки `~/.local/bin/tts-player`,
+`tts-service-service` (только если ведут в этот клон) и `.python`. `--purge` — ещё настройки, состояние и озвучку
+плеера, папку голосов и `tts/.env`.
 
 **server**: убирает хуки `claude-code-hook`, останавливает и снимает сервис `tts-server`, убирает ссылки
 `tts-server-service` и плагина OpenCode. `--purge` — ещё `server/.env` и `bin/.env`; данные сервера остаются.
@@ -302,8 +309,8 @@ Claude Code: `SessionEnd` тогда не приходит. Новое сооб�
 Нет файла или ключа - хвост 5, `autoplay` true (кнопка ⏩ нажата), `pause_others` true (флажок стоит), `gap_ms` 3000,
 значение `autoplay` или `pause_others` не true/false - тоже true, `gap_ms` вне 0-10000 или не целое - 3000, `tts_url` не
 `http://хост:порт` - `http://127.0.0.1:8738`, `voice`, `speaker`, `lang`, `speed` негодные - `supertonic-3`, 3, `ru`,
-1.7 (голос, который скачивает `install.sh client`), строка в журнал. Неизвестные ключи (например, `dictation_gap_ms` от
-прежней версии плеера) игнорируются и при «Сохранить» не пишутся.
+1.7 (`install.sh client` вписывает в файл id скачанного голоса), строка в журнал. Неизвестные ключи (например,
+`dictation_gap_ms` от прежней версии плеера) игнорируются и при «Сохранить» не пишутся.
 
 - `tail` - сколько сообщений хранит сессия без фокуса (закрытая папка или открытая в ожидании нового ответа): лишние,
   самые старые, удаляются сразу, в том числе после уменьшения `tail`; текущее сообщение места в `tail` не занимает. Пока

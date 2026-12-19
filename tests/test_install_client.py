@@ -5,6 +5,7 @@
 что пакета нет; sudo исполняет команду), curl (каталог TTS сервиса) и прежнего claude-tts — по их вызовам видно, что он
 больше не ставится."""
 import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
+import json
 import os
 import shutil
 import subprocess
@@ -14,6 +15,12 @@ from tests.install_scripts import STUB, UNAME_STUB, InstallScriptCase
 
 SUDO_STUB = STUB + 'exec "$@"\n'
 DPKG_STUB = STUB + "exit 1\n"  # dpkg -s: пакета нет — ставится каждый
+BREW_STUB = STUB + """
+# brew list --formula: формулы нет — ставится каждая; brew --prefix — каталог без python3
+[ "$1" = --prefix ] && echo /nonexistent-brew
+[ "$1" = list ] && exit 1
+exit 0
+"""
 CATALOG = ('[{"id": "sherpa-onnx-supertonic-tts-int8-2025-10-01", "bytes": 1, "installed": false},'
            ' {"id": "sherpa-onnx-supertonic-3-tts-int8-2026-05-11", "bytes": 2, "installed": false}]')
 CURL_STUB = STUB + f"""
@@ -153,13 +160,57 @@ class InstallClientTest(InstallScriptCase):
         self.assertIn(str(self.clone / "bin" / "claude-code-hook"), self.settings.read_text())
         self.assertTrue((self.bin / "tts-player").is_symlink())
 
-    def test_refused_on_macos_and_writes_nothing(self) -> None:
+    def on_macos(self) -> None:
         self.add_stub("uname", UNAME_STUB)
-        done = self.run_script("install.sh", "client")
+        self.add_stub("brew", BREW_STUB)
+
+    def test_macos_installs_homebrew_packages(self) -> None:
+        self.on_macos()
+        self.install()
+        [install] = [call for call in self.calls_log() if call.startswith("brew install")]
+        self.assertEqual(["pygobject3", "gtk+3", "gstreamer", "adwaita-icon-theme"], install.split()[2:])
+        self.assertEqual([], [call for call in self.calls_log() if call.split()[0] in ("apt-get", "dpkg", "sudo")])
+
+    def test_macos_runs_tts_service_under_docker_with_restart_policy_and_no_systemd(self) -> None:
+        """systemd на macOS нет: контейнер TTS сервиса держит Docker Desktop (restart: unless-stopped), образ —
+        новый."""
+        self.on_macos()
+        self.install()
+        calls = self.calls_log()
+        up = "docker compose -f compose.yaml -f compose.macos.yaml up -d"
+        self.assertLess(calls.index("docker compose build"), calls.index(up))
+        self.assertEqual([], [call for call in calls if call.startswith("systemctl")])
+        self.assertEqual(self.clone / "bin" / "tts-player", Path(os.readlink(self.bin / "tts-player")))
+        self.assertEqual(["http://127.0.0.1:8738/voices/sherpa-onnx-supertonic-3-tts-int8-2026-05-11"], self.posted())
+
+    def test_macos_restart_policy_is_unless_stopped(self) -> None:
+        override = (self.clone / "tts" / "compose.macos.yaml").read_text()
+        self.assertIn("restart: unless-stopped", override)
+
+    def test_macos_refuses_server_role_and_writes_nothing(self) -> None:
+        self.on_macos()
+        done = self.run_script("install.sh", "server", "client")
         self.assertEqual(1, done.returncode)
+        self.assertIn("server", done.stderr)
         self.assertIn("Linux", done.stderr)
         self.assertEqual([], self.calls_log())
-        self.assertFalse((self.clone / ".python").exists())
+
+    def test_macos_refuses_client_without_docker(self) -> None:
+        self.on_macos()
+        done = self.run_script("install.sh", "client", PATH=self.path_without("docker", "systemctl"))
+        self.assertEqual(1, done.returncode)
+        self.assertIn("нет docker", done.stderr)
+        self.assertEqual([], self.calls_log())
+
+    def test_macos_uninstall_stops_compose_service_without_systemd(self) -> None:
+        self.on_macos()
+        self.install()
+        self.calls.unlink()
+        self.uninstall()
+        calls = self.calls_log()
+        self.assertIn("docker compose -f compose.yaml -f compose.macos.yaml down", calls)
+        self.assertEqual([], [call for call in calls if call.startswith("systemctl")])
+        self.assertFalse((self.bin / "tts-player").is_symlink())
 
     def test_refused_without_docker_or_systemctl_and_writes_nothing(self) -> None:
         """Нет docker или systemctl — ошибка до первого шага и для обеих ролей: сервер не ставится наполовину."""
@@ -217,7 +268,7 @@ class InstallClientTest(InstallScriptCase):
         data = [self.home / ".config" / "tts-player", self.home / ".local" / "state" / "tts-player",
                 self.home / ".cache" / "tts-player"]
         for directory in data:
-            directory.mkdir(parents=True)
+            directory.mkdir(parents=True, exist_ok=True)  # настройки плеера пишет и сама установка (голос)
         self.uninstall("--purge")
         for removed in (self.voices, self.clone / "tts" / ".env", *data):
             self.assertFalse(removed.exists(), removed)
@@ -229,4 +280,38 @@ class InstallClientTest(InstallScriptCase):
         self.assertNotIn("systemctl --user disable --now tts-server.service", self.calls_log())
         self.assertIn(str(self.clone / "bin" / "claude-code-hook"), self.settings.read_text())
         self.assertTrue((self.bin / "tts-server-service").is_symlink())
+
+    def player_voice(self) -> str | None:
+        settings = self.home / ".config" / "tts-player" / "settings.json"
+        return json.loads(settings.read_text()).get("voice") if settings.exists() else None
+
+    def test_downloaded_voice_becomes_player_voice(self) -> None:
+        self.install()
+        self.assertEqual("sherpa-onnx-supertonic-3-tts-int8-2026-05-11", self.player_voice())
+
+    def test_present_voice_becomes_player_voice(self) -> None:
+        voice = self.voices / "supertonic-3"
+        voice.mkdir(parents=True)
+        (voice / "tts.json").write_text("{}")
+        (voice / "voice.bin").write_text("x")
+        self.install()
+        self.assertEqual("supertonic-3", self.player_voice())
+
+    def test_player_voice_chosen_by_user_stays(self) -> None:
+        settings = self.home / ".config" / "tts-player" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text('{"voice": "my-voice"}')
+        self.install()
+        self.assertEqual("my-voice", self.player_voice())
+
+    def test_running_claude_tts_daemon_is_stopped(self) -> None:
+        """Демон прежней установки больше никому не нужен: install.sh client его останавливает, файлы ~/.claude-tts
+        не трогает."""
+        pid_file = self.home / ".claude-tts" / "daemon.pid"
+        pid_file.parent.mkdir()
+        pid_file.write_text(str(os.getpid()))
+        done = self.install()
+        self.assertIn("claude-tts daemon stop", self.calls_log())
+        self.assertIn("демон claude-tts", done.stdout)
+        self.assertEqual(str(os.getpid()), pid_file.read_text())
 

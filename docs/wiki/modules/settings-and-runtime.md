@@ -9,7 +9,7 @@ sources:
   - resource: ../../../tts_player/instance.py
   - resource: ../../../tts_player/background.py
   - resource: ../../../tts_player/atomic_json.py
-verified: 2026-12-19T18:05:17Z
+verified: 2026-12-19T18:17:34Z
 ---
 
 # Настройки и служебные модули
@@ -25,9 +25,11 @@ verified: 2026-12-19T18:05:17Z
 - `gap_ms` = 3000, целое 0–10000 — тишина до и после речи;
 - `tts_url` = `http://127.0.0.1:8738` — адрес [TTS сервиса](tts-service.md), `http://хост:порт`, читается при старте;
 - `voice` = `supertonic-3`, `speaker` = 3 (целое ≥ 0), `lang` = `ru`, `speed` = 1.7 (0.5–4.0) — голос озвучки,
-  `speech_voice` собирает их в `SpeechVoice`; значения по умолчанию — голос `supertonic-3`, который скачивает
-  [install.sh client](../install/install-script.md#роль-client); первый запуск переносит голос [персоны
-  claude-tts](../integrations/claude-code-tts.md);
+  `speech_voice` собирает их в `SpeechVoice`; `voice` по умолчанию — только когда в файле его нет: [install.sh
+  client](../install/install-script.md#роль-client) вписывает id скачанного голоса (например
+  `sherpa-onnx-supertonic-3-tts-int8-2026-05-11`), первый запуск плеера без голоса в файле переносит голос [персоны
+  claude-tts](../integrations/claude-code-tts.md); `import_voice` пишет переданные значения, только если `voice` в файле
+  нет;
 - `servers` = `["http://127.0.0.1:8737"]` — адреса серверов сообщений, каждый `http://хост:порт`, список может быть
   пуст; плеер передаёт их [источнику серверов](server-feed.md) при старте и в `apply_prefs`;
 - `text_cache_count` = 500 и `text_cache_days` = 30, `audio_cache_count` = 200 и `audio_cache_days` = 7 — сколько

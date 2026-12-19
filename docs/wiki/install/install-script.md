@@ -1,13 +1,14 @@
 ---
 type: Install
 title: "Установка и обновление: install.sh"
-description: "install.sh: роли server и client, шаги каждой, запуск из канала, повторный запуск"
+description: "install.sh: роли server (Linux) и client (Linux и macOS), шаги каждой, запуск из канала, повторный запуск"
 sources:
   - resource: ../../../install.sh
   - resource: ../../../tests/test_install_server.py
   - resource: ../../../tests/test_install_client.py
   - resource: ../../../tests/install_scripts.py
-verified: 2026-12-19T18:04:26Z
+  - resource: ../../../tts/compose.macos.yaml
+verified: 2026-12-19T18:17:23Z
 ---
 
 # Установка и обновление: install.sh
@@ -22,8 +23,9 @@ verified: 2026-12-19T18:04:26Z
 - `client` — плеер и TTS сервис, см. [«Роль client»](#роль-client).
 
 Без роли — ошибка (выход 1) с подсказкой ролей, ничего не делается: роли по умолчанию нет. Другой аргумент без `--` —
-ошибка. Только Linux: на другой ОС — ошибка. Нет `docker` или `systemctl` в PATH — ошибка до первого шага любой из
-названных ролей, ничего не записано; скрипт их не ставит.
+ошибка. Роль `client` — Linux и macOS, роль `server` — только Linux (её сервис ставится в systemd): `server` на macOS и
+любая роль на другой ОС — ошибка до первого шага. Нет `docker` в PATH (на Linux — и `systemctl`) — ошибка до первого
+шага любой из названных ролей, ничего не записано; скрипт их не ставит.
 
 ## Флаги
 
@@ -35,14 +37,15 @@ verified: 2026-12-19T18:04:26Z
 
 `curl -fsSL https://raw.githubusercontent.com/lav45/TTSReader/master/install.sh | bash -s -- [--dir <каталог>] <роль>…`.
 Роль проверяется до клона. Если у скрипта нет файла, он клонирует `https://github.com/lav45/TTSReader.git` в каталог
-`--dir` (при отсутствии git ставит его через apt-get) или, если там уже клон, делает `git pull --ff-only`. Затем
-запускает `install.sh` из клона с теми же аргументами. Непустой каталог, не являющийся клоном, — ошибка.
+`--dir` (при отсутствии git на Linux ставит его через apt-get, на macOS просит `xcode-select --install`) или, если там
+уже клон, делает `git pull --ff-only`. Затем запускает `install.sh` из клона с теми же аргументами. Непустой каталог, не
+являющийся клоном, — ошибка.
 
 ## Контейнер сервисом systemd
 
-Обе роли ставят свой контейнер одинаково (`make_env`, `install_unit`): `.env` каталога из `.env.example`, только если
-файла нет; образ из текущего кода клона (`systemd/<имя>-service build`, то есть `docker compose build`); ссылка
-`~/.local/bin/<имя>-service` на `systemd/<имя>-service` (её зовёт юнит); `systemctl --user link` юнита
+На Linux обе роли ставят свой контейнер одинаково (`make_env`, `install_unit`): `.env` каталога из `.env.example`,
+только если файла нет; образ из текущего кода клона (`systemd/<имя>-service build`, то есть `docker compose build`);
+ссылка `~/.local/bin/<имя>-service` на `systemd/<имя>-service` (её зовёт юнит); `systemctl --user link` юнита
 `systemd/<имя>.service`, `enable` и `restart`: запущенный сервис перезапускается на новом образе, остановленный —
 запускается.
 
@@ -68,30 +71,44 @@ Transcript Claude Code сервер читает через том compose (см
 
 ## Роль client
 
-1. Системные пакеты через apt: `python3-gi`, `gir1.2-gtk-3.0`, `gir1.2-gstreamer-1.0`, `gir1.2-gst-plugins-base-1.0`,
-   `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`, `pulseaudio-utils` (`pactl` для
-   [диктовки](../modules/dictation.md)), `curl` (запрос каталога голосов), плюс необязательный `gir1.2-xapp-1.0` (значок
-   трея XApp; без него — Gtk.StatusIcon), если он есть в репозитории. Ставятся только недостающие (`dpkg -s`), через
-   `sudo apt-get install -y`. Без apt-get скрипт лишь называет нужные пакеты.
-2. Python 3.10+ с PyGObject, GTK 3 и GStreamer (`/usr/bin/python3`, затем `python3` из PATH). Его путь пишется в
-   `.python` в корне клона; его читает `bin/tts-player`. Не нашёлся — ошибка.
+1. Системные пакеты. Linux, через apt: `python3-gi`, `gir1.2-gtk-3.0`, `gir1.2-gstreamer-1.0`,
+   `gir1.2-gst-plugins-base-1.0`, `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`, `pulseaudio-utils` (`pactl`
+   для [диктовки](../modules/dictation.md)), `curl` (запрос каталога голосов), плюс необязательный `gir1.2-xapp-1.0`
+   (значок трея XApp; без него — Gtk.StatusIcon), если он есть в репозитории. Ставятся только недостающие (`dpkg -s`),
+   через `sudo apt-get install -y`. Без apt-get скрипт лишь называет нужные пакеты. macOS, через Homebrew: `pygobject3`,
+   `gtk+3`, `gstreamer`, `adwaita-icon-theme` — недостающие (`brew list --formula`) через `brew install`; без Homebrew —
+   ошибка.
+2. Python 3.10+ с PyGObject, GTK 3 и GStreamer (Linux — `/usr/bin/python3`; macOS — `python3` и `python3.N` из
+   `brew --prefix`, под один из них собран pygobject3; затем `python3` из PATH). Его путь пишется в `.python` в корне
+   клона; его читает `bin/tts-player`. Не нашёлся — ошибка.
 3. `tts/.env` из `tts/.env.example`, если его нет. Папка голосов создаётся: `TTS_VOICES_DIR` из `tts/.env`, без ключа —
    `${XDG_DATA_HOME:-~/.local/share}/tts/voices`, как в `volumes` `tts/compose.yaml`.
-4. Образ и сервис `tts-service` (`tts/`, [TTS сервис](../modules/tts-service.md)), см. выше.
-5. Первый голос. В папке есть голос (подпапка с `tts.json` и `voice.bin`) — пропуск. Иначе скрипт просит у TTS сервиса
-   (`TTS_SERVICE_HOST`, `TTS_SERVICE_PORT` из `tts/.env`, без ключа — `127.0.0.1`, `8738`) `GET /voices/catalog` (curl
-   повторяет запрос до 30 с, пока поднимается контейнер), берёт первый id, в котором есть `supertonic-3`, и скачивает
-   его `POST /voices/<id>` (~130 МБ, до 600 с). Сервис не ответил, в каталоге нет `supertonic-3` или скачивание не
-   удалось — установка идёт дальше со строкой «ВНИМАНИЕ: голос не скачан (<причина>)…»: голос скачивается в один щелчок
-   в плеере — настройки, «Голоса в каталоге», «Скачать» ([окно](../modules/window-and-view.md)).
+4. Образ и сервис `tts-service` (`tts/`, [TTS сервис](../modules/tts-service.md)): на Linux — сервис systemd, см. выше;
+   на macOS systemd нет — образ из текущего кода (`tts/systemd/tts-service-service build`), затем
+   `docker compose -f compose.yaml -f compose.macos.yaml up -d` в `tts/`: `compose.macos.yaml` даёт контейнеру
+   `restart: unless-stopped`, его поднимает Docker Desktop; `up -d` пересоздаёт контейнер на новом образе. Ссылки
+   `tts-service-service` на macOS нет.
+5. Голос. В папке есть голос (подпапка с `tts.json` и `voice.bin`; с `supertonic-3` в имени — первой) — он, без
+   скачивания. Иначе скрипт просит у TTS сервиса (`TTS_SERVICE_HOST`, `TTS_SERVICE_PORT` из `tts/.env`, без ключа —
+   `127.0.0.1`, `8738`) `GET /voices/catalog` (curl повторяет запрос до 30 с, пока поднимается контейнер), берёт первый
+   id, в котором есть `supertonic-3`, и скачивает его `POST /voices/<id>` (~130 МБ; curl ждёт до 660 с — дольше 600 с
+   сервис сам не качает). Сервис не ответил, в каталоге нет `supertonic-3` или скачивание не удалось — установка идёт
+   дальше со строкой «ВНИМАНИЕ: голос не скачан (<причина>)…»: голос скачивается в один щелчок в плеере — настройки,
+   «Голоса в каталоге», «Скачать» ([окно](../modules/window-and-view.md)). Голос, который есть или скачан, — id его
+   папки (у скачанного — id каталога, например `sherpa-onnx-supertonic-3-tts-int8-2026-05-11`) — вписывается в `voice`
+   [настроек плеера](../modules/settings-and-runtime.md) (`PlayerSettings.import_voice`), только если `voice` там ещё
+   нет: выбор пользователя остаётся; строка «голос плеера: <голос>».
 6. Ссылка `~/.local/bin/tts-player` на `bin/tts-player`. Ссылка `~/.local/bin/tts-player-hook`, ведущая в этот клон,
    убирается: скрипта прежнего хука в клоне нет.
 7. Хуки прежнего плеера: `tts_player.claude_settings --remove` убирает из `~/.claude/settings.json` хуки
-   `tts-player-hook`; чужие хуки и хуки `claude-code-hook` остаются.
-8. Запущенный плеер (держит блокировку экземпляра в `$XDG_RUNTIME_DIR`) останавливается и стартует снова как
-   `tts-player --tray` с журналом в `player.log`; не запущен — скрипт называет команду запуска.
+   `tts-player-hook`; чужие хуки и хуки `claude-code-hook` остаются. Демон прежней установки claude-tts: если
+   `claude-tts` есть в PATH и процесс из `~/.claude-tts/daemon.pid` жив — `claude-tts daemon stop` и одна строка
+   (остановлен или не остановился); файлы `~/.claude-tts` не трогаются.
+8. Запущенный плеер (держит блокировку экземпляра в каталоге сеанса: `$XDG_RUNTIME_DIR`, на macOS `$TMPDIR`)
+   останавливается и стартует снова как `tts-player --tray` с журналом в `player.log`; не запущен — скрипт называет
+   команду запуска.
 
-claude-tts, его демон и форк роль не ставит и не зовёт.
+claude-tts и форк роль не ставит и не зовёт; демон только останавливает (шаг 7).
 
 ## Повторный запуск
 
@@ -106,5 +123,6 @@ claude-tts, его демон и форк роль не ставит и не з�
 пишут вызовы в `calls.log`, окружение — только HOME, PATH и `STUB_CALLS`, без `XDG_RUNTIME_DIR` запущенный плеер не
 виден). Заглушки: `docker`, `systemctl` (`STUB_UNIT_MISSING=1` — юнит не установлен), у клиента ещё `dpkg` (пакета нет),
 `apt-cache`, `apt-get`, `sudo` (исполняет команду), `curl` (каталог с `supertonic` и `supertonic-3`; `STUB_CURL_FAIL=1`
-— сервис не отвечает) и `uv`, `claude-tts`, `claude-tts-install` — их вызовов быть не должно; `uname` для другой ОС.
-Python с PyGObject ищется настоящий.
+— сервис не отвечает), `uv`, `claude-tts`, `claude-tts-install` (их вызовов быть не должно, кроме
+`claude-tts daemon stop` при живом pid в `~/.claude-tts/daemon.pid`); macOS — `uname` отвечает `Darwin`, `brew` (формулы
+нет, `--prefix` без python3). Python с PyGObject ищется настоящий.

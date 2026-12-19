@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# install.sh — установка и обновление TTS Player по ролям, только Linux (сервисы ставятся в systemd).
+# install.sh — установка и обновление TTS Player по ролям: client — Linux (apt) и macOS (Homebrew), server — только
+# Linux (сервис ставится в systemd).
 #
 # Запуск из клона репозитория: ./install.sh <роль>… — роли server и client, можно обе: ./install.sh server client.
 # Без роли — ошибка с подсказкой ролей.
@@ -10,7 +11,7 @@
 # Тогда скрипт клонирует репозиторий в --dir (по умолчанию ~/.local/share/tts-player) или
 # обновляет уже клонированный (git pull --ff-only) и запускает install.sh из клона.
 # Повторный запуск — обновление: каждый шаг сначала смотрит, сделан ли он.
-# Нет docker или systemctl — ошибка до первого шага любой роли.
+# Нет docker (на Linux — и systemctl), роль server на macOS — ошибка до первого шага любой роли.
 #
 # Роль server — сервер сообщений на этой машине:
 #  s1. server/.env из server/.env.example, если его нет;
@@ -22,15 +23,17 @@
 #  s6. плагин OpenCode: ссылка ~/.config/opencode/plugins/tts-player.
 #
 # Роль client — плеер и TTS сервис на этой машине:
-#  c1. системные пакеты (apt): GTK 3, GStreamer, PyGObject, pactl, curl;
+#  c1. системные пакеты: Linux (apt) — GTK 3, GStreamer, PyGObject, pactl, curl; macOS (brew) — pygobject3, gtk+3,
+#      gstreamer, adwaita-icon-theme;
 #  c2. Python с PyGObject — его путь пишется в .python репозитория (читает bin/tts-player);
 #  c3. tts/.env из tts/.env.example, если его нет; папка голосов (TTS_VOICES_DIR из tts/.env, без него
 #      ~/.local/share/tts/voices);
-#  c4. образ TTS сервиса, ссылка ~/.local/bin/tts-service-service и сервис systemd tts-service (как s3–s4);
+#  c4. образ TTS сервиса; Linux — ссылка ~/.local/bin/tts-service-service и сервис systemd tts-service (как s3–s4);
+#      macOS — контейнер под Docker Desktop: docker compose up -d с tts/compose.macos.yaml (restart: unless-stopped);
 #  c5. голосов в папке нет — supertonic-3 скачивается через каталог TTS сервиса; сервис не ответил — подсказка скачать
-#      голос в настройках плеера;
+#      голос в настройках плеера; голос — в настройки плеера, если там его ещё нет;
 #  c6. ссылка ~/.local/bin/tts-player; хуки прежнего плеера (tts-player-hook) убираются из ~/.claude/settings.json,
-#      их ссылка — из ~/.local/bin;
+#      их ссылка — из ~/.local/bin; запущенный демон claude-tts прежней установки останавливается;
 #  c7. запущенный плеер перезапускается — с новым кодом.
 #
 # Сбой шага — сообщение и выход 1; сделанные шаги остаются, повторный запуск их пропустит.
@@ -40,6 +43,7 @@ set -euo pipefail
 APT_PACKAGES=(python3-gi gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good pulseaudio-utils curl)
 APT_OPTIONAL=(gir1.2-xapp-1.0)  # значок трея XApp; без него — Gtk.StatusIcon
+BREW_PACKAGES=(pygobject3 gtk+3 gstreamer adwaita-icon-theme)
 
 REPO_URL="https://github.com/lav45/TTSReader.git"
 DEFAULT_DIR="$HOME/.local/share/tts-player"
@@ -74,13 +78,20 @@ done
         "или обе — ./install.sh server client"
 
 OS="$(uname -s)"
-[ "$OS" = Linux ] || fail "ОС $OS не поддерживается: только Linux — сервер и TTS сервис ставятся в systemd"
+case "$OS" in
+    Linux | Darwin) ;;
+    *) fail "ОС $OS не поддерживается: только Linux и macOS" ;;
+esac
+[ "$OS" = Linux ] || [ "$SERVER" = 0 ] || fail "роль server — только Linux: сервис сервера ставится в systemd"
 
 # Скрипт пришёл из канала (curl … | bash): файла у него нет, BASH_SOURCE пуст. Тогда — клон
 # репозитория и его install.sh; stdin клону — терминал, а не остаток скрипта в канале.
 bootstrap() {
     local dir="${TARGET_DIR:-$DEFAULT_DIR}"
     if ! command -v git > /dev/null; then
+        if [ "$OS" = Darwin ]; then
+            fail "нет git: выполните xcode-select --install и запустите снова"
+        fi
         command -v apt-get > /dev/null || fail "нет git: поставьте его и запустите снова"
         step "git"
         sudo apt-get install -y git < /dev/tty
@@ -128,11 +139,35 @@ install_linux_packages() {
     sudo apt-get install -y "${missing[@]}"
 }
 
+install_macos_packages() {
+    command -v brew > /dev/null || fail "нет Homebrew: поставьте его по https://brew.sh и запустите снова"
+    local missing=() package
+    for package in "${BREW_PACKAGES[@]}"; do
+        brew list --formula "$package" > /dev/null 2>&1 || missing+=("$package")
+    done
+    if [ "${#missing[@]}" -eq 0 ]; then
+        echo "пакеты уже стоят"
+        return 0
+    fi
+    echo "ставлю: ${missing[*]}"
+    brew install "${missing[@]}"
+}
+
 # Python 3.10+ (код плеера пишет типы как `str | None`), в котором есть PyGObject с GTK 3 и
-# GStreamer: apt ставит его для системного python3.
+# GStreamer: apt ставит его для системного python3, brew — для своего python3.N, под который
+# собран pygobject3 (он может не совпадать с python3 brew по умолчанию).
 find_python() {
-    local python
-    for python in /usr/bin/python3 "$(command -v python3 || true)"; do
+    local candidates=() python
+    if [ "$OS" = Darwin ]; then
+        candidates+=("$(brew --prefix)/bin/python3")
+        for python in "$(brew --prefix)"/bin/python3.[0-9]*; do
+            [[ "$python" == *-config ]] || candidates+=("$python")
+        done
+    else
+        candidates+=(/usr/bin/python3)
+    fi
+    candidates+=("$(command -v python3 || true)")
+    for python in "${candidates[@]}"; do
         [ -n "$python" ] && [ -x "$python" ] || continue
         if "$python" -c 'import sys; assert sys.version_info >= (3, 10)
 import gi; gi.require_version("Gtk", "3.0"); gi.require_version("Gst", "1.0")
@@ -203,22 +238,30 @@ voices_dir() {
     printf '%s\n' "${dir:-${XDG_DATA_HOME:-$HOME/.local/share}/tts/voices}"
 }
 
-# В папке $1 есть голос: подпапка с tts.json и voice.bin (так голос опознаёт TTS сервис).
-has_voice() {
-    local voice
+# id голоса, который уже есть в папке $1: подпапка с tts.json и voice.bin (так голос опознаёт TTS сервис), с
+# supertonic-3 в имени — первой; голоса нет — пусто.
+present_voice() {
+    local voice found=""
     for voice in "$1"/*/; do
-        [ -f "$voice/tts.json" ] && [ -f "$voice/voice.bin" ] && return 0
+        [ -f "$voice/tts.json" ] && [ -f "$voice/voice.bin" ] || continue
+        voice="$(basename "$voice")"
+        case "$voice" in
+            *supertonic-3*) printf '%s\n' "$voice"; return 0 ;;
+        esac
+        [ -n "$found" ] || found="$voice"
     done
-    return 1
+    [ -z "$found" ] || printf '%s\n' "$found"
 }
 
-# Голоса нет — скачать supertonic-3 через каталог TTS сервиса по адресу $2 (запущенный сервис отвечает не сразу:
-# curl повторяет запрос до 30 с). Сервис не ответил или скачивание не удалось — установка идёт дальше, голос скачивается
-# в настройках плеера.
+# Голос для плеера — в VOICE_ID. Голос уже есть в папке $1 — он; иначе supertonic-3 скачивается через каталог TTS
+# сервиса по адресу $2 (запущенный сервис отвечает не сразу: curl повторяет запрос до 30 с). Сервис не ответил или
+# скачивание не удалось — VOICE_ID пуст, установка идёт дальше, голос скачивается в настройках плеера.
+VOICE_ID=""
 install_first_voice() {
     local voices="$1" url="$2" catalog id
-    if has_voice "$voices"; then
-        echo "голос уже есть в $voices"
+    VOICE_ID="$(present_voice "$voices")"
+    if [ -n "$VOICE_ID" ]; then
+        echo "голос $VOICE_ID уже есть в $voices"
         return 0
     fi
     if ! catalog="$(curl -fsS --retry 30 --retry-connrefused --retry-delay 1 "$url/voices/catalog")"; then
@@ -232,12 +275,35 @@ print(next((voice["id"] for voice in json.load(sys.stdin) if "supertonic-3" in v
         return 0
     fi
     echo "скачиваю $id (~130 МБ)"
-    # 600 с — дольше сервис сам не качает голос (DOWNLOAD_DEADLINE клиента TTS сервиса)
-    if ! curl -fsS -X POST --max-time 600 "$url/voices/$id" > /dev/null; then
+    # дольше 600 с сервис сам не качает голос (DOWNLOAD_DEADLINE клиента TTS сервиса): запрос ждёт с запасом
+    if ! curl -fsS -X POST --max-time 660 "$url/voices/$id" > /dev/null; then
         voice_hint "TTS сервис не скачал $id"
         return 0
     fi
+    VOICE_ID="$id"
     echo "голос $id — в $voices"
+}
+
+# Голос $1 — в настройки плеера, если голоса там ещё нет (выбор пользователя остаётся); печатает голос настроек.
+player_voice() {
+    PYTHONPATH="$REPO" "$PYTHON" -c 'import os, sys
+from tts_player.player_settings import PlayerSettings
+settings = PlayerSettings(PlayerSettings.default_path(os.environ))
+settings.import_voice({"voice": sys.argv[1]})
+print("голос плеера:", settings.load().voice)' "$1"
+}
+
+# Демон прежней установки claude-tts (его pid — в ~/.claude-tts/daemon.pid) жив — остановить: плеер его больше не зовёт.
+# Файлы ~/.claude-tts не трогаются.
+stop_claude_tts_daemon() {
+    local pid_file="$HOME/.claude-tts/daemon.pid"
+    command -v claude-tts > /dev/null || return 0
+    [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file")" 2> /dev/null || return 0
+    if claude-tts daemon stop < /dev/null > /dev/null 2>&1; then
+        echo "демон claude-tts остановлен: плеер его больше не зовёт"
+    else
+        echo "ВНИМАНИЕ: демон claude-tts не остановился (claude-tts daemon stop)"
+    fi
 }
 
 voice_hint() {
@@ -269,6 +335,17 @@ install_unit() {
     systemctl --user link "$dir/systemd/$name.service"
     systemctl --user enable "$name.service"
     systemctl --user restart "$name.service"
+}
+
+# macOS: systemd нет — контейнер TTS сервиса держит Docker Desktop: образ из текущего кода клона, затем
+# docker compose up -d с tts/compose.macos.yaml (restart: unless-stopped — поднимается вместе с Docker Desktop); up -d
+# пересоздаёт контейнер на новом образе.
+install_compose_service() {
+    step "Образ tts-service"
+    "$REPO/tts/systemd/tts-service-service" build
+
+    step "Контейнер tts-service под Docker Desktop"
+    (cd "$REPO/tts" && docker compose -f compose.yaml -f compose.macos.yaml up -d)
 }
 
 # Роль server. Хуки пишет системный python3: модулям tts_player хватает стандартной библиотеки.
@@ -306,7 +383,7 @@ install_server() {
 # Роль client: плеер на этой машине.
 install_client() {
     step "Системные пакеты"
-    install_linux_packages
+    if [ "$OS" = Darwin ]; then install_macos_packages; else install_linux_packages; fi
 
     step "Python с PyGObject"
     PYTHON="$(find_python)" || fail "не нашёл python3 3.10+ с PyGObject, GTK 3 и GStreamer (import gi не прошёл)"
@@ -322,10 +399,11 @@ install_client() {
     mkdir -p "$voices"
     echo "$voices"
 
-    install_unit "$REPO/tts" tts-service
+    if [ "$OS" = Darwin ]; then install_compose_service; else install_unit "$REPO/tts" tts-service; fi
 
     step "Голос"
     install_first_voice "$voices" "$(tts_service_url "$REPO/tts/.env")"
+    [ -z "$VOICE_ID" ] || player_voice "$VOICE_ID"
 
     step "Ссылки в $BIN_DIR"
     mkdir -p "$BIN_DIR"
@@ -338,8 +416,9 @@ install_client() {
         echo "$old_hook убран"
     fi
 
-    step "Прежние хуки плеера"
+    step "Прежние хуки плеера и демон claude-tts"
     player_module tts_player.claude_settings --remove
+    stop_claude_tts_daemon
 
     step "Перезапуск запущенного плеера"
     local pid
@@ -356,9 +435,10 @@ install_client() {
     printf '\nГотово. Плеер берёт сессии с серверов из своих настроек, синтез — у TTS сервиса tts-service.\n'
 }
 
-# Обе роли ставят контейнер сервисом systemd: проверка — до первого шага любой роли, чтобы не ставить роль наполовину.
+# Обе роли ставят контейнер: на Linux — сервисом systemd, на macOS (только client) — под Docker Desktop. Проверка — до
+# первого шага любой роли, чтобы не ставить роль наполовину.
 command -v docker > /dev/null || fail "нет docker — поставьте Docker с плагином compose и запустите снова"
-command -v systemctl > /dev/null || fail "нет systemctl — сервисы ставятся в systemd"
+[ "$OS" = Darwin ] || command -v systemctl > /dev/null || fail "нет systemctl — сервисы ставятся в systemd"
 
 [ "$SERVER" = 0 ] || install_server
 [ "$CLIENT" = 0 ] || install_client

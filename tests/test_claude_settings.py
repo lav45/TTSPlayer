@@ -1,4 +1,5 @@
-"""Хуки плеера в settings.json Claude Code: прежние записи озвучки заменяются, чужие остаются."""
+"""Хуки claude-code-hook в settings.json Claude Code: прежние записи озвучки заменяются, чужие остаются; хуки прежнего
+плеера (tts-player-hook) убираются."""
 import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
 import io
 import json
@@ -9,7 +10,8 @@ from unittest import mock
 
 from tts_player.claude_settings import EVENTS, install_hooks, main, remove_hooks
 
-HOOK = "/home/u/.local/bin/tts-player-hook"
+HOOK = "/home/u/clone/bin/claude-code-hook"
+OLD_HOOK = "/home/u/.local/bin/tts-player-hook"  # хук прежнего плеера: только уборка
 
 
 def commands(settings: dict, event: str) -> list[str]:
@@ -74,13 +76,13 @@ class RemoveHooksTest(unittest.TestCase):
             "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "rtk hook claude"}]}],
             "Stop": [{"matcher": "*", "hooks": [{"type": "command", "command": "notify-send done"}]}],
         }}
-        result = remove_hooks(install_hooks(settings, HOOK))
+        result = remove_hooks(install_hooks(settings, HOOK), "claude-code-hook")
         self.assertEqual(settings, result)
 
-    def test_player_hook_shared_with_foreign_one_goes_alone(self) -> None:
+    def test_old_player_hook_shared_with_foreign_one_goes_alone(self) -> None:
         settings = {"hooks": {"Stop": [{"matcher": "*", "hooks": [
             {"type": "command", "command": "notify-send done"},
-            {"type": "command", "command": f"{HOOK} stop"}]}]}}
+            {"type": "command", "command": f"{OLD_HOOK} stop"}]}]}}
         self.assertEqual(["notify-send done"], commands(remove_hooks(settings), "Stop"))
 
     def test_settings_without_player_hooks_do_not_change(self) -> None:
@@ -90,37 +92,30 @@ class RemoveHooksTest(unittest.TestCase):
         self.assertEqual({"model": "opus"}, remove_hooks({"model": "opus"}))
 
 
-SERVER_HOOK = "/home/u/clone/bin/claude-code-hook"
-
-
 class ServerHookTest(unittest.TestCase):
-    """Роль server: те же шесть событий, команда хука — claude-code-hook."""
+    """Хуки прежнего плеера и прежнего пути claude-code-hook заменяются, удаление по имени."""
 
-    def test_every_event_gets_server_hook_and_no_player_hook_stays(self) -> None:
-        settings = install_hooks({}, HOOK)
-        result = install_hooks(settings, SERVER_HOOK)
+    def test_every_event_gets_server_hook_and_no_old_player_hook_stays(self) -> None:
+        settings = install_hooks({}, OLD_HOOK)
+        result = install_hooks(settings, HOOK)
         for event, (argument, *_rest) in EVENTS.items():
-            self.assertEqual([f"{SERVER_HOOK} {argument}"], commands(result, event), event)
+            self.assertEqual([f"{HOOK} {argument}"], commands(result, event), event)
 
     def test_previous_server_hook_from_other_path_is_replaced(self) -> None:
         old = install_hooks({}, "/old/clone/bin/claude-code-hook")
-        self.assertEqual(install_hooks({}, SERVER_HOOK), install_hooks(old, SERVER_HOOK))
+        self.assertEqual(install_hooks({}, HOOK), install_hooks(old, HOOK))
 
-    def test_second_install_changes_nothing(self) -> None:
-        once = install_hooks({}, SERVER_HOOK)
-        self.assertEqual(once, install_hooks(once, SERVER_HOOK))
-
-    def test_remove_by_name_leaves_player_and_foreign_hooks(self) -> None:
+    def test_remove_by_name_leaves_old_player_and_foreign_hooks(self) -> None:
         settings = {"hooks": {"Stop": [{"matcher": "*", "hooks": [
             {"type": "command", "command": "notify-send done"},
-            {"type": "command", "command": f"{SERVER_HOOK} stop"},
-            {"type": "command", "command": f"{HOOK} stop"}]}]}}
+            {"type": "command", "command": f"{HOOK} stop"},
+            {"type": "command", "command": f"{OLD_HOOK} stop"}]}]}}
         result = remove_hooks(settings, "claude-code-hook")
-        self.assertEqual(["notify-send done", f"{HOOK} stop"], commands(result, "Stop"))
-        self.assertEqual([f"{SERVER_HOOK} stop"], commands(remove_hooks(settings), "Stop")[1:2])
+        self.assertEqual(["notify-send done", f"{OLD_HOOK} stop"], commands(result, "Stop"))
+        self.assertEqual([f"{HOOK} stop"], commands(remove_hooks(settings), "Stop")[1:2])
 
     def test_remove_by_name_empties_event_it_owned(self) -> None:
-        self.assertEqual({"hooks": {}}, remove_hooks(install_hooks({}, SERVER_HOOK), "claude-code-hook"))
+        self.assertEqual({"hooks": {}}, remove_hooks(install_hooks({}, HOOK), "claude-code-hook"))
 
 
 class MainTest(unittest.TestCase):
@@ -168,11 +163,9 @@ class MainTest(unittest.TestCase):
         self.assertEqual("{broken", self.path.read_text())
         self.assertIn("не JSON", err)
 
-    def test_remove_writes_with_backup(self) -> None:
-        self.path.write_text(json.dumps({"заметка": "привет"}, ensure_ascii=False))
-        self.run_main(HOOK)
-        for backup in self.dir.glob("*.bak-*"):
-            backup.unlink()
+    def test_remove_old_player_hooks_writes_with_backup(self) -> None:
+        self.path.write_text(json.dumps({"заметка": "привет", "hooks": {"Stop": [{"matcher": "*", "hooks": [
+            {"type": "command", "command": f"{OLD_HOOK} stop"}]}]}}, ensure_ascii=False))
         code, out, _err = self.run_main("--remove")
         self.assertEqual(0, code)
         self.assertEqual({"заметка": "привет", "hooks": {}}, json.loads(self.path.read_text()))
@@ -183,14 +176,14 @@ class MainTest(unittest.TestCase):
         self.assertIn("нет", out)
 
     def test_remove_named_hook_through_command_line(self) -> None:
-        self.run_main(SERVER_HOOK)
+        self.run_main(HOOK)
         code, out, _err = self.run_main("--remove", "claude-code-hook")
         self.assertEqual(0, code)
         self.assertEqual({"hooks": {}}, json.loads(self.path.read_text()))
         self.assertIn("убраны", out)
 
     def test_remove_messages_name_the_removed_hook(self) -> None:
-        self.run_main(SERVER_HOOK)
+        self.run_main(HOOK)
         removed = self.run_main("--remove", "claude-code-hook")[1]
         absent = self.run_main("--remove", "claude-code-hook")[1]
         self.assertIn("хуки claude-code-hook убраны", removed)
@@ -202,7 +195,7 @@ class MainTest(unittest.TestCase):
         self.assertFalse(self.path.exists())
 
     def test_relative_hook_path_is_refused(self) -> None:
-        self.assertEqual(2, self.run_main("tts-player-hook")[0])
+        self.assertEqual(2, self.run_main("claude-code-hook")[0])
 
 
 if __name__ == "__main__":

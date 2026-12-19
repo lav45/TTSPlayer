@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# uninstall.sh — снимает роли, поставленные install.sh (только Linux).
+# uninstall.sh — снимает роли, поставленные install.sh: client — Linux и macOS, server — только Linux.
 #
 # Запуск из клона репозитория: ./uninstall.sh <роль>… [--purge] — роли server и client, можно обе. Без роли — ошибка с
 # подсказкой ролей.
@@ -11,9 +11,9 @@
 # С --purge — ещё server/.env и bin/.env хука. Данные сервера и образ Docker остаются.
 #
 # Роль client: хуки прежнего плеера (tts-player-hook) убираются из settings.json, запущенный плеер останавливается,
-# сервис tts-service останавливается и снимается, убираются ссылки ~/.local/bin/tts-player, tts-service-service и
-# tts-player-hook (если ведут в этот клон) и файл .python клона. С --purge — ещё настройки плеера
-# ($XDG_CONFIG_HOME/tts-player, без него ~/.config/tts-player), его состояние ($XDG_STATE_HOME/tts-player, без него
+# сервис tts-service останавливается и снимается (macOS: контейнер под Docker Desktop — docker compose down),
+# убираются ссылки ~/.local/bin/tts-player, tts-service-service и tts-player-hook (если ведут в этот клон) и файл
+# .python клона. С --purge — ещё настройки плеера ($XDG_CONFIG_HOME/tts-player, без него ~/.config/tts-player), его состояние ($XDG_STATE_HOME/tts-player, без него
 # ~/.local/state/tts-player), озвучка ($XDG_CACHE_HOME/tts-player, без него ~/.cache/tts-player), каталоги сеанса
 # ($XDG_RUNTIME_DIR/tts-player, tts-player-opencode), папка голосов (TTS_VOICES_DIR из tts/.env, без него
 # ~/.local/share/tts/voices) и tts/.env. Образ Docker TTS сервиса остаётся.
@@ -42,9 +42,12 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+OS="$(uname -s)"
 [ "$SERVER" = 1 ] || [ "$CLIENT" = 1 ] ||
     fail "укажите роль: server (сервер, хуки Claude Code, плагин OpenCode), client (плеер и TTS сервис)" \
         "или обе — ./uninstall.sh server client"
+
+[ "$OS" = Linux ] || [ "$SERVER" = 0 ] || fail "роль server — только Linux: её сервис ставится в systemd"
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # Python, найденный install.sh; без файла — python3 из PATH (модулям хватает стандартной библиотеки).
@@ -168,7 +171,12 @@ uninstall_client() {
         echo "плеер не запущен"
     fi
 
-    remove_unit tts-service
+    if [ "$OS" = Darwin ]; then
+        step "Контейнер tts-service под Docker Desktop"
+        (cd "$REPO/tts" && docker compose -f compose.yaml -f compose.macos.yaml down)
+    else
+        remove_unit tts-service
+    fi
 
     step "Ссылки плеера"
     remove_link "$BIN_DIR/tts-player" "$REPO/bin/tts-player"

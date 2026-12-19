@@ -7,7 +7,7 @@ sources:
   - resource: ../../../tests/test_claude_code_hook.py
   - resource: ../../../tts_player/claude_settings.py
   - resource: ../../../tests/test_claude_settings.py
-verified: 2026-12-19T18:04:26Z
+verified: 2026-12-19T18:17:52Z
 ---
 
 # Хук claude-code-hook

@@ -1,8 +1,8 @@
 /**
  * Плагин OpenCode: ответы OpenCode уходят на сервер TTS по К2 (сессии и сообщения), как ответы Claude Code.
  *
- * Claude Code зовёт `bin/claude-code-hook stop|post-tool-use` на события хуков. У OpenCode таких хуков нет, зато есть поток
- * событий сервера: на каждое завершение шага (`session.step.ended`) здесь берётся текст ответа ассистента из
+ * Claude Code зовёт `bin/claude-code-hook stop|post-tool-use` на события хуков. У OpenCode таких хуков нет, зато есть
+ * поток событий сервера: на каждое завершение шага (`session.step.ended`) здесь берётся текст ответа ассистента из
  * `ctx.session.context` и уходит на сервер: POST /sessions/{id}/messages с kind "reply". Сервер может быть и на другой
  * машине: адрес задаёт переменная TTS_SERVER_URL (http://host:port), без неё — http://127.0.0.1:8737.
  *
@@ -44,7 +44,7 @@ const TABS_FILE = "tabs.json"
 const TABS_SEEN_FILE = "tabs-seen.json"
 const TABS_DEBOUNCE_MS = 50
 const TABS_RECHECK_MS = 1000
-const DEFAULT_MAX_CHARS = 10000
+const MAX_CHARS = 10000 // длиннее ответ обрезается: столько знаков одного ответа уходит на сервер
 const MARKER_TTL_SECONDS = 3 * 24 * 60 * 60
 const CONTEXT_ATTEMPTS = 10
 const CONTEXT_DELAY_MS = 100
@@ -89,12 +89,6 @@ interface PluginContext {
   event: {
     subscribe(options?: { signal?: AbortSignal }): AsyncIterable<PluginEvent>
   }
-}
-
-interface Voice {
-  speak: boolean
-  reason: string
-  maxChars: number
 }
 
 /** Каталог состояния TUI OpenCode: $XDG_STATE_HOME (~/.local/state) + opencode. */
@@ -206,32 +200,6 @@ function writeAtomic(dir: string, name: string, data: string): void {
   const tmp = join(dir, `.${name}.${randomBytes(4).toString("hex")}.tmp`)
   writeFileSync(tmp, data)
   renameSync(tmp, join(dir, name))
-}
-
-/**
- * Озвучивать ли и сколько знаков: ~/.claude-tts/config.json на этой машине; режим не queue или muted — речи нет, как у
- * хука. Файла нет (сервер на другой машине, claude-tts здесь не стоит) — говорим, предел по умолчанию. Голос плагин не
- * шлёт: его выбирает озвучка.
- */
-function readVoice(): Voice {
-  const silent = (reason: string): Voice => ({ speak: false, reason, maxChars: DEFAULT_MAX_CHARS })
-  let config: Record<string, any>
-  try {
-    config = JSON.parse(readFileSync(join(homedir(), ".claude-tts", "config.json"), "utf8"))
-  } catch (error) {
-    if ((error as { code?: string })?.code === "ENOENT") {
-      return { speak: true, reason: "", maxChars: DEFAULT_MAX_CHARS }
-    }
-    return silent(`config.json не читается: ${String(error)}`)
-  }
-  if (config?.mode !== "queue") return silent(`режим claude-tts ${config?.mode ?? "direct"}, сервер не участвует`)
-  if (config?.muted === true) return silent("озвучка выключена (muted)")
-  const persona = typeof config.active_persona === "string" ? config.active_persona : ""
-  const settings = persona && config.personas ? config.personas[persona] : undefined
-  const maxChars = typeof settings?.max_chars === "number" && settings.max_chars > 0
-    ? settings.max_chars
-    : DEFAULT_MAX_CHARS
-  return { speak: true, reason: "", maxChars }
 }
 
 /** Маркер «этот текст уже отправлен»: O_EXCL, побеждает один из двух экземпляров плагина. */
@@ -473,12 +441,7 @@ async function speakStep(
     return
   }
   if (message.summary === true) return
-  const voice = readVoice()
-  if (!voice.speak) {
-    log(`шаг ${messageID}: ${voice.reason}`)
-    return
-  }
-  const text = speakableText(messageText(message), voice.maxChars)
+  const text = speakableText(messageText(message), MAX_CHARS)
   if (!text) return
   enqueue(root, text, `step:${messageID}`)
 }

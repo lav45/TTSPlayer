@@ -11,7 +11,7 @@ sources:
   - resource: ../../../../server/tests/test_claude_code.py
   - resource: ../../../../server/tests/test_transcript.py
   - resource: ../../../../server/tests/fixtures
-verified: 2026-12-19T18:05:17Z
+verified: 2026-12-19T18:17:52Z
 ---
 
 # Сервер: приём хуков Claude Code К1
@@ -103,7 +103,7 @@ systemctl --user restart tts-server.service
 | `pre-tool-use` другого инструмента | ничего                                                                                                                                                                     |
 
 `questions_text` — «Вопрос? Варианты: А, Б.» для каждого вопроса подряд; правило и `wait_for_tool_use` перенесены из
-`tts_player/hook_command.py`.
+прежнего хука плеера без изменения правил.
 
 `is_typed(data, stopping, wait)` — текст ввёл человек, а не Claude Code (уведомление задачи, сообщение другой сессии или
 субагента, пробуждение `/loop`, продолжение после лимита). Признаки по порядку: поле `source` (`user` — ввод); запись

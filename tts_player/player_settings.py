@@ -45,7 +45,7 @@ class Prefs:
     pause_others: bool = True
     gap_ms: int = 3000
     tts_url: str = "http://127.0.0.1:8738"  # TTS сервис на хосте (tts/.env)
-    voice: str = "supertonic-3"  # голос, который скачивает install.sh client
+    voice: str = "supertonic-3"  # без голоса в файле; install.sh client вписывает id голоса, который скачал
     speaker: int = 3
     lang: str = "ru"
     speed: float = 1.7
@@ -138,7 +138,7 @@ class PlayerSettings:
         if "voice" in data or not persona:
             return
         prefs = replace(self.load(), **persona)
-        log.info("голос из персоны claude-tts перенесён в настройки плеера: %s", persona)
+        log.info("голос перенесён в настройки плеера: %s", persona)
         self.save(prefs)
 
     def save(self, prefs: Prefs) -> None:
