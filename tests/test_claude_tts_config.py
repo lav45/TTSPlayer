@@ -120,6 +120,21 @@ class PersonaVoiceTest(unittest.TestCase):
         self.assertEqual({}, self.voice_of({"voice_sherpa": "", "speaker_sherpa": -1,
                                             "speed": "fast"}))
 
+    def test_config_shaped_like_live_one_gives_only_speed(self) -> None:
+        """Как живой config.json: активная персона Piper (voice, speed 2.0, speed_method
+        playback), sherpa-голоса нет ни у персоны, ни в файле — берётся только скорость: у
+        Supertonic форк тоже синтезирует на 1.0 и ускоряет atempo, как TTS сервис."""
+        self.path.write_text(json.dumps({
+            "version": 2, "mode": "queue", "active_persona": "claude-prime", "muted": False,
+            "queue": {"max_depth": 20, "normalize_dbfs": -16},
+            "personas": {
+                "claude-prime": {"description": "d", "voice": "en_US-hfc_male-medium",
+                                 "speed": 2.0, "speed_method": "playback", "max_chars": 10000,
+                                 "ai_type": "claude"},
+                "claude-chill": {"voice": "en_US-hfc_male-medium", "speed": 1.5,
+                                 "speed_method": "length_scale"}}}), encoding="utf-8")
+        self.assertEqual({"speed": 2.0}, persona_voice(self.path))
+
     def test_missing_or_broken_config_gives_nothing(self) -> None:
         self.assertEqual({}, persona_voice(self.path))
         self.path.write_text("{не json", encoding="utf-8")

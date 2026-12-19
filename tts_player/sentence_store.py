@@ -1,6 +1,7 @@
-"""Каталог предложений плеера store/: WAV, присланные демоном через API (POST /sentence).
+"""Каталог предложений плеера store/: WAV, синтезированные TTS сервисом (Synthesizer) или
+присланные через API (POST /sentence).
 
-Имя файла — <recv_ns>_<task_id>_<имя WAV демона> (контракт (13)); recv_ns — time.time_ns() приёма,
+Имя файла — <recv_ns>_<task_id>_<имя WAV> (контракт (13)); recv_ns — time.time_ns() приёма,
 порядок имён совпадает с порядком приёма. Имя прежнего вида, без <task_id>_ (файл, сохранённый
 messages.json старой версии), читается с id "unknown".
 """
@@ -21,7 +22,7 @@ NAME_PATTERN = re.compile(
     r"tts_queue_(?P<session_id>.+)_(?P<token>[0-9a-f]+)_s(?P<index>\d+)\.wav$"
 )
 TASK_ID = re.compile(r"[0-9a-f]{1,64}|" + UNKNOWN_TASK)
-# имя WAV демона: tts_queue_<сессия>_<проход>_s<номер>.wav, без каталогов
+# имя WAV: tts_queue_<сессия>_<проход>_s<номер>.wav, без каталогов
 WAV_NAME = re.compile(r"tts_queue_[^/\\]+_[0-9a-f]+_s\d+\.wav")
 
 
@@ -43,7 +44,7 @@ def parse_sentence(path: Path) -> Sentence | None:
 class SentenceStore:
     """store/ принадлежит запущенному плееру: start() удаляет остатки прошлого запуска, кроме
     keep — файлов сообщений, сохранённых им при выходе (messages.json); put() кладёт
-    присланное предложение. put() зовут из потока сервера API: только запись файла."""
+    присланное предложение. put() зовут поток синтеза и поток сервера API: только запись файла."""
 
     def __init__(self, runtime_dir: Path) -> None:
         self._store = Path(runtime_dir) / APP_DIR / "store"
@@ -76,7 +77,7 @@ class SentenceStore:
         if not TASK_ID.fullmatch(task_id):
             raise ValueError(f"task не [0-9a-f]{{1,64}} и не {UNKNOWN_TASK}")
         if not WAV_NAME.fullmatch(name):
-            raise ValueError("name не имя WAV демона tts_queue_<сессия>_<проход>_s<номер>.wav")
+            raise ValueError("name не имя WAV tts_queue_<сессия>_<проход>_s<номер>.wav")
         self._store.mkdir(parents=True, exist_ok=True)
         target = self._store / f"{time.time_ns()}_{task_id}_{name}"
         part = self._store / f".{target.name}.{secrets.token_hex(4)}.part"

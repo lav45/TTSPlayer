@@ -3100,6 +3100,17 @@ class PlayerSentenceSplitTest(PlayerCase):
                                                 message.failed))
         self.assertEqual([A0], self.playback.played)
 
+    def test_leaving_message_with_failed_sentence_keeps_it_unheard(self) -> None:
+        """Клик по другой строке: начатое и завершённое со сбоем синтеза — не прослушано, как
+        и в конце сообщения."""
+        self.announce("aa")
+        self.split("aa", 2)
+        self.arrive(A0)
+        self.player._on_synthesis_failed("aa", 1, "нет связи")
+        self.announce("bb")
+        self.player.play_message(self.state().messages[1])
+        self.assertFalse(self.state().messages[0].heard)
+
     def test_failed_message_is_voiced_again_on_play(self) -> None:
         self.announce("aa")
         self.split("aa", 2)
@@ -3358,6 +3369,14 @@ class PlayerByPiecesTest(PlayerCase):
         self.finish()
         self.assertEqual(([a0, a2], "idle", False),
                          (self.playback.played, self.state().status, a.heard))
+
+    def test_leaving_track_with_failed_sentence_keeps_it_unheard(self) -> None:
+        a = self.hook("ha", "Один. Два.")
+        self.deliver(a, 0)
+        self.player._on_synthesis_failed(self.piece_task(a, 1), 0, "нет связи")
+        b = self.hook("hb", "Б.")
+        self.player.play_message(b)
+        self.assertEqual((True, False), (self.player._queue.is_complete(a), a.heard))
 
     def test_failed_message_is_voiced_again_from_first_sentence_on_play(self) -> None:
         a = self.hook("ha", "Один.")

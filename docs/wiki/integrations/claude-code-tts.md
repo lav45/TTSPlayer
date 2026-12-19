@@ -6,7 +6,7 @@ sources:
   - resource: ../../../tts_player/claude_tts_config.py
   - resource: ../../../tests/claude_tts_python.py
   - resource: ../../../tts_player/sink_command.py
-verified: 2026-12-19T14:53:11Z
+verified: 2026-12-19T15:02:51Z
 ---
 
 # Связь с claude-code-tts
@@ -41,8 +41,11 @@ claude-tts). `--remove` (uninstall.sh) убирает `player_command`, толь
 `persona_voice(path)` (`tts_player/claude_tts_config.py`) читает активную персону `config.json` для [настроек
 плеера](../modules/settings-and-runtime.md) (`PlayerSettings.import_voice`, зовёт `__main__`, путь —
 `--tts-config-dir`): `voice` ← `voice_sherpa` (непустая строка), `speaker` ← `speaker_sherpa` (целое ≥ 0; `-1` — «по
-умолчанию» claude-tts), `speed` ← `speed` (число). Чего нет или что не того вида — не входит; файла нет или он битый —
-пусто. Синтез плеер ведёт через [TTS сервис](../modules/tts-service.md), демон claude-tts ему не нужен.
+умолчанию» claude-tts), `speed` ← `speed` (число). Sherpa-голос задаёт только персона (общего ключа в `config.json`
+нет); у персоны Piper его нет — голос остаётся `supertonic-3` настроек, а скорость переносится: Supertonic форк
+синтезирует на 1.0 и ускоряет `atempo`, как TTS сервис, Piper — при проигрывании или `length_scale`, тот же темп. Чего
+нет или что не того вида — не входит; файла нет или он битый — пусто. Синтез плеер ведёт через [TTS
+сервис](../modules/tts-service.md), демон claude-tts ему не нужен.
 
 ## Интерпретатор claude-tts в тестах
 

@@ -765,10 +765,7 @@ class Player:
         if not self._queue.is_complete(current):
             return  # ждём предложение: статус playing, звук молчит
         log.info("ended %s %s", current.session_id, self._queue.task_of(current))
-        if current.failed:
-            log.info("не прослушано: синтез предложений %s сорвался", sorted(current.failed))
-        else:
-            self._queue.mark_heard(current)
+        self._mark_heard(current)
         if not self._starts_by_itself():
             self._stop_after(current)
             return
@@ -816,7 +813,16 @@ class Player:
         без звука (конец сообщения, пока звучал свой текст), не звучало."""
         self._halt()
         if self._queue.is_started(message) and self._queue.is_complete(message):
-            self._queue.mark_heard(message)
+            self._mark_heard(message)
+
+    def _mark_heard(self, message: Message) -> None:
+        """Завершённое сообщение дослушано (конец или уход с него): прослушано, если синтез ни
+        одного его предложения не сорвался; со сбоем — нет, его начало озвучит заново."""
+        if message.failed:
+            log.info("не прослушано %s: синтез предложений %s сорвался", message.session_id,
+                     sorted(message.failed))
+            return
+        self._queue.mark_heard(message)
 
     def _begin(self, message: Message, requested: bool) -> None:
         self._start(message, 0.0, requested)

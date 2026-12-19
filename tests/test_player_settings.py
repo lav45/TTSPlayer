@@ -285,6 +285,13 @@ class ImportVoiceTest(PlayerSettingsCase):
         self.settings.import_voice({"voice": "supertonic-2", "speaker": 5, "speed": 1.5})
         self.assertEqual(Prefs(7, voice="supertonic-2", speaker=5, speed=1.5), self.settings.load())
 
+    def test_persona_with_only_speed_keeps_supertonic_voice(self):
+        """Живая персона без sherpa-голоса: голос — supertonic-3 (его ставит установщик),
+        скорость — персоны."""
+        self.settings.import_voice({"speed": 2.0})
+        self.assertEqual(SpeechVoice("supertonic-3", 3, "ru", 2.0),
+                         self.settings.load().speech_voice)
+
     def test_saved_voice_is_not_replaced(self):
         self.settings.save(Prefs(voice="mine"))
         self.settings.import_voice({"voice": "supertonic-2"})

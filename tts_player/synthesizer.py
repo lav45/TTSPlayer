@@ -40,7 +40,9 @@ class Synthesizer:
     главном цикле GLib; после stop — нет.
 
     speak — синтез одного текста здесь же, в потоке вызывающего (свой текст): голос настроек,
-    нет его в сервисе — первый доступный (pick_voice)."""
+    нет его в сервисе — первый доступный (pick_voice). Список голосов (GET /voices) запоминается:
+    спрашивается заново после сбоя синтеза (голос удалён, сервис перезапущен) и когда голоса
+    настроек в запомненном списке нет (его могли скачать)."""
 
     def __init__(self, client: TtsClient, store: SentenceStore,
                  new_id: Callable[[], str] = lambda: secrets.token_hex(8)) -> None:
@@ -50,6 +52,8 @@ class Synthesizer:
         self._store = store
         self._new_id = new_id
         self._tasks: queue.SimpleQueue = queue.SimpleQueue()
+        self._voices: list[Voice] | None = None  # запомненный GET /voices; None — спросить
+        self._voices_lock = threading.Lock()  # speak зовут поток синтеза и поток своего текста
         self._thread: threading.Thread | None = None
         self._stopped = threading.Event()
 
@@ -63,9 +67,25 @@ class Synthesizer:
 
     def speak(self, text: str, voice: SpeechVoice) -> bytes:
         """WAV текста голосом voice (pick_voice); сбой — TtsError."""
-        chosen = pick_voice(self._client.voices(), voice)
-        return self._client.synthesize(text, chosen.voice, chosen.speaker, chosen.speed,
-                                       chosen.lang)
+        chosen = pick_voice(self._voice_list(voice.voice), voice)
+        try:
+            return self._client.synthesize(text, chosen.voice, chosen.speaker, chosen.speed,
+                                           chosen.lang)
+        except TtsError:
+            with self._voices_lock:
+                self._voices = None
+            raise
+
+    def _voice_list(self, wanted: str) -> list[Voice]:
+        """Запомненный список голосов; нет его или в нём нет wanted — спросить сервис."""
+        with self._voices_lock:
+            voices = self._voices
+        if voices is not None and any(v.id == wanted for v in voices):
+            return voices
+        voices = self._client.voices()
+        with self._voices_lock:
+            self._voices = voices
+        return voices
 
     def stop(self) -> None:
         """Выход плеера: поставленное не синтезируется, колбэков больше нет. Идущий запрос
@@ -91,6 +111,10 @@ class Synthesizer:
             sentence = self._store.put(self.speak(text, voice), task_id, name)
         except (TtsError, OSError, ValueError) as error:
             log.warning("предложение %d задачи %s не синтезировано: %s", index, task_id, error)
+            self._on_main(self.on_failed, task_id, index, str(error))
+            return
+        except Exception as error:  # noqa: BLE001 — неожиданное не останавливает очередь задач
+            log.exception("предложение %d задачи %s: сбой синтеза", index, task_id)
             self._on_main(self.on_failed, task_id, index, str(error))
             return
         self._on_main(self.on_sentence, sentence)

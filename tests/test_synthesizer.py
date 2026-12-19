@@ -32,12 +32,14 @@ class FakeClient:
 
     def __init__(self) -> None:
         self.voice_list = [Voice("supertonic-3", 10, ["ru", "en"])]
-        self.failures: dict[str, TtsError] = {}
+        self.failures: dict[str, Exception] = {}
         self.calls: list[tuple] = []
+        self.voice_requests = 0
         self.gate = threading.Event()
         self.gate.set()
 
     def voices(self) -> list[Voice]:
+        self.voice_requests += 1
         return self.voice_list
 
     def synthesize(self, text: str, voice: str, speaker: int, speed: float, lang: str) -> bytes:
@@ -116,6 +118,38 @@ class SynthesizerTest(SynthesizerCase):
         self.client.voice_list = [Voice("other", 2, ["en"])]
         self.synth.speak("Раз.", VOICE)
         self.assertEqual([("Раз.", "other", 0, 1.7, "en")], self.client.calls)
+
+    def test_unexpected_error_is_reported_and_queue_goes_on(self) -> None:
+        """Ошибка, которой синтез не ждёт (не TtsError), не роняет поток: предложение сорвалось,
+        следующая задача синтезируется."""
+        self.client.failures["Раз."] = RuntimeError("сломался разбор")
+        with self.assertLogs("tts_player.synthesizer", "ERROR"):
+            self.synth.put(["Раз."], VOICE, "S")
+            self.synth.put(["Два."], VOICE, "S")
+            self.run_until(lambda: self.sentences)
+        self.assertEqual([("aa", 0, "сломался разбор")], self.failures)
+        self.assertEqual(["bb"], [s.task_id for s in self.sentences])
+
+    def test_voice_list_is_asked_once_for_many_sentences(self) -> None:
+        self.synth.put(["Раз.", "Два.", "Три."], VOICE, "S")
+        self.run_until(lambda: len(self.sentences) == 3)
+        self.assertEqual(1, self.client.voice_requests)
+
+    def test_voice_list_is_asked_again_after_service_error(self) -> None:
+        self.synth.speak("Раз.", VOICE)
+        self.client.failures["Два."] = TtsError("404 голоса нет")
+        with self.assertRaises(TtsError):
+            self.synth.speak("Два.", VOICE)
+        self.synth.speak("Три.", VOICE)
+        self.assertEqual(2, self.client.voice_requests)
+
+    def test_voice_missing_from_cached_list_asks_again(self) -> None:
+        """Голос настроек появился в сервисе позже (скачан): список спрашивается заново."""
+        self.synth.speak("Раз.", VOICE)
+        self.client.voice_list = [*self.client.voice_list, Voice("new", 2, ["ru"])]
+        self.synth.speak("Два.", SpeechVoice("new", 1, "ru", 1.0))
+        self.assertEqual((2, ("Два.", "new", 1, 1.0, "ru")),
+                         (self.client.voice_requests, self.client.calls[-1]))
 
 
 class PickVoiceTest(unittest.TestCase):
