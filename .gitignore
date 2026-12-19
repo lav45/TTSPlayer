@@ -3,4 +3,5 @@ __pycache__/
 .claude/worktrees/
 .superpowers/
 server/.env
+tts/.env
 bin/.env

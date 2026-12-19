@@ -26,6 +26,8 @@ okf_version: "0.2.1"
 
 * [HTTP API плеера и клиент](modules/player-api.md) - Единственный вход плеера: ApiServer, клиент player_api и команда
   session.
+* [TTS сервис: голоса и синтез К5](modules/tts-service.md) - tts_service: папка голосов Supertonic, синтез предложения в
+  WAV со скоростью и громкостью, маршруты К5, окружение и запуск serve.
 * [Воспроизведение, пауза других плееров, медиакнопки](modules/playback.md) - Playback на GStreamer, простой вывода,
   MPRIS-пауза и захват медиакнопок.
 * [Диктовка и ворота звука](modules/dictation.md) - DictationWatch следит за записью через pactl, DictationGate

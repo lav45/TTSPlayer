@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Контейнер tts-service для unit systemd/tts-service.service; каталог проекта — на уровень выше скрипта.
+#   tts-service-service start — образа из compose.yaml нет — собрать; затем docker compose up на переднем плане
+#   tts-service-service stop  — docker compose down
+#   tts-service-service build — docker compose build: образ из текущего кода
+set -euo pipefail
+
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.."
+
+case "${1-}" in
+    start)
+        image=$(docker compose config --images)
+        docker image inspect "$image" > /dev/null 2>&1 || docker compose build
+        exec docker compose up --no-build
+        ;;
+    stop)
+        exec docker compose down
+        ;;
+    build)
+        exec docker compose build
+        ;;
+    *)
+        echo "usage: tts-service-service start|stop|build" >&2
+        exit 2
+        ;;
+esac

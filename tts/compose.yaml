@@ -1,0 +1,15 @@
+services:
+  tts-service:
+    build:
+      context: .
+      target: app
+    image: ${TTS_SERVICE_IMAGE:-tts-service:app}
+    environment:
+      TTS_SERVICE_HOST: 0.0.0.0
+      TTS_SERVICE_PORT: "8738"
+      TTS_SERVICE_VOICES: /voices
+    volumes:
+      # голоса Supertonic: подпапка с tts.json и voice.bin — голос; запись — скачивание и удаление голосов
+      - ${TTS_VOICES_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/tts/voices}:/voices
+    ports:
+      - "${TTS_SERVICE_HOST:-127.0.0.1}:${TTS_SERVICE_PORT:-8738}:8738"
