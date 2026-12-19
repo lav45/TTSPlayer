@@ -197,6 +197,10 @@
   сессий (отметки `end`, место в transcript) регистрируют у `Store` свою чистку — журнал и таблицы не растут бесконечно.
 - Decided by me: модуль плеера `server_api` берёт из ответа только известные поля и проверяет их типы, лишние пропускает
   — новый поле сервера не ломает старый плеер; на пустой странице оба указателя `null`, клиент хранит прежний.
+- Decided by me: стык «серверы → ядро плеера» (К7) добавлен в карту — ядро плеера сейчас получает данные только через
+  свой HTTP API (`ApiPlayer`); новый источник (`ServerFeed`: К3 + К6 по каждому серверу из настроек) заменяет его, и без
+  стыка клиент целиком не собрать; срез К5 переводит синтез ядра на TTS сервис, К7 — вход данных, настройки серверов и
+  хранения, `install.sh client` и удаление старого кода.
 - Decided by me: после текущего состояния сервер шлёт блок с одним `id: <эпоха>:<последний номер журнала>` без `data` —
   по стандарту SSE он двигает курсор, не создавая события; иначе после обрыва клиент получал бы старые
   `session.selected`, которые в состояние не входят, и плеер переключался бы на давно выбранную сессию (финальное ревью
@@ -366,6 +370,26 @@ POST   /voices/{id}               # скачать из каталога в па
 
 DELETE /voices/{id}               # удалить папку голоса
 → 204 | 404 нет такого голоса
+```
+
+### К7. Серверы → ядро плеера: источник сессий и сообщений
+
+```python
+class FeedPort(Protocol):          # что источник серверов зовёт у ядра плеера, в главном цикле GLib
+    def session_opened(self, server: str, session: SessionInfo) -> None
+    def session_closed(self, server: str, session_id: str) -> None
+    def session_selected(self, server: str, session_id: str) -> None
+    def messages_listed(self, server: str, session_id: str, items: list[MessageInfo], older_done: bool) -> None
+    def message_created(self, server: str, session_id: str, item: MessageInfo) -> None
+    def server_reset(self, server: str) -> None         # stream.reset: кэш этого сервера забыт
+
+class ServerFeed:                  # что ядро плеера зовёт у источника
+    def __init__(self, servers: list[str], port: FeedPort) -> None   # адреса из настроек плеера
+    def set_servers(self, servers: list[str]) -> None
+    def older(self, server: str, session_id: str) -> None            # следующая страница назад → messages_listed
+    def fetch_text(self, server: str, session_id: str, message_id: int,
+                   on_text: Callable[[str | None], None]) -> None    # None — сообщения нет (404) или нет связи
+    def stop(self) -> None
 ```
 
 ## TBD
