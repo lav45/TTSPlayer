@@ -84,6 +84,15 @@ class ApiTest(unittest.TestCase):
             self.assertEqual((RATE, RATE), (reader.getframerate(), reader.getnframes()))
         self.assertEqual([("Привет.", 3, "ru")], self.engine.requests)
 
+    def test_synthesize_does_not_report_other_folders_that_are_not_voices(self):
+        (self.folder / "empty").mkdir()
+        errors = io.StringIO()
+
+        with contextlib.redirect_stderr(errors):
+            status, _, _ = self.synthesize()
+
+        self.assertEqual((200, ""), (status, errors.getvalue()))
+
     def test_synthesize_applies_the_speed(self):
         status, _, body = self.synthesize(speed=2.0)
 

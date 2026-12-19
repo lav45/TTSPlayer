@@ -106,6 +106,15 @@ class SynthesizerTest(unittest.TestCase):
         self.synthesizer.synthesize(self.voice, "Привет.", 0, 1.0, "ru")
         self.assertEqual(2, len(self.engine.loads))
 
+    def test_no_frames_after_atempo_raise_synthesis_error(self):
+        # ffmpeg 7.1 из 100 отсчётов при atempo=4 не выдаёт ни одного и завершается с кодом 0
+        self.engine.samples = [0.1] * 100
+
+        with self.assertRaises(SynthesisError) as caught:
+            self.synthesizer.synthesize(self.voice, "Привет.", 0, 4.0, "ru")
+
+        self.assertIn("atempo", str(caught.exception))
+
     def test_no_samples_raise_synthesis_error(self):
         self.engine.samples = []
 

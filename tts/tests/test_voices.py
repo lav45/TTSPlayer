@@ -2,14 +2,11 @@ import contextlib
 import io
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from tests.voices import make_voice
-from tts_service.voices import Voices
-
-# Языки Supertonic в sherpa-onnx 2.0.4 (kSupertonicAvailableLangs без «na»)
-SUPERTONIC_LANGS = ["en", "ko", "ja", "ar", "bg", "cs", "da", "de", "el", "es", "et", "fi", "fr", "hi", "hr", "hu",
-                    "id", "it", "lt", "lv", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi"]
+from tts_service.voices import SUPERTONIC_LANGS, Voices, read_voice
 
 
 class VoicesTest(unittest.TestCase):
@@ -24,7 +21,8 @@ class VoicesTest(unittest.TestCase):
         [voice] = Voices(self.folder).list()
 
         self.assertEqual(("supertonic-3", self.folder / "supertonic-3", 7), (voice.id, voice.path, voice.speakers))
-        self.assertEqual(SUPERTONIC_LANGS, voice.langs)
+        self.assertEqual(list(SUPERTONIC_LANGS), voice.langs)
+        self.assertTrue({"ru", "en"} <= set(voice.langs), voice.langs)
 
     def test_folder_without_tts_json_or_voice_bin_is_skipped_with_a_line_in_stderr(self):
         make_voice(self.folder, "supertonic-3")
@@ -56,6 +54,24 @@ class VoicesTest(unittest.TestCase):
         self.assertEqual([], voices)
         self.assertIn("broken", errors.getvalue())
 
+    def test_unreadable_voice_bin_is_skipped_with_a_line_in_stderr(self):
+        make_voice(self.folder, "locked")
+        make_voice(self.folder, "open")
+        errors = io.StringIO()
+        real_open = Path.open
+
+        def deny_locked(path, *args, **kwargs):
+            if path.parent.name == "locked":
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_open(path, *args, **kwargs)
+
+        with unittest.mock.patch.object(Path, "open", deny_locked), contextlib.redirect_stderr(errors):
+            voices = Voices(self.folder).list()
+
+        self.assertEqual(["open"], [voice.id for voice in voices])
+        self.assertIn("locked", errors.getvalue())
+        self.assertIn("Permission denied", errors.getvalue())
+
     def test_voice_bin_without_speakers_is_skipped_with_a_line_in_stderr(self):
         make_voice(self.folder, "silent", speakers=0)
         errors = io.StringIO()
@@ -84,16 +100,31 @@ class VoicesTest(unittest.TestCase):
 
         self.assertEqual(["a", "b"], [voice.id for voice in voices.list()])
 
-    def test_find_gives_the_voice_by_id_or_none(self):
+    def test_find_gives_the_voice_by_id_or_none_without_lines_in_stderr(self):
         make_voice(self.folder, "supertonic-3", speakers=4)
         (self.folder / "no-json").mkdir()
+        (self.folder / "README").write_text("")
+        make_voice(self.folder / "nested", "inner")
+        voices = Voices(self.folder)
+        errors = io.StringIO()
+
+        with contextlib.redirect_stderr(errors):
+            self.assertEqual(4, voices.find("supertonic-3").speakers)
+            for voice_id in ("no-json", "README", "missing", "..", ".", "", "nested/inner", "/", "a\0b"):
+                with self.subTest(voice_id=voice_id):
+                    self.assertIsNone(voices.find(voice_id))
+
+        self.assertEqual("", errors.getvalue())
+
+    def test_find_reads_only_the_folder_asked_for(self):
+        make_voice(self.folder, "supertonic-3")
+        make_voice(self.folder, "other")
         voices = Voices(self.folder)
 
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(4, voices.find("supertonic-3").speakers)
-            self.assertIsNone(voices.find("no-json"))
-            self.assertIsNone(voices.find("missing"))
-            self.assertIsNone(voices.find(".."))
+        with unittest.mock.patch("tts_service.voices.read_voice", wraps=read_voice) as reader:
+            voices.find("supertonic-3")
+
+        self.assertEqual([unittest.mock.call(self.folder / "supertonic-3")], reader.call_args_list)
 
 
 if __name__ == "__main__":

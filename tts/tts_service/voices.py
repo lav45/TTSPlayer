@@ -28,8 +28,8 @@ class Voice:
 
 
 class Voices:
-    """Голоса папки folder; каждый вызов читает папку заново. Подпапка, которая не голос, пропускается со строкой в
-    stderr; файлы папки голосами не бывают и пропускаются молча."""
+    """Голоса папки folder; каждый вызов читает папку заново. В list() подпапка, которая не голос, пропускается со
+    строкой в stderr; файлы папки голосами не бывают и пропускаются молча."""
 
     def __init__(self, folder: Path) -> None:
         self._folder = folder
@@ -47,16 +47,28 @@ class Voices:
         return voices
 
     def find(self, voice_id: str) -> Voice | None:
-        """Голос с этим id; нет такого — None. id ищется среди голосов папки, путь из него не строится."""
-        return next((voice for voice in self.list() if voice.id == voice_id), None)
+        """Голос с этим id; нет такого — None. Читается только папка этого голоса, молча: id, который не имя подпапки
+        (пустой, «.», «..», с «/» или NUL), — не голос."""
+        if voice_id in ("", ".", "..") or "/" in voice_id or "\0" in voice_id:
+            return None
+        path = self._folder / voice_id
+        if not path.is_dir():
+            return None
+        try:
+            return read_voice(path)
+        except VoiceError:
+            return None
 
 
 def read_voice(path: Path) -> Voice:
     missing = [name for name in VOICE_FILES if not (path / name).is_file()]
     if missing:
         raise VoiceError(f"нет {', '.join(missing)}")
-    with (path / "voice.bin").open("rb") as stream:
-        header = stream.read(VOICE_HEADER.size)
+    try:
+        with (path / "voice.bin").open("rb") as stream:
+            header = stream.read(VOICE_HEADER.size)
+    except OSError as error:
+        raise VoiceError(f"voice.bin: {error}") from error
     if len(header) < VOICE_HEADER.size:
         raise VoiceError(f"voice.bin: заголовок короче {VOICE_HEADER.size} байт")
     speakers = VOICE_HEADER.unpack(header)[0]

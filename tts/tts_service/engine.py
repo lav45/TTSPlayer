@@ -142,6 +142,10 @@ def change_tempo(path: Path, speed: float) -> Path:
         raise SynthesisError(f"ffmpeg atempo: {error}") from error
     if result.returncode != 0:
         raise SynthesisError(f"ffmpeg atempo: {result.stderr.strip() or f'выход {result.returncode}'}")
+    with wave.open(str(output), "rb") as reader:
+        if reader.getnframes() == 0:
+            # из очень короткого звука atempo не выдаёт ни одного отсчёта и выходит с кодом 0
+            raise SynthesisError(f"ffmpeg atempo={speed}: на выходе нет звука")
     return output
 
 

@@ -18,7 +18,9 @@ sources:
   - resource: ../../../server/.env.example
   - resource: ../../../server/systemd/tts-server-service
   - resource: ../../../server/systemd/tts-server.service
-verified: 2026-12-19T13:31:21Z
+  - resource: ../../../tts/tts_service/api.py
+  - resource: ../../../tts/tts_service/config.py
+verified: 2026-12-19T13:54:54Z
 ---
 
 # Сервер: хранилище и журнал событий
@@ -96,7 +98,10 @@ verified: 2026-12-19T13:31:21Z
 ## Маршруты К2
 
 `api.make_server(store, inbox, host, port)` — `api.EventServer` (`ThreadingHTTPServer`); таблица `ROUTES` и диспетчер в
-`api.Handler`. Тела запросов и ответов — JSON, `session_id` в пути — после процентного декодирования.
+`api.Handler`. Тела запросов и ответов — JSON, `session_id` в пути — после процентного декодирования. Диспетчер
+`Handler` (`dispatch`, `read_body`, `find_route`, `json_object`, `reply`) и чтение окружения (`config.read_text`,
+`config.read_number`) скопированы в `tts/tts_service/api.py` и `tts/tts_service/config.py` [TTS
+сервиса](tts-service.md): сервер и сервис — отдельные образы, копии правятся вместе, вручную.
 
 | Запрос                                                                                                        | Ответ                                          | Событие            |
 |---------------------------------------------------------------------------------------------------------------|------------------------------------------------|--------------------|

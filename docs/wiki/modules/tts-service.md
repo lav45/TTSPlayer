@@ -18,7 +18,9 @@ sources:
   - resource: ../../../tts/.env.example
   - resource: ../../../tts/systemd/tts-service-service
   - resource: ../../../tts/systemd/tts-service.service
-verified: 2026-12-19T13:49:45Z
+  - resource: ../../../server/tts_server/api.py
+  - resource: ../../../server/tts_server/config.py
+verified: 2026-12-19T13:54:54Z
 ---
 
 # TTS сервис: голоса и синтез К5
@@ -30,15 +32,17 @@ verified: 2026-12-19T13:49:45Z
 ## Папка голосов
 
 `Voices(folder)` (`voices.py`) читает папку заново на каждый вызов. Голос — подпапка с `tts.json` и `voice.bin`, `id` —
-имя подпапки. `list()` — голоса по возрастанию `id`: `Voice(id, path, speakers, langs)`. `find(id)` ищет `id` среди
-голосов папки (путь из `id` не строится: `..` — не голос) и даёт `None`, если его нет.
+имя подпапки. `list()` — голоса по возрастанию `id`: `Voice(id, path, speakers, langs)`. `find(id)` читает только
+подпапку `id` и молча, без строк в stderr, даёт `None`, если она не голос; `id`, который не имя подпапки (пустой, `.`,
+`..`, с `/` или NUL), — не голос.
 
 - `speakers` — первое число заголовка `voice.bin` (шесть int64 — формы ttl и dp, как читает sherpa-onnx); модель для
   этого не грузится.
 - `langs` — `SUPERTONIC_LANGS`: языки, которые движок Supertonic в sherpa-onnx 2.0.4 принимает в запросе (31, без
   служебного `na`). Список задаёт движок, а не файлы голоса: он одинаков у всех голосов.
-- Подпапка без `tts.json` или `voice.bin`, с заголовком `voice.bin` короче 48 байт или без говорящих пропускается со
-  строкой `voices: <имя> пропущен: <причина>` в stderr; файлы в папке голосов пропускаются молча.
+- Подпапка без `tts.json` или `voice.bin`, с `voice.bin`, который не прочитать (`OSError`), с заголовком короче 48 байт
+  или без говорящих в `list()` пропускается со строкой `voices: <имя> пропущен: <причина>` в stderr; файлы в папке
+  голосов пропускаются молча.
 
 ## Синтез
 
@@ -48,7 +52,8 @@ verified: 2026-12-19T13:49:45Z
 
 1. Модель синтезирует со скоростью 1.0 (Supertonic на большой скорости смазывает последние слова), язык — `lang`
    запроса.
-2. `speed` ≠ 1 — `ffmpeg -af atempo=<speed>` (не дольше `FFMPEG_TIMEOUT`, 15 с).
+2. `speed` ≠ 1 — `ffmpeg -af atempo=<speed>` (не дольше `FFMPEG_TIMEOUT`, 15 с); из очень короткого звука atempo не
+   выдаёт ни одного отсчёта при коде 0 — это сбой.
 3. Громкость: уровень речи — средний RMS самой громкой пятой части окон по 50 мс — приводится к -16 dBFS
    (`TARGET_DBFS`), но пик не выше -1 dBFS (`PEAK_DBFS`); усиление меньше 0.1 дБ не применяется.
 
@@ -63,7 +68,9 @@ verified: 2026-12-19T13:49:45Z
 ## Маршруты К5
 
 `api.make_server(voices, synthesizer, host, port)` — `ServiceServer` (`ThreadingHTTPServer`); таблица `ROUTES` и
-диспетчер в `api.Handler`, как у сервера.
+диспетчер в `api.Handler`, как у сервера. Диспетчер `Handler` (`dispatch`, `read_body`, `find_route`, `json_object`,
+`reply`) и чтение окружения (`config.read_text`, `config.read_number`) — копии из `server/tts_server/api.py` и
+`server/tts_server/config.py`: сервер и сервис — отдельные образы, копии правятся вместе, вручную.
 
 | Запрос                                                   | Ответ                                           |
 |----------------------------------------------------------|-------------------------------------------------|
@@ -98,8 +105,9 @@ verified: 2026-12-19T13:49:45Z
 -16 dBFS, потолок пика, загрузка модели один раз, сбои) и тест с настоящей моделью: запускается, когда
 `TTS_SERVICE_TEST_VOICE` — путь к папке голоса Supertonic, русское предложение даёт WAV длиннее 0,5 с и не тишину;
 `test_api.py` — маршруты на сервере в процессе теста (свободный порт, подменённый движок); `test_config.py` — окружение
-и процесс `serve` (вывод, создание папки голосов, SIGTERM, коды выхода 1 и 2); `test_service.py` — usage и `build`
-`tts-service-service` с заглушкой `docker`. Запуск — стадия `test` образа:
+и процесс `serve` (вывод, создание папки голосов, SIGTERM, коды выхода 1 и 2); `test_service.py` — usage, `build` и
+`start` (образа нет — сборка, затем `compose up`; есть — сразу `compose up`) `tts-service-service` с заглушкой `docker`.
+Запуск — стадия `test` образа:
 `docker build --target test -t tts-service:test tts && docker run --rm --label owner=claude-code --name claude-tts-service-unit tts-service:test`.
 С настоящей моделью — копия папки голоса во временной папке, смонтированная в контейнер, и
 `-e TTS_SERVICE_TEST_VOICE=/voices/supertonic-3`.
