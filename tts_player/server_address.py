@@ -1,4 +1,4 @@
-"""Адрес сервера К2–К6, общий для клиентов сервера: sse_client и server_api."""
+"""Адрес сервера К2–К6 и сервиса К5, общий для клиентов: sse_client, server_api и tts_client."""
 import http.client
 import urllib.parse
 

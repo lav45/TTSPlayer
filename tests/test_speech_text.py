@@ -1,0 +1,588 @@
+import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
+# Тесты перенесены из claude-code-tts (tests/test_filter.py, test_split_sentences из tests/test_bridge.py), MIT,
+# © 2025 JMO — см. tts_player/speech_text.py
+import unittest
+
+from tts_player.speech_text import (
+    _is_high_entropy,
+    _redact_secrets,
+    filter_text,
+    speech_sentences,
+    split_sentences,
+)
+
+
+class TestThinkingBlocks(unittest.TestCase):
+    def test_removes_thinking(self):
+        text = "Hello <thinking>internal reasoning</thinking> world"
+        assert filter_text(text) == "Hello world"
+
+    def test_removes_multiline_thinking(self):
+        text = "Before <thinking>\nline 1\nline 2\n</thinking> After"
+        assert filter_text(text) == "Before After"
+
+
+class TestCodeBlocks(unittest.TestCase):
+    def test_removes_fenced_code(self):
+        text = "Here is code:\n```python\nprint('hello')\n```\nDone."
+        assert "print" not in filter_text(text)
+        assert "Done." in filter_text(text)
+
+    def test_removes_indented_code(self):
+        text = "Normal text\n    indented_code()\nMore text"
+        result = filter_text(text)
+        assert "indented_code" not in result
+        assert "Normal text" in result
+
+    def test_preserves_inline_code_words(self):
+        text = "The `foo_bar` function is important"
+        result = filter_text(text)
+        assert "foo_bar" in result
+        assert "`" not in result
+
+
+class TestFencedBlocksAreSkipped(unittest.TestCase):
+    """A fenced block is never read, line by line or in part."""
+
+    def test_multi_line_block_is_skipped_entirely(self):
+        text = "Before.\n```bash\nrm -rf build\ncd src && make\necho done\n```\nAfter."
+        assert filter_text(text) == "Before. After."
+
+    def test_tilde_fence_is_skipped(self):
+        assert filter_text("Before.\n~~~\nsecret_call()\n~~~\nAfter.") == "Before. After."
+
+    def test_unclosed_fence_hides_the_rest(self):
+        # A reply cut short mid-block must not speak the tail of the code.
+        assert filter_text("Look.\n```py\nprint(1)\nprint(2)") == "Look."
+
+    def test_angle_brackets_in_prose_cannot_eat_a_fence_line(self):
+        # The tag pass used to run before the fence pass: "< 3" to the ">" inside the code
+        # spanned the opening fence, and the code after it was spoken.
+        text = "When x < 3:\n```\nif a > b_marker:\n    pass\n```\nDone."
+        result = filter_text(text)
+        assert "b_marker" not in result and "```" not in result
+        assert result.endswith("Done.")
+
+    def test_longer_fence_closes_only_on_an_equal_or_longer_fence(self):
+        text = "A.\n````\n```\nnested()\n```\n````\nB."
+        assert filter_text(text) == "A. B."
+
+
+class TestLongInlineCode(unittest.TestCase):
+    """Inline spans over 20 characters are not spoken; short ones are."""
+
+    SPAN20 = "a" * 20
+    SPAN21 = "a" * 21
+
+    def test_span_of_exactly_20_chars_is_spoken(self):
+        assert filter_text(f"Use `{self.SPAN20}` here.") == f"Use {self.SPAN20} here."
+
+    def test_span_of_21_chars_is_removed(self):
+        assert filter_text(f"Use `{self.SPAN21}` here.") == "Use here."
+
+    def test_long_span_at_the_start_of_a_sentence(self):
+        text = "`uv run pytest tests/test_filter.py -q` passes cleanly."
+        assert filter_text(text) == "Passes cleanly."
+
+    def test_long_span_in_the_middle_of_a_sentence(self):
+        text = "The `uv run pytest tests/test_filter.py -q` command passes."
+        assert filter_text(text) == "The command passes."
+
+    def test_long_span_at_the_end_of_a_sentence_takes_its_lead_in_word(self):
+        text = "The config is stored in `~/.config/claude-tts/settings.json`. Then it waits."
+        assert filter_text(text) == "The config is stored. Then it waits."
+
+    def test_removal_leaves_nothing_not_a_placeholder(self):
+        result = filter_text("The `docker compose up -d --build` step is slow.")
+        assert result == "The step is slow."
+
+    def test_two_long_spans_in_a_list_leave_no_stray_commas(self):
+        text = "Files: `src/claude_code_tts/filter.py`, `src/claude_code_tts/cli.py`, and `x.py`."
+        assert filter_text(text) == "Files: x.py."
+
+    def test_long_span_in_parentheses_takes_the_parentheses(self):
+        text = "The helper (see `src/claude_code_tts/filter.py`) is fine."
+        assert filter_text(text) == "The helper is fine."
+
+    def test_bullet_holding_only_a_long_span_vanishes(self):
+        text = "Changed:\n- `src/claude_code_tts/filter.py`\n- the tests"
+        assert filter_text(text) == "Changed: - the tests"
+
+    def test_sentence_left_with_one_lead_word_is_dropped(self):
+        assert filter_text("Run `docker compose up -d --build --force`. Then wait.") == "Then wait."
+        assert filter_text("visit example.com/docs/page_that_is_long or github.com/foo/bar/baz_long_enough") == ""
+
+    def test_first_word_after_a_sentence_start_removal_is_capitalised(self):
+        text = "`uv run pytest tests/test_filter.py -q` returns None. `uv run pytest tests/test_filter.py -q` then stop."
+        assert filter_text(text) == "Returns None. Then stop."
+
+    def test_capitalisation_only_touches_plain_lowercase_words(self):
+        span = "`uv run pytest tests/test_filter.py -q`"
+        assert filter_text(f"{span} iPhone works. {span} npm works. {span} src/x.py:42 works.") == (
+            "iPhone works. npm works. src/x.py:42 works."
+        )
+
+    def test_abbreviation_stops_are_not_sentence_ends(self):
+        span = "`uv run pytest tests/test_filter.py -q`"
+        assert filter_text(f"Use tools, e.g. {span} returns None.") == "Use tools, e.g. returns None."
+        assert filter_text(f"Use tools, i.e. {span} returns None.") == "Use tools, i.e. returns None."
+        assert filter_text(f"Some tools, etc. {span} returns None.") == "Some tools, etc. returns None."
+
+    # Reviewer findings, inputs verbatim.
+
+    def test_link_whose_text_is_long_code_keeps_its_sentence(self):
+        text = "See [`_drop_long_code_spans`](https://github.com/x/y) for details."
+        assert filter_text(text) == "See for details."
+
+    def test_empty_parentheses_after_a_lead_in_word_are_removed_whole(self):
+        assert filter_text("The helper (in `docker compose up -d --build --force`) is fine.") == "The helper is fine."
+        assert filter_text("It works (see docs/some/very/long/path_to_a/file.md) today.") == "It works today."
+
+    def test_repeated_joiners_collapse_after_adjacent_holes(self):
+        text = "Use /tts-mute or /usr/local/share/foo/bar or /usr/local/share/foo/baz or ./run.sh."
+        result = filter_text(text)
+        assert "or or" not in result
+        assert result == "Use /tts-mute or ./run.sh."
+        assert filter_text("Use /tts-mute or /etc/hosts or /tmp or ./run.sh or ../x or ~/.") == (
+            "Use /tts-mute or /etc/hosts or /tmp or ./run.sh or ../x or ~/."
+        )
+
+    def test_short_spans_still_speak_their_word(self):
+        result = filter_text("Pass `--force` to `uv` for `foo_bar`.")
+        assert result == "Pass --force to uv for foo_bar."
+
+    def test_stray_backtick_never_swallows_prose_in_a_later_paragraph(self):
+        text = "A stray ` here.\n\nSecond paragraph with real words that must stay ` there."
+        result = filter_text(text)
+        assert "Second paragraph with real words that must stay" in result
+
+
+class TestBarePaths(unittest.TestCase):
+    """The rule is length, not kind: a path of 20 characters or fewer is spoken, longer is not."""
+
+    def test_short_paths_are_spoken(self):
+        text = "Edit `src/x.py` and `tests/test_x.py` now"
+        assert filter_text(text) == "Edit src/x.py and tests/test_x.py now"
+
+    def test_short_bare_path_is_spoken(self):
+        assert filter_text("It lives in /etc/foo/bar.conf.") == "It lives in /etc/foo/bar.conf."
+
+    def test_path_of_exactly_20_chars_is_spoken_and_21_is_not(self):
+        p20 = "src/abcdefghijkl.txt"
+        assert len(p20) == 20
+        assert filter_text(f"Open {p20} now.") == f"Open {p20} now."
+        assert filter_text("Open src/abcdefghijklm.txt now.") == "Open now."
+
+    def test_long_paths_of_every_shape_are_removed(self):
+        text = (
+            "Edit src/claude_code_tts/cli.py and /usr/local/share/foo/bar then ~/.config/claude/x.json, "
+            "./scripts/some_long_name.sh."
+        )
+        result = filter_text(text)
+        for leaked in ("/", "cli.py", "foo", "x.json", "some_long"):
+            assert leaked not in result, leaked
+        assert result == "Edit then."
+
+    def test_long_path_ending_a_sentence_keeps_the_stop(self):
+        assert filter_text("It lives in /etc/some/long/dir/bar.conf.") == "It lives."
+
+    def test_path_with_a_line_number_obeys_the_length_rule(self):
+        assert filter_text("Look at src/claude_code_tts/filter.py:42 now.") == "Look at now."
+        assert filter_text("Look at src/claude_code_tts/filter.py:42:7 now.") == "Look at now."
+        assert filter_text("Look at src/x.py:42 now.") == "Look at src/x.py:42 now."
+
+    def test_words_with_slashes_are_not_paths(self):
+        text = "Use and/or TCP/IP on 10/01/2026 for Linux/macOS/Windows via /tts-mute."
+        assert filter_text(text) == text
+
+
+class TestTables(unittest.TestCase):
+    TABLE = "| Name | Value |\n|------|-------|\n| foo | 42 |\n| bar | 99 |"
+
+    def test_table_is_spoken_as_its_cell_text_without_numbers(self):
+        result = filter_text(f"Here.\n\n{self.TABLE}\n\nDone.")
+        assert result == "Here. Name, Value. foo. bar. Done."
+
+    def test_header_is_spoken_and_separator_is_not(self):
+        assert filter_text("| a | b |\n|---|---|\n| x | y |") == "a, b. x, y."
+
+    def test_zero_body_rows_speaks_the_header(self):
+        assert filter_text("| a | b |\n|---|---|\nNext.") == "a, b. Next."
+
+    def test_row_of_only_numbers_is_skipped(self):
+        assert filter_text("| a | b |\n|---|---|\n| 1 | 2 |\n| x | 3 |") == "a, b. x."
+
+    def test_numbers_of_every_shape_are_dropped(self):
+        text = "| a | b | c | d | e | f |\n|---|---|---|---|---|---|\n| -3.5 | 1 234 | 10% | 12:30 | 2026-10-23 | $5 |"
+        assert filter_text(text) == "a, b, c, d, e, f."
+
+    def test_number_next_to_a_word_leaves_the_word(self):
+        assert filter_text("| a |\n|---|\n| 42 ms |") == "a. ms."
+
+    def test_digit_inside_a_word_stays(self):
+        assert filter_text("| a | b |\n|---|---|\n| mp3 | IPv6 |") == "a, b. mp3, IPv6."
+
+    def test_cyrillic_cells(self):
+        text = "| Сервис | Порт | Статус |\n|---|---|---|\n| шлюз | 8080 | работает |"
+        assert filter_text(text) == "Сервис, Порт, Статус. шлюз, работает."
+
+    def test_caption_line_above_is_kept(self):
+        assert filter_text(f"Results by host:\n{self.TABLE}") == "Results by host: Name, Value. foo. bar."
+
+    def test_heading_line_above_is_kept(self):
+        assert filter_text(f"## Results\n{self.TABLE}") == "Results Name, Value. foo. bar."
+
+    def test_two_tables_in_one_reply(self):
+        text = "One\n| a | b |\n|---|---|\n| x | 2 |\n\nTwo\n| c | d |\n| --- | --- |\n| y | 3 |\n| z | 4 |"
+        assert filter_text(text) == "One a, b. x. Two c, d. y. z."
+
+    def test_table_inside_a_fenced_block_says_nothing(self):
+        text = f"Look:\n```\n{self.TABLE}\n```\nOk."
+        assert filter_text(text) == "Look: Ok."
+
+    def test_pipes_in_prose_are_not_a_table(self):
+        text = "Use a | b to pipe.\nAnd c | d too."
+        assert filter_text(text) == "Use a | b to pipe. And c | d too."
+
+    def test_pipe_line_followed_by_a_dash_rule_is_not_a_table(self):
+        assert filter_text("a | b\n---\nafter") == "a | b after"
+
+    def test_separator_must_match_the_header_width(self):
+        text = "| a | b | c |\n|---|---|\n| 1 | 2 |"
+        assert filter_text(text) != "a, b, c."
+
+    def test_alignment_colons_in_the_separator(self):
+        assert filter_text("| a | b |\n|:--|--:|\n| x | 2 |") == "a, b. x."
+
+    def test_table_without_outer_pipes(self):
+        assert filter_text("a | b | c\n--|--|--\nx | 2 | 3\n4 | y | 6") == "a, b, c. x. y."
+
+    def test_header_and_separator_of_the_same_width_is_a_table_whatever_the_header_says(self):
+        # CommonMark: a header line over a separator of the same cell count IS a table, so
+        # "Total: 5 | 6" over "---|---" is a table; its header says "Total", the numbers go.
+        assert filter_text("Total: 5 | 6\n---|---\nok") == "Total. ok"
+
+    def test_three_cells_over_three_dashes_is_a_table_then_prose(self):
+        assert filter_text("Choose A | B | C\n---|---|---\nnext.") == "Choose A, B, C. next."
+
+    def test_single_column_table_with_outer_pipes(self):
+        assert filter_text("| a |\n|---|\n| x |\n| 2 |\n| y |") == "a. x. y."
+
+    def test_separator_without_a_pipe_never_makes_a_single_column_table(self):
+        assert filter_text("a |\n---\nafter") == "a | after"
+
+    def test_pipe_led_row_wider_than_the_header_plus_one_is_prose(self):
+        text = "| a | b |\n|---|---|\n| x | 2 |\n| also | prose | with | pipes |\nafter"
+        assert filter_text(text) == "a, b. x. | also | prose | with | pipes | after"
+
+    def test_pipe_led_row_with_fewer_cells_or_one_extra_is_a_row(self):
+        text = "| a | b |\n|---|---|\n| x |\n| y | z | w |"
+        assert filter_text(text) == "a, b. x. y, z, w."
+
+    def test_sentence_with_a_pipe_under_a_table_is_not_a_row(self):
+        text = "| a | b |\n|---|---|\n| x | 2 |\nNote: x | y\nafter"
+        assert filter_text(text) == "a, b. x. Note: x | y after"
+
+    def test_pipe_inside_inline_code_is_not_a_column(self):
+        text = "a | b | c\n--|--|--\n`x|y` | 2 | 3"
+        assert filter_text(text) == "a, b, c. x|y."
+
+    def test_link_in_a_cell_keeps_its_text(self):
+        text = "| a | b |\n|---|---|\n|https://x.example/a| [docs](https://q.example) |"
+        assert filter_text(text) == "a, b. docs ."
+
+
+class TestUrlsInParentheses(unittest.TestCase):
+    def test_url_alone_in_parentheses_takes_the_parentheses(self):
+        assert filter_text("The docs (https://example.com/a/b) explain it") == "The docs explain it"
+
+    def test_lead_in_word_goes_with_it(self):
+        assert filter_text("The docs (see https://example.com/a/b) explain it.") == "The docs explain it."
+
+    def test_bracketed_url(self):
+        assert filter_text("The docs [https://example.com/a/b] explain it.") == "The docs explain it."
+
+
+class TestMarkdown(unittest.TestCase):
+    def test_removes_headers(self):
+        text = "## Header\nContent"
+        result = filter_text(text)
+        assert "##" not in result
+        assert "Header" in result
+
+    def test_removes_bold(self):
+        text = "This is **bold** text"
+        assert filter_text(text) == "This is bold text"
+
+    def test_removes_italic(self):
+        text = "This is *italic* text"
+        assert filter_text(text) == "This is italic text"
+
+
+class TestURLs(unittest.TestCase):
+    def test_removes_bare_urls(self):
+        text = "Visit https://example.com for more"
+        result = filter_text(text)
+        assert "https://" not in result
+
+    def test_extracts_link_text(self):
+        text = "See [the docs](https://example.com) here"
+        result = filter_text(text)
+        assert "the docs" in result
+        assert "https://" not in result
+
+    def test_removes_url_bullet_lines(self):
+        text = "Items:\n- https://example.com\n- Normal item"
+        result = filter_text(text)
+        assert "example.com" not in result
+        assert "Normal item" in result
+
+    OAUTH = (
+        "Two servers need a browser login:\n\n"
+        "  - Jira: port 51362, https://mcp.example.com/v1/authorize?client_id=fakeclientid00001"
+        "&code_challenge=fakechallenge0000000000000000000000000001&code_challenge_method=S256"
+        "&redirect_uri=http%3A%2F%2F127.0.0.1%3A51362%2Fcallback&resource=https%3A%2F%2Fmcp.example.com"
+        "%2Fv1%2Fmcp&response_type=code&state=fakestate000000000000000000000000000000001\n"
+        "  - Notes: port 51372, https://mcp.example.org/authorize?client_id=fakeclientid00002"
+        "&code_challenge=fakechallenge0000000000000000000000000002&scope=default"
+        "&state=fakestate000000000000000000000000000000002\n\n"
+        "Open each in a browser."
+    )
+
+    def test_oauth_links_vanish_whole_before_redaction_can_split_them(self):
+        # Regression: redaction used to run first, break the URL with spaces, and the
+        # unrecognised tail (redirect_uri, resource, percent-encoding) was spoken.
+        result = filter_text(self.OAUTH)
+        for leaked in ("redirect_uri", "resource=", "response_type", "%2F", "%3A",
+                       "code_challenge", "client_id", "authorize", "redacted"):
+            assert leaked not in result, leaked
+        assert "Jira: port 51362," in result
+        assert "Notes: port 51372," in result
+        assert result.endswith("Open each in a browser.")
+
+    def test_percent_encoded_url_and_query_debris_removed(self):
+        text = "Go to https%3A%2F%2Fexample.com%2Fcb and redirect_uri=http%3A%2F%2Fhost&x=1 now"
+        result = filter_text(text)
+        assert "%" not in result and "redirect" not in result and "example" not in result
+        assert result.startswith("Go to") and result.endswith("now")
+
+    def test_www_url_removed(self):
+        assert "www." not in filter_text("See www.example.com/path?a=b for details")
+
+    def test_ordinary_percent_and_ampersand_survive(self):
+        result = filter_text("Coverage rose 12% and R&D shipped 3% more.")
+        assert "12%" in result and "R&D" in result
+
+
+class TestBoilerplate(unittest.TestCase):
+    def test_removes_agent_launch(self):
+        text = "Let me launch a subagent to handle this."
+        assert filter_text(text) == ""
+
+    def test_removes_task_tool(self):
+        text = "I'm going to use the Task tool to track this."
+        assert filter_text(text) == ""
+
+    def test_removes_file_reading(self):
+        text = "Let me read the file to understand the code."
+        assert filter_text(text) == ""
+
+    def test_removes_request_ids(self):
+        text = "Error req_abc123_def456 occurred"
+        result = filter_text(text)
+        assert "req_" not in result
+
+
+class TestHtmlTags(unittest.TestCase):
+    def test_removes_html_tags(self):
+        text = "Click <b>here</b> for info"
+        assert filter_text(text) == "Click here for info"
+
+    def test_removes_system_reminder_tags(self):
+        text = "Text <system-reminder>hidden</system-reminder> more"
+        result = filter_text(text)
+        assert "system-reminder" not in result
+
+
+class TestHorizontalRules(unittest.TestCase):
+    def test_removes_dashes(self):
+        text = "Section one\n---\nSection two"
+        assert filter_text(text) == "Section one Section two"
+
+    def test_removes_asterisks(self):
+        text = "Above\n***\nBelow"
+        assert filter_text(text) == "Above Below"
+
+
+class TestImages(unittest.TestCase):
+    def test_removes_image_syntax_keeps_alt(self):
+        text = "See ![diagram](image.png) for details"
+        result = filter_text(text)
+        assert "diagram" in result
+        assert "image.png" not in result
+
+
+class TestWhitespace(unittest.TestCase):
+    def test_normalizes_whitespace(self):
+        text = "Hello   \n\n   world"
+        assert filter_text(text) == "Hello world"
+
+    def test_empty_input(self):
+        assert filter_text("") == ""
+
+    def test_whitespace_only(self):
+        assert filter_text("   \n\n  ") == ""
+
+
+class TestHighEntropy(unittest.TestCase):
+    """Test detection of secrets, tokens, and high-entropy strings."""
+
+    def test_random_password(self):
+        assert _is_high_entropy("NIij4wghBD4s7LuhQpu5y2hCrYUU5oLvZJYOWyfGoet7V8LrVGzhfj1TYsXjF9PZ")
+
+    def test_hex_hash(self):
+        assert _is_high_entropy("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6")
+
+    def test_base64_token(self):
+        assert _is_high_entropy("dGhpcyBpcyBhIHRlc3QgdG9rZW4=")
+
+    def test_short_string_not_entropy(self):
+        assert not _is_high_entropy("hello")
+        assert not _is_high_entropy("short123")
+
+    def test_normal_words_not_entropy(self):
+        assert not _is_high_entropy("authentication")
+        assert not _is_high_entropy("configurationManager")
+
+    def test_camel_case_not_entropy(self):
+        # camelCase identifiers have recognizable word patterns
+        assert not _is_high_entropy("getUserByIdFromDatabase")
+
+    def test_snake_case_not_entropy(self):
+        # snake_case with underscores — these are identifiers, not secrets
+        assert not _is_high_entropy("get_user_by_id_from_db")
+
+    def test_uuid_like(self):
+        assert _is_high_entropy("550e8400e29b41d4a716446655440000")
+
+
+class TestRedactSecrets(unittest.TestCase):
+    """Test secret redaction in speech output."""
+
+    def test_standalone_credential(self):
+        text = "The value is NIij4wghBD4s7LuhQpu5y2hCrYUU5oLvZJYOWyfGoet7V8LrVGzhfj1TYsXjF9PZ right there"
+        result = _redact_secrets(text)
+        assert "NIij4w" not in result
+        assert "redacted" in result
+
+    def test_jwt_token(self):
+        text = "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+        result = _redact_secrets(text)
+        assert "eyJ" not in result
+        assert "redacted token" in result
+
+    def test_labeled_api_key(self):
+        text = "api_key=xK9mP2nQ7rS4tU6vW8yZ0aB3cD5eF7gH"
+        result = _redact_secrets(text)
+        assert "xK9mP2" not in result
+        assert "redacted" in result
+
+    def test_labeled_password(self):
+        text = "password: Xk9mP2nQ7rS4tU6vW8yZ0aB3cD5eF7gH"
+        result = _redact_secrets(text)
+        assert "Xk9mP2" not in result
+        assert "redacted" in result
+
+    def test_normal_text_preserved(self):
+        text = "The authentication module handles user sessions correctly."
+        result = _redact_secrets(text)
+        assert result == text
+
+    def test_hex_hash_redacted(self):
+        text = "commit a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
+        result = _redact_secrets(text)
+        assert "a1b2c3" not in result
+
+    def test_short_hex_preserved(self):
+        text = "commit abc123f"
+        result = _redact_secrets(text)
+        assert "abc123f" in result
+
+    def test_file_paths_not_redacted(self):
+        text = "Check /usr/local/bin/some_long_path_name"
+        result = _redact_secrets(text)
+        # Paths have slashes — the lookbehind should protect them
+        assert "some_long_path_name" in result
+
+
+class TestRedactSecretsInFilters(unittest.TestCase):
+    """Test that redaction works through the main filter entry points."""
+
+    def test_filter_text_redacts(self):
+        text = "Set the token to NIij4wghBD4s7LuhQpu5y2hCrYUU5oLvZJYOWyfGoet7V8LrVGzhfj1TYsXjF9PZ and restart"
+        result = filter_text(text)
+        assert "NIij4w" not in result
+        assert "redacted" in result
+        assert "restart" in result
+
+
+    def test_code_block_secrets_removed(self):
+        # Secrets in code blocks get removed with the whole block
+        text = "Config:\n```\npassword=SuperSecret123abc456def\n```\nDone."
+        result = filter_text(text)
+        assert "SuperSecret" not in result
+        assert "Done." in result
+
+
+class TestPullRequestAndIssueNumbers(unittest.TestCase):
+    """JMO at 2x could not catch "hash one seven nine five"; a number is read in pairs."""
+
+    def test_bare_hash_number_is_a_number_in_pairs(self):
+        assert filter_text("widgets #1795 is green.") == "widgets number seventeen ninety-five is green."
+
+    def test_a_word_before_the_hash_names_the_kind(self):
+        assert filter_text("PR #1795 and issue #4268.") == (
+            "pull request seventeen ninety-five and issue forty-two sixty-eight."
+        )
+        assert filter_text("pull request #42 merged") == "pull request forty-two merged"
+
+    def test_a_github_link_names_the_kind_and_its_url_goes(self):
+        text = "See [widgets #1795](https://github.com/acme/widgets/pull/1795) and [#42](https://github.com/o/r/issues/42)."
+        assert filter_text(text) == "See widgets pull request seventeen ninety-five and issue forty-two."
+
+    def test_a_link_with_the_kind_in_its_text_says_it_once(self):
+        text = "[PR #1795](https://github.com/acme/widgets/pull/1795) is up"
+        assert filter_text(text) == "pull request seventeen ninety-five is up"
+
+    def test_numbers_read_the_way_a_person_reads_them(self):
+        cases = {"7": "seven", "42": "forty-two", "742": "seven forty-two", "1800": "eighteen hundred",
+                 "1805": "eighteen oh five", "15616": "one fifty-six sixteen", "100": "one hundred",
+                 "10": "ten", "3605": "thirty-six oh five"}
+        for digits, words in cases.items():
+            assert filter_text(f"#{digits}") == f"number {words}", digits
+
+    def test_hashes_that_are_not_numbers_are_left_alone(self):
+        for text in ("Post in #byoc-pr today.", "Line page#12 here.", "Commit #1a2b3c here.",
+                     "A 12-hour #12-hour run.", "Use &#38; there."):
+            assert "number" not in filter_text(text), text
+
+    def test_a_heading_is_not_a_number(self):
+        assert filter_text("## 42 things") == "42 things"
+
+
+class TestSplitSentences(unittest.TestCase):
+    def test_split_sentences(self):
+        assert split_sentences("One. Two!  Three? Four") == ["One.", "Two!", "Three?", "Four"]
+        assert split_sentences('He said "stop." Then left.') == ['He said "stop."', "Then left."]
+        assert split_sentences("no punctuation at all") == ["no punctuation at all"]
+        assert split_sentences("v9.11.2 is out. Yes.") == ["v9.11.2 is out.", "Yes."]
+
+
+class TestSpeechSentences(unittest.TestCase):
+    def test_filters_then_splits(self):
+        text = "Done. See `src/very/long/path/to/some_module.py` for details.\n```\ncode()\n```\nNext **one**!"
+        self.assertEqual(speech_sentences(text), ["Done.", "See for details.", "Next one!"])
+
+    def test_nothing_to_speak_is_no_sentences(self):
+        self.assertEqual(speech_sentences("```\ncode()\n```"), [])
+        self.assertEqual(speech_sentences(""), [])

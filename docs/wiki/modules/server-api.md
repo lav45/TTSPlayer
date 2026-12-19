@@ -6,7 +6,7 @@ sources:
   - resource: ../../../tts_player/server_api.py
   - resource: ../../../tts_player/server_address.py
   - resource: ../../../tests/test_server_api.py
-verified: 2026-12-19T13:31:21Z
+verified: 2026-12-19T14:17:38Z
 ---
 
 # Клиент К6: сессии и сообщения сервера
