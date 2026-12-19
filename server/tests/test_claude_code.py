@@ -233,6 +233,22 @@ class PostToolUseTest(TranscriptTestCase):
 
         self.assertEqual("s1", self.wait_for("session.selected").data["session_id"])
 
+    def test_end_forgets_transcript_and_resumed_session_reads_only_new_turn(self):
+        self.transcript.append("prompt", "intermediate")
+        self.tool_hook("post-tool-use")
+        self.hook("end", {"session_id": "s1"})
+        self.wait_for("session.closed")
+        with sqlite3.connect(self.database) as db:
+            self.assertEqual(0, db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0])
+
+        # claude --resume: та же сессия и тот же transcript, новый ход
+        self.hook("start", {"session_id": "s1", "cwd": "/proj"})
+        self.transcript.append("next-prompt", "question-text")
+        self.tool_hook("post-tool-use")
+        self.settle()
+
+        self.assertEqual([("intermediate", "Конфиг читается в двух местах.")], self.messages())
+
     def test_missing_transcript_gives_no_event_and_stderr_line(self):
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
@@ -311,7 +327,7 @@ class StopTranscriptTest(TranscriptTestCase):
         self.stop(prompt_id="p1")
         self.settle()
 
-        self.assertEqual([("reply", REPLY)], self.messages())
+        self.assertEqual([("intermediate", "Смотрю файлы, где читается конфиг."), ("reply", REPLY)], self.messages())
 
 
 class WaitForToolUseTest(unittest.TestCase):

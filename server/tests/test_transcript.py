@@ -3,7 +3,7 @@ Transcript собирается из образцов tests/fixtures/ — стр
 
 import contextlib
 import io
-import shutil
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -77,6 +77,21 @@ class NewTextTest(TranscriptTestCase):
 
         self.assertEqual("", text)
         self.assertIn("missing.jsonl", stderr.getvalue())
+
+    def test_transcript_never_read_gives_only_its_current_turn(self):
+        """Сервер впервые видит transcript посреди сессии (или база потеряна): прошлые ходы не читаются, место — в конце."""
+        self.transcript.append("prompt", "intermediate", "reply", "next-prompt", "question-text")
+
+        self.assertEqual(["Конфиг читается в двух местах.", ""], [self.new_text(), self.new_text()])
+
+    def test_forget_removes_session_places(self):
+        self.transcript.append("prompt", "intermediate")
+        self.new_text()
+
+        self.reader.forget("s1")
+
+        with contextlib.closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(0, db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0])
 
     def test_place_survives_restart(self):
         """Перезапуск сервера с той же базой: прочитанное не повторяется, непрочитанное не теряется."""
@@ -168,6 +183,34 @@ class NoteReplyTest(TranscriptTestCase):
 
         self.assertFalse(self.note())
 
+    def test_reply_of_several_blocks_in_turn_without_tools_is_not_read_again(self):
+        """Ход без инструментов: запрос этого же хода — среди непрочитанных строк, он не граница поиска ответа."""
+        self.transcript.append("prompt", "intermediate")
+        self.new_text()
+        self.note("p2", "Итог: всё зелёное.")
+
+        self.transcript.append("next-prompt", "reply-blocks")
+
+        self.assertEqual("Сначала прогнал тесты.", self.new_text())
+
+    def test_reply_not_landed_before_next_stop_is_still_not_read_again(self):
+        """Ответ хода p1 не лёг до Stop хода p2: обе строки ложатся потом, ни одна не читается."""
+        self.transcript.append("prompt")
+        self.new_text()
+        self.note("p1", REPLY)
+        self.transcript.append("next-prompt", "reply", "other-reply")
+
+        self.assertTrue(self.note("p2", "Ответ на второй вопрос готов."))
+        self.assertEqual("", self.new_text())
+
+    def test_without_prompt_id_turn_is_the_transcript_one(self):
+        """Stop без prompt_id: ход — последний запрос в transcript; те же слова в другом ходе — новый ответ."""
+        self.transcript.append("prompt")
+        first = [self.note(None), self.note(None)]
+        self.transcript.append("reply", "next-prompt")
+
+        self.assertEqual([True, False, True], [*first, self.note(None)])
+
     def test_noted_reply_survives_restart(self):
         self.transcript.append("prompt")
         self.new_text()
@@ -196,11 +239,11 @@ class NewReplyTest(TranscriptTestCase):
             [self.new_reply(), self.new_reply()],
         )
 
-    def test_transcript_never_read_gives_only_its_last_message(self):
-        """Ничего ещё не прочитано: весь transcript — история сессии, ответ — его последнее сообщение (форк)."""
-        self.transcript.append("prompt", "intermediate", "reply")
+    def test_transcript_never_read_gives_only_its_current_turn(self):
+        """Ничего ещё не прочитано: прошлые ходы — история сессии, ответ и текст до него — после последнего запроса."""
+        self.transcript.append("prompt", "question-text", "next-prompt", "intermediate", "reply")
 
-        self.assertEqual(("", REPLY), self.new_reply())
+        self.assertEqual(("Смотрю файлы, где читается конфиг.", REPLY), self.new_reply())
 
 
 if __name__ == "__main__":

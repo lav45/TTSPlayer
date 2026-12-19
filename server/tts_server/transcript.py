@@ -2,8 +2,8 @@
 
 Правила перенесены из форка claude-code-tts (`src/claude_code_tts/cli.py`, ветка lav45: `_scan_transcript`,
 `_first_prompt_line`, `_landed_match`, `_covered_reply`, `spoken.normalize`); лицензия MIT, Copyright (c) 2025 JMO —
-полный текст в NOTICE рядом с пакетом. Блокировки,
-файл `.pending` и «двойники» хуков не перенесены: записи сессии разбираются по одной, по порядку прихода.
+полный текст в NOTICE рядом с пакетом. Блокировки, файл `.pending` и «двойники» хуков не перенесены: записи сессии
+разбираются по одной, по порядку прихода.
 
 Место прочитанного — байт transcript, до которого разбор дошёл; оно и записи об ответах Stop лежат в таблице
 `transcripts` базы хранилища и меняются в транзакции разборщика вместе с сообщениями.
@@ -18,21 +18,22 @@ from tts_server.store import Store
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS transcripts (
-    session_id   TEXT NOT NULL,
-    path         TEXT NOT NULL,
-    offset       INTEGER NOT NULL DEFAULT 0,
-    turn         TEXT NOT NULL DEFAULT '',
-    reply_turn   TEXT,
-    reply_key    TEXT,
-    reply_landed INTEGER NOT NULL DEFAULT 1,
-    read_turn    TEXT,
-    read_keys    TEXT,
+    session_id TEXT NOT NULL,
+    path       TEXT NOT NULL,
+    offset     INTEGER NOT NULL DEFAULT 0,
+    turn       TEXT NOT NULL DEFAULT '',
+    reply_turn TEXT,
+    reply_key  TEXT,
+    pending    TEXT NOT NULL DEFAULT '[]',
+    read_turn  TEXT,
+    read_keys  TEXT,
     PRIMARY KEY (session_id, path)
 )
 """
-# turn — promptId хода, до которого дочитан transcript (у строк ассистента его нет, у запроса и результатов инструментов
-# есть); reply_* — последний ответ Stop: ход, ключ текста, его строка уже прочитана (или ход прошёл без неё); read_* —
-# последнее прочитанное сообщение: ход и ключи его хвостов из блоков (последний блок, два последних, … всё сообщение).
+# turn — ход, до которого дочитан transcript: promptId (у запроса и результатов инструментов он есть, у строк
+# ассистента нет), у запроса без promptId — его uuid; reply_* — последний записанный ответ Stop (ход, ключ текста);
+# pending — ответы Stop, строки которых ещё не легли: [[ход, ключ], …]; read_* — последнее прочитанное сообщение: ход
+# и ключи его хвостов из блоков (последний блок, два последних, … всё сообщение).
 
 # Между текстами разных сообщений и блоками одного
 PARAGRAPH = "\n\n"
@@ -53,17 +54,29 @@ class Message(NamedTuple):
         return [key(PARAGRAPH.join(self.blocks[i:])) for i in range(len(self.blocks))]
 
 
+class Prompt(NamedTuple):
+    """Запрос человека: номер строки среди прочитанных и его ход."""
+    line: int
+    turn: str
+
+
+class Scan(NamedTuple):
+    messages: list[Message]
+    prompts: list[Prompt]
+    turn: str
+
+
 class State(NamedTuple):
     offset: int
     turn: str
     reply_turn: str | None
     reply_key: str | None
-    reply_landed: bool
+    pending: list[list[str]]
     read_turn: str | None
     read_keys: str | None
 
 
-NEW = State(0, "", None, None, True, None, None)
+NEW = State(0, "", None, None, [], None, None)
 
 
 class TranscriptReader:
@@ -73,78 +86,88 @@ class TranscriptReader:
             db.execute(SCHEMA)
 
     def new_text(self, session_id: str, transcript_path: str) -> str:
-        """Текст ассистента после места прочитанного, кроме уже записанного ответа Stop; место сдвигается на конец
-        прочитанного. Transcript не читается — пусто, строка в stderr, место не сдвигается."""
-        messages, _ = self._read(session_id, transcript_path)
-        return PARAGRAPH.join(message.text for message in messages)
+        """Текст ассистента после места прочитанного, кроме записанных ответов Stop; место сдвигается на конец
+        прочитанного. Transcript ещё не читался — только текущий ход (после последнего запроса человека): прошлые ходы —
+        история сессии. Transcript не читается — пусто, строка в stderr, место не сдвигается."""
+        return PARAGRAPH.join(message.text for message in self._read(session_id, transcript_path))
 
     def new_reply(self, session_id: str, transcript_path: str) -> tuple[str, str]:
         """Ответ Stop из transcript, когда его нет во входе хука: (текст до ответа, ответ) — последнее непрочитанное
-        сообщение и те, что перед ним; место сдвигается, как у new_text. Transcript ещё не читался — он история сессии:
-        только его последнее сообщение (форк: Stop без watermark)."""
-        messages, first_read = self._read(session_id, transcript_path)
+        сообщение и те, что перед ним; читается, как new_text."""
+        messages = self._read(session_id, transcript_path)
         if not messages:
             return "", ""
-        before = [] if first_read else messages[:-1]
-        return PARAGRAPH.join(message.text for message in before), messages[-1].text
+        return PARAGRAPH.join(message.text for message in messages[:-1]), messages[-1].text
 
     def note_reply(self, session_id: str, transcript_path: str, prompt_id: str | None, text: str) -> bool:
-        """Записывает ответ Stop: его строка, когда ляжет в transcript, не читается. False — этот ответ уже записан
-        (повтор Stop того же хода) или уже прочитан из transcript в своём ходе; True — записан впервые."""
-        turn = prompt_id or ""
+        """Записывает ответ Stop: его строка, когда ляжет в transcript, не читается. Ход — prompt_id, нет его — ход
+        последнего запроса в transcript. False — этот ответ этого хода уже записан (повтор Stop) или уже прочитан из
+        transcript в своём ходе; True — записан впервые."""
         reply = key(text)
         with self._store.transaction():
             state = self._state(session_id, transcript_path)
-            if (state.reply_turn, state.reply_key) == (turn, reply):
+            turn = prompt_id or current_turn(transcript_path, state)
+            if (state.reply_turn, state.reply_key) == (turn, reply) or [turn, reply] in state.pending:
                 return False
             if turn and state.read_turn == turn and reply in json.loads(state.read_keys or "[]"):
                 return False
-            self._save(session_id, transcript_path,
-                       state._replace(reply_turn=turn, reply_key=reply, reply_landed=False))
+            self._save(session_id, transcript_path, state._replace(
+                reply_turn=turn, reply_key=reply, pending=[*state.pending, [turn, reply]],
+            ))
             return True
 
-    def _read(self, session_id: str, transcript_path: str) -> tuple[list[Message], bool]:
-        """Непрочитанные сообщения без записанного ответа Stop и признак «transcript читается впервые»; место сдвигается."""
+    def forget(self, session_id: str) -> None:
+        """Убирает места прочитанного и записи ответов сессии (конец сессии). Возобновлённая сессия читает transcript
+        впервые — только текущий ход."""
+        with self._store.transaction() as db:
+            db.execute("DELETE FROM transcripts WHERE session_id = ?", (session_id,))
+
+    def _read(self, session_id: str, transcript_path: str) -> list[Message]:
+        """Непрочитанные сообщения без записанных ответов Stop; место сдвигается."""
         with self._store.transaction():
             if not transcript_path:
                 _report("в JSON хука нет transcript_path, текст пропущен")
-                return [], False
+                return []
             state = self._state(session_id, transcript_path)
             try:
                 lines, offset = read_lines(transcript_path, state.offset)
             except OSError as error:
                 _report(f"{transcript_path}: не прочитан, текст пропущен: {error}")
-                return [], False
+                return []
             if offset < state.offset:
                 state = NEW
-            first_read = state.offset == 0
-            messages, turn = scan(lines, state.turn)
-            landed = state.reply_landed
-            if not landed:
-                messages, landed = skip_reply(messages, lines, state.reply_key, first_read)
+            found = scan(lines, state.turn)
+            messages = found.messages
+            if state.offset == 0 and found.prompts:
+                messages = [message for message in messages if message.line > found.prompts[-1].line]
+            pending = []
+            for turn, reply in state.pending:
+                messages, resolved = skip_reply(messages, found.prompts, turn, reply)
+                if not resolved:
+                    pending.append([turn, reply])
             last = messages[-1] if messages else None
             self._save(session_id, transcript_path, state._replace(
-                offset=offset, turn=turn, reply_landed=landed,
+                offset=offset, turn=found.turn, pending=pending,
                 read_turn=last.turn if last else state.read_turn,
                 read_keys=json.dumps(last.tail_keys()) if last else state.read_keys,
             ))
-            return messages, first_read
+            return messages
 
     def _state(self, session_id: str, transcript_path: str) -> State:
         with self._store.transaction() as db:
             row = db.execute(
-                "SELECT offset, turn, reply_turn, reply_key, reply_landed, read_turn, read_keys FROM transcripts"
+                "SELECT offset, turn, reply_turn, reply_key, pending, read_turn, read_keys FROM transcripts"
                 " WHERE session_id = ? AND path = ?",
                 (session_id, transcript_path),
             ).fetchone()
-        return State(*row[:4], bool(row[4]), *row[5:]) if row else NEW
+        return State(*row[:4], json.loads(row[4]), *row[5:]) if row else NEW
 
     def _save(self, session_id: str, transcript_path: str, state: State) -> None:
         with self._store.transaction() as db:
             db.execute(
-                "INSERT OR REPLACE INTO transcripts (session_id, path, offset, turn, reply_turn, reply_key, reply_landed,"
+                "INSERT OR REPLACE INTO transcripts (session_id, path, offset, turn, reply_turn, reply_key, pending,"
                 " read_turn, read_keys) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (session_id, transcript_path, *state[:4], int(state.reply_landed), *state[5:]),
+                (session_id, transcript_path, *state[:4], json.dumps(state.pending), *state[5:]),
             )
 
 
@@ -158,16 +181,23 @@ def key(text: str) -> str:
     return hashlib.sha256(" ".join(text.split()).casefold().encode()).hexdigest()
 
 
-def skip_reply(messages: list[Message], lines: list[bytes], reply: str | None,
-               first_read: bool) -> tuple[list[Message], bool]:
-    """Убирает из прочитанного строку записанного ответа Stop: (сообщения, ответ лёг или ход прошёл без него).
+def current_turn(transcript_path: str, state: State) -> str:
+    """Ход в конце transcript: прочитанного (state.turn) и дописанного после места, место не сдвигается."""
+    try:
+        lines, _ = read_lines(transcript_path, state.offset)
+    except OSError:
+        return state.turn
+    return scan(lines, state.turn).turn
 
-    Ответ ложится до всего, что пишет следующий ход, поэтому ищется до первого запроса человека среди прочитанных
-    строк: сообщение — сам ответ или кончается им (в last_assistant_message — последний блок), тогда остаются блоки до
-    него. До запроса сообщений нет — первое сообщение после него сравнивается целиком (Claude Code уже писал строку
-    Stop после следующего запроса). Запрос прошёл, ответа нет — запись снимается: те же слова дальше — новый ответ.
-    При первом чтении transcript запрос не ищется — он в начале файла."""
-    boundary = None if first_read else first_prompt_line(lines)
+
+def skip_reply(messages: list[Message], prompts: list[Prompt], turn: str, reply: str) -> tuple[list[Message], bool]:
+    """Убирает из прочитанного строку записанного ответа Stop хода turn: (сообщения, ответ лёг или ход прошёл без него).
+
+    Ответ ложится до всего, что пишет следующий ход, поэтому ищется до первого запроса другого хода: сообщение — сам
+    ответ или кончается им (в last_assistant_message — последний блок), тогда остаются блоки до него. До такого запроса
+    сообщений нет — первое сообщение после него сравнивается целиком (Claude Code уже писал строку Stop после следующего
+    запроса). Запрос другого хода прошёл, ответа нет — запись снимается: те же слова дальше — новый ответ."""
+    boundary = next((prompt.line for prompt in prompts if prompt.turn != turn), None)
     tail = [index for index, message in enumerate(messages) if boundary is None or message.line < boundary]
     for index in tail:
         keys = messages[index].tail_keys()
@@ -175,8 +205,9 @@ def skip_reply(messages: list[Message], lines: list[bytes], reply: str | None,
             before = messages[index].blocks[: keys.index(reply)]
             rest = [messages[index]._replace(blocks=before)] if before else []
             return messages[:index] + rest + messages[index + 1:], True
-    if not tail and messages and messages[0].tail_keys()[0] == reply:
-        return messages[1:], True
+    after = [message for message in messages if boundary is not None and message.line > boundary]
+    if not tail and after and after[0].tail_keys()[0] == reply:
+        return [message for message in messages if message is not after[0]], True
     return messages, boundary is not None
 
 
@@ -193,38 +224,24 @@ def read_lines(transcript_path: str, offset: int) -> tuple[list[bytes], int]:
     return complete.splitlines(), offset + len(complete)
 
 
-def entries(lines: list[bytes]):
-    """(номер строки, запись) для строк — JSON-объектов."""
-    for number, line in enumerate(lines):
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(entry, dict):
-            yield number, entry
+def is_prompt(entry: dict) -> bool:
+    """Запрос человека: user без isMeta и без tool_result, с непустым текстом или не текстовым блоком (картинка)."""
+    if entry.get("type") != "user" or entry.get("isMeta"):
+        return False
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return bool(content.strip())
+    if not isinstance(content, list):
+        return False
+    parts = [part for part in content if isinstance(part, dict)]
+    return not any(part.get("type") == "tool_result" for part in parts) and any(
+        part.get("type") != "text" or str(part.get("text", "")).strip() for part in parts
+    )
 
 
-def first_prompt_line(lines: list[bytes]) -> int | None:
-    """Номер первой строки запроса человека: user без isMeta и без tool_result, с непустым текстом или не текстовым
-    блоком (картинка)."""
-    for number, entry in entries(lines):
-        if entry.get("type") != "user" or entry.get("isMeta"):
-            continue
-        message = entry.get("message")
-        content = message.get("content") if isinstance(message, dict) else None
-        if isinstance(content, str) and content.strip():
-            return number
-        if isinstance(content, list):
-            parts = [part for part in content if isinstance(part, dict)]
-            if not any(part.get("type") == "tool_result" for part in parts) and any(
-                part.get("type") != "text" or str(part.get("text", "")).strip() for part in parts
-            ):
-                return number
-    return None
-
-
-def scan(lines: list[bytes], turn: str) -> tuple[list[Message], str]:
-    """Сообщения ассистента по порядку и ход в конце строк (turn — ход перед ними).
+def scan(lines: list[bytes], turn: str) -> Scan:
+    """Сообщения ассистента и запросы человека по порядку и ход в конце строк (turn — ход перед ними).
 
     Claude Code пишет строку на блок, блоки одного сообщения собираются по его id. Сообщение — его текстовые блоки; нет
     их, но есть скрытое рассуждение (thinking пустой) — непустые thinking с подписью: так Claude Code 2.1.278+ хранит
@@ -234,9 +251,19 @@ def scan(lines: list[bytes], turn: str) -> tuple[list[Message], str]:
     texts: dict[str, list[str]] = {}
     summaries: dict[str, list[str]] = {}
     redacted: set[str] = set()
-    for number, entry in entries(lines):
+    prompts: list[Prompt] = []
+    for number, line in enumerate(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
         prompt_id = entry.get("promptId")
-        if isinstance(prompt_id, str) and prompt_id:
+        if is_prompt(entry):
+            turn = next((value for value in (prompt_id, entry.get("uuid")) if isinstance(value, str) and value), turn)
+            prompts.append(Prompt(number, turn))
+        elif isinstance(prompt_id, str) and prompt_id:
             turn = prompt_id
         message = entry.get("message") if entry.get("type") == "assistant" else None
         if not isinstance(message, dict):
@@ -268,4 +295,4 @@ def scan(lines: list[bytes], turn: str) -> tuple[list[Message], str]:
         blocks = texts[message_id] or (summaries[message_id] if message_id in redacted else [])
         if blocks:
             messages.append(Message(blocks, *first[message_id]))
-    return messages, turn
+    return Scan(messages, prompts, turn)

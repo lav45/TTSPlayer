@@ -54,7 +54,7 @@ class ClaudeCode:
         if event == "start":
             return partial(self._store.open_session, session_id, field(data, "cwd"), HARNESS)
         if event == "end":
-            return partial(self._store.close_session, session_id)
+            return partial(self._end, session_id)
         if event == "prompt" and is_typed(data, stopping):
             return partial(self._store.select_session, session_id)
         transcript_path = field(data, "transcript_path")
@@ -69,6 +69,11 @@ class ClaudeCode:
             wait_for_tool_use(transcript_path, field(data, "tool_use_id"), stopping)
             return partial(self._question, session_id, transcript_path, questions_text(data.get("tool_input")))
         return None
+
+    def _end(self, session_id: str) -> None:
+        """Сессия закрыта, её места в transcript забыты."""
+        self._reader.forget(session_id)
+        self._store.close_session(session_id)
 
     def _stop(self, session_id: str, transcript_path: str, prompt_id: str, reply: str | None) -> None:
         """Ответ Stop и непрочитанный текст хода перед ним. Повтор Stop того же хода — ничего."""

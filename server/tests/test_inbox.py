@@ -147,7 +147,10 @@ class Failing:
         if broken["fails"] != 0 and sql.lstrip().startswith(broken["prefixes"]):
             if broken["fails"] is not None:
                 broken["fails"] -= 1
-            raise sqlite3.OperationalError("database is locked")
+            # как настоящая ошибка sqlite: код SQLITE_BUSY
+            error = sqlite3.OperationalError("database is locked")
+            error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise error
         return self.db.execute(sql, *args)
 
 
@@ -204,6 +207,32 @@ class BrokenDatabaseTest(InboxTestCase):
         self.assertEqual([], self.pending())
         with contextlib.closing(sqlite3.connect(self.database)) as db:
             self.assertEqual(0, db.execute("SELECT COUNT(*) FROM inbox").fetchone()[0])
+
+    def test_permanent_database_error_recording_result_marks_record_failed(self):
+        """OperationalError не «база занята» (нет таблицы, синтаксис) повтором не лечится: запись падает сразу."""
+        def broken_write(event, data, stopping):
+            self.record(event, data, stopping)
+
+            def write():
+                with self.store.transaction() as db:
+                    db.execute("SELECT * FROM nowhere")
+
+            return write if data["n"] == 0 else None
+
+        inbox = self.open_inbox(broken_write)
+        inbox.accept("stop", {"session_id": "s1", "n": 0})
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            inbox.start()
+            self.assertEqual(("stop", 0), self.next_call())
+            inbox.accept("stop", {"session_id": "s1", "n": 1})
+            self.assertEqual(("stop", 1), self.next_call())
+            inbox.stop()
+
+        self.assertNotIn("повтор", stderr.getvalue())
+        self.assertIn("no such table: nowhere", stderr.getvalue())
+        with contextlib.closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual([("stop",)], db.execute("SELECT event FROM inbox WHERE failed IS NOT NULL").fetchall())
 
     def writing(self, event, data, stopping):
         self.record(event, data, stopping)
