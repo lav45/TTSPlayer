@@ -387,11 +387,18 @@ class PlayerWindow(Gtk.Window):
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         actions.pack_end(self.save_button, False, False, 0)
 
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        body.pack_start(fields, False, False, 0)
+        body.pack_start(self._servers_block(), False, False, 0)
+        body.pack_start(self._catalog_block(), True, True, 0)
+        # поля прокручиваются: экраны лежат в одном Gtk.Stack, и без прокрутки высота настроек
+        # стала бы наименьшей высотой окна на любом экране
+        scrolled = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scrolled.add(body)
+
         form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=SCREEN_MARGIN)
         form.pack_start(header, False, False, 0)
-        form.pack_start(fields, False, False, 0)
-        form.pack_start(self._servers_block(), False, False, 0)
-        form.pack_start(self._catalog_block(), True, True, 0)
+        form.pack_start(scrolled, True, True, 0)
         form.pack_end(actions, False, False, 0)  # «Сохранить» внизу справа, над блоком итога
 
         # блок итога вне отступа формы: полоса во всю ширину у нижнего края окна

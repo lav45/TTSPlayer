@@ -23,6 +23,40 @@ START_WAIT = 5.0
 RUN_WAIT = 60.0
 
 
+def broadway_env(environ: dict[str, str], runtime: Path) -> dict[str, str]:
+    """Окружение процесса с окном на дисплее broadwayd в каталоге runtime, без экрана пользователя."""
+    env = {k: v for k, v in environ.items()
+           if k not in ("DISPLAY", "WAYLAND_DISPLAY", "TTS_PLAYER_GUI_TESTS")}
+    env.update(XDG_RUNTIME_DIR=str(runtime), GDK_BACKEND="broadway",
+               BROADWAY_DISPLAY=f":{DISPLAY_NUMBER}")
+    return env
+
+
+def start_broadwayd(case: unittest.TestCase, env: dict[str, str]) -> None:
+    """Сокет broadwayd — абстрактный, с путём от XDG_RUNTIME_DIR: в своём каталоге номер
+    дисплея не занят. Порт HTTP — свободный. Готовность — строка «Listening on»; остановка —
+    в cleanup теста."""
+    broadwayd = subprocess.Popen(
+        [BROADWAYD, "--address", "127.0.0.1", "--port", str(free_port()), f":{DISPLAY_NUMBER}"],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True)
+    case.addCleanup(stop_broadwayd, broadwayd)
+    ready, _, _ = select.select([broadwayd.stdout], [], [], START_WAIT)
+    line = broadwayd.stdout.readline() if ready else ""
+    if not line.startswith("Listening on"):
+        case.fail(f"broadwayd не готов за {START_WAIT} с: {line!r}")
+
+
+def stop_broadwayd(proc: subprocess.Popen) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=START_WAIT)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    proc.stdout.close()
+
+
 @unittest.skipUnless(BROADWAYD, "нет broadwayd (пакет libgtk-3-bin): GUI-тесты окна не запускаются")
 class WindowGuiTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -30,35 +64,8 @@ class WindowGuiTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.runtime = Path(tmp.name)
         self.runtime.chmod(0o700)
-        self.env = {k: v for k, v in os.environ.items()
-                    if k not in ("DISPLAY", "WAYLAND_DISPLAY", "TTS_PLAYER_GUI_TESTS")}
-        self.env.update(XDG_RUNTIME_DIR=str(self.runtime), GDK_BACKEND="broadway",
-                        BROADWAY_DISPLAY=f":{DISPLAY_NUMBER}")
-        self.start_broadwayd()
-
-    def start_broadwayd(self) -> None:
-        """Сокет broadwayd — абстрактный, с путём от XDG_RUNTIME_DIR: в своём каталоге номер
-        дисплея не занят. Порт HTTP — свободный. Готовность — строка «Listening on»."""
-        broadwayd = subprocess.Popen(
-            [BROADWAYD, "--address", "127.0.0.1", "--port", str(free_port()),
-             f":{DISPLAY_NUMBER}"],
-            env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True)
-        self.addCleanup(self.stop, broadwayd)
-        ready, _, _ = select.select([broadwayd.stdout], [], [], START_WAIT)
-        line = broadwayd.stdout.readline() if ready else ""
-        if not line.startswith("Listening on"):
-            self.fail(f"broadwayd не готов за {START_WAIT} с: {line!r}")
-
-    @staticmethod
-    def stop(proc: subprocess.Popen) -> None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=START_WAIT)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-        proc.stdout.close()
+        self.env = broadway_env(dict(os.environ), self.runtime)
+        start_broadwayd(self, self.env)
 
     def test_window_cases(self) -> None:
         result = subprocess.run(

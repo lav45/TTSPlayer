@@ -57,6 +57,9 @@ class MediaKeys:
     def _on_signal(self, _connection, _sender, _path, _interface, _signal,
                    parameters: GLib.Variant) -> None:
         application, key = parameters.unpack()
+        # в журнал: без этой строки по журналу не понять, дошло ли нажатие кнопки гарнитуры
+        log.info("медиакнопка %s для %s, кнопки %s", key, application,
+                 "захвачены" if self._grabbed else "отпущены")
         if application == APPLICATION and self._grabbed:
             self.on_key(key)
 
@@ -71,3 +74,5 @@ class MediaKeys:
             connection.call_finish(result)
         except GLib.Error as error:
             log.warning("медиакнопки: %s не прошёл: %s", method, error.message)
+        else:
+            log.info("медиакнопки: %s", method)

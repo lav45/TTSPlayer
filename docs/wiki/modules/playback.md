@@ -40,4 +40,5 @@ verified: 2026-12-19T00:00:01Z
 (`org.gnome.SettingsDaemon.MediaKeys`: Cinnamon, старый GNOME) на время, пока озвучка звучит или на паузе.
 `hold(wanted)` захватывает или отпускает, `stop` отпускает и отписывается. Нажатие приходит в `on_key` с именем кнопки
 (`Play`, `Pause`); обрабатывает его [окно](window-and-view.md). Пока кнопки не захвачены, демон шлёт PlayPause плееру
-MPRIS.
+MPRIS. В журнал (INFO) идут успешные захват и отпускание (`медиакнопки: GrabMediaPlayerKeys`, `…ReleaseMediaPlayerKeys`)
+и каждое нажатие от демона (`медиакнопка Play для tts-player, кнопки захвачены`); неудача вызова — WARNING.

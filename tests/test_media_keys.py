@@ -61,6 +61,16 @@ class MediaKeysTest(unittest.TestCase):
         self.daemon.press(APPLICATION, "Pause")
         self.assertTrue(spin(lambda: self.pressed == ["Pause"]))
 
+    def test_grab_and_press_are_logged(self) -> None:
+        with self.assertLogs("tts_player.media_keys", "INFO") as logs:
+            self.keys.hold(True)
+            self.assertTrue(spin(lambda: len(logs.output) == 1))
+            self.daemon.press(APPLICATION, "Pause")
+            self.assertTrue(spin(lambda: self.pressed == ["Pause"]))
+        self.assertEqual(["INFO:tts_player.media_keys:медиакнопки: GrabMediaPlayerKeys",
+                          f"INFO:tts_player.media_keys:медиакнопка Pause для {APPLICATION}, кнопки захвачены"],
+                         logs.output)
+
     def test_no_daemon_is_not_an_error(self) -> None:
         bus = FakeBus()
         self.addCleanup(bus.down)

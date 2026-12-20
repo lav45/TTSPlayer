@@ -1362,6 +1362,19 @@ class SettingsScreenTest(unittest.TestCase):
         minimum, _natural = w.get_preferred_width()
         self.assertLessEqual(minimum, 420)
 
+    def test_window_shrinks_in_height_on_any_screen(self) -> None:
+        """Экран настроек выше окна по умолчанию: поля прокручиваются, окно не упирается в его высоту."""
+        w = self.window
+        self.prefs.loaded = Prefs(tail=7, servers=("http://a:1", "http://b:2", "http://c:3"))
+        self.open_settings()
+        w.show_all()
+        flush()
+        for screen in ("settings", "main", "text"):
+            w.stack.set_visible_child_name(screen)
+            flush()
+            minimum, _natural = w.get_preferred_height()
+            self.assertLessEqual(minimum, 300, screen)
+
     def test_settings_screen_fields_are_voice_speed_tail_pause_others_gap(self) -> None:
         labels = []
 
