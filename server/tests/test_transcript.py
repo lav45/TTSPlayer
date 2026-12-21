@@ -118,6 +118,22 @@ class NewTextTest(TranscriptTestCase):
 
         self.assertEqual("Конфиг читается в двух местах.", self.new_text(self.open_reader()))
 
+    def test_lines_read_under_another_path_are_not_read_again(self):
+        """EnterWorktree и ExitWorktree переносят transcript сессии в другую папку проектов и обратно: хуки несут новый
+        путь, у старого пути — прежнее место прочитанного; прочитанные строки (uuid) не читаются снова."""
+        self.transcript.append("prompt", "intermediate")
+        first = self.new_text()
+        worktree = self.root / "worktree.jsonl"
+        self.transcript.path.rename(worktree)
+        with open(worktree, "a", encoding="utf-8") as out:
+            out.write((FIXTURES / "question-text.jsonl").read_text(encoding="utf-8"))
+        second = self.reader.new_text("s1", str(worktree))
+        worktree.rename(self.transcript.path)
+        self.transcript.append("reply")
+
+        self.assertEqual(["Смотрю файлы, где читается конфиг.", "Конфиг читается в двух местах.", REPLY],
+                         [first, second, self.new_text()])
+
     def test_transcript_shorter_than_place_is_read_from_start(self):
         """Файл под тем же именем стал короче места прочитанного — это другой transcript (форк: сброс watermark)."""
         self.transcript.append("prompt", "intermediate", "question-text")
@@ -218,6 +234,20 @@ class NoteReplyTest(TranscriptTestCase):
         self.transcript.append("next-prompt", "reply", "other-reply")
 
         self.assertTrue(self.note("p2", "Ответ на второй вопрос готов."))
+        self.assertEqual("", self.new_text())
+
+    def test_reply_noted_after_forget_is_not_read_again_beside_earlier_turns(self):
+        """Сессия возобновлена (end забыл место): первое чтение берёт весь transcript, запросы прошлых ходов в нём — не
+        граница поиска ответа, записанного до того, как его строка легла."""
+        self.transcript.append("prompt", "intermediate")
+        self.new_text()
+        self.reader.forget("s1")
+        self.transcript.append("next-prompt")
+        self.note("p2", "Ответ на второй вопрос готов.")
+        self.new_text()
+
+        self.transcript.append("other-reply")
+
         self.assertEqual("", self.new_text())
 
     def test_without_prompt_id_turn_is_the_transcript_one(self):

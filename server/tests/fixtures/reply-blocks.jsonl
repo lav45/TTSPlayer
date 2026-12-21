@@ -1,2 +1,2 @@
-{"type":"assistant","message":{"id":"m5","role":"assistant","content":[{"type":"text","text":"Сначала прогнал тесты."}]}}
-{"type":"assistant","message":{"id":"m5","role":"assistant","content":[{"type":"text","text":"Итог: всё зелёное."}]}}
+{"type":"assistant","uuid":"reply-blocks-1","message":{"id":"m5","role":"assistant","content":[{"type":"text","text":"Сначала прогнал тесты."}]}}
+{"type":"assistant","uuid":"reply-blocks-2","message":{"id":"m5","role":"assistant","content":[{"type":"text","text":"Итог: всё зелёное."}]}}

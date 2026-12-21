@@ -1,1 +1,1 @@
-{"type":"assistant","message":{"id":"m3","role":"assistant","content":[{"type":"tool_use","id":"toolu_q1","name":"AskUserQuestion","input":{"questions":[{"question":"Какое место оставить?","options":[{"label":"cli.py"},{"label":"config.py"}]}]}}]}}
+{"type":"assistant","uuid":"question-tool-use-1","message":{"id":"m3","role":"assistant","content":[{"type":"tool_use","id":"toolu_q1","name":"AskUserQuestion","input":{"questions":[{"question":"Какое место оставить?","options":[{"label":"cli.py"},{"label":"config.py"}]}]}}]}}

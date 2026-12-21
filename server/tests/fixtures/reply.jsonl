@@ -1,1 +1,1 @@
-{"type":"assistant","message":{"id":"m4","role":"assistant","content":[{"type":"text","text":"Готово: конфиг читается только в config.py."}]}}
+{"type":"assistant","uuid":"reply-1","message":{"id":"m4","role":"assistant","content":[{"type":"text","text":"Готово: конфиг читается только в config.py."}]}}

@@ -1,1 +1,1 @@
-{"type":"assistant","message":{"id":"m3","role":"assistant","content":[{"type":"text","text":"Конфиг читается в двух местах."}]}}
+{"type":"assistant","uuid":"question-text-1","message":{"id":"m3","role":"assistant","content":[{"type":"text","text":"Конфиг читается в двух местах."}]}}
