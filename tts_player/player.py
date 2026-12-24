@@ -492,9 +492,10 @@ class Player:
 
     def messages_listed(self, server: str, session_id: str, items: list[MessageInfo],
                         older_done: bool) -> None:
-        """FeedPort: страница сообщений сессии (older). Прослушанные и уже известные пропускаются,
-        остальные — отложенными на место по номеру; столько же мест сверх tail у очереди
-        (MessageQueue.paged). older_done — страниц назад больше нет (PlayerState.older)."""
+        """FeedPort: страница сообщений сессии (older). Уже известные пропускаются, остальные —
+        отложенными на место по номеру; прослушанные (номер в _heard) — прослушанными: строка
+        бледная, сами они не играют, но ▲ листает историю и через них. Столько же мест сверх tail
+        у очереди (MessageQueue.paged). older_done — страниц назад больше нет (PlayerState.older)."""
         session_key = SessionKey(server, session_id)
         queue = self._queues.get(session_key)
         if queue is None:
@@ -502,10 +503,11 @@ class Player:
         if older_done:
             self._older_done.add(session_key)
         heard = self._heard.get(server, {})
-        fresh = [item for item in items if item.id not in heard and not queue.has_number(item.id)]
+        fresh = [item for item in items if not queue.has_number(item.id)]
         for item in fresh:
             message = self._new_message(session_key, item)
             message.deferred = True
+            message.heard = item.id in heard
             queue.insert(message)
         queue.paged += len(fresh)
         log.info("listed %s %d of %d %s", session_id, len(fresh), len(items), server)

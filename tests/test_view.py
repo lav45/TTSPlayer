@@ -253,7 +253,9 @@ class TrackWindowTest(unittest.TestCase):
     def test_many_messages_give_ten_dots_by_share_of_queue(self):
         many = [message(str(i)) for i in range(10000)]
         bar = track_bar(replace(self.state, messages=many, current=many[5000]), self.track)
-        self.assertEqual(("hidden",) * 5 + ("current",) + ("hidden",) * 3 + ("shown",), bar.dots)
+        self.assertEqual(("hidden",) * 5 + ("current",) + ("hidden",) * 4, bar.dots)  # окно — у текущего
+        bar = track_bar(replace(self.state, messages=many, current=None), TrackWindow())
+        self.assertEqual(("hidden",) * 9 + ("shown",), bar.dots)  # окно последних — нижняя точка
 
     def test_track_bar_without_open_folder_is_empty(self):
         self.assertEqual(TrackBar(), track_bar(replace(self.state, active=None), self.track))

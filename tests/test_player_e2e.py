@@ -451,7 +451,8 @@ class PlayerE2ETest(PlayerProcessCase):
 
     def test_heard_message_does_not_come_back_after_reboot(self) -> None:
         """Дослушанное убрано из кэша и помнится номером в постоянной папке: после перезагрузки (новый
-        XDG_RUNTIME_DIR) страница сервера при открытии сессии его не возвращает; курсоры — там же."""
+        XDG_RUNTIME_DIR) страница сервера при открытии сессии возвращает его прослушанным: в списке, но не
+        играет; курсоры — там же."""
         self.start_listening()
         self.say("Раз.")
         self.next_line(f"ended {self.session} ")
@@ -462,7 +463,7 @@ class PlayerE2ETest(PlayerProcessCase):
         self.runtime.mkdir()
         self.lines = queue.Queue()
         self.start_player()
-        self.assertEqual(f"listed {self.session} 0 of 1 {self.server.url}", self.next_line("listed "))
+        self.assertEqual(f"listed {self.session} 1 of 1 {self.server.url}", self.next_line("listed "))
         self.assert_quiet()
         self.assertEqual(1, self.server.paths.count("/sessions"))  # курсор пережил перезагрузку
 

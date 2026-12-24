@@ -26,6 +26,7 @@ from tts_player.mpris_pause import MprisPause  # noqa: E402
 from tts_player.player import SERVER_RETENTION_DAYS, Player, PlayerState  # noqa: E402
 from tts_player.player_settings import Prefs  # noqa: E402
 from tts_player.server_api import MessageInfo, SessionInfo  # noqa: E402
+from tts_player.view import TrackWindow, track_bar  # noqa: E402
 from tts_player.sessions import Session, SessionKey, Sessions  # noqa: E402
 from tts_player.speech_text import speech_sentences  # noqa: E402
 from tests.fake_feed import FakeFeed  # noqa: E402
@@ -3529,8 +3530,10 @@ class PlayerFeedTest(PlayerCase):
         self.player.server_reset(SERVER, False)
         self.open_session("S")
         self.player.message_created(SERVER, "S", MessageInfo(1, "reply", AT))
+        self.assertEqual([], self.numbers())  # новым не возвращается
         self.listed([1, 2])
-        self.assertEqual([2], self.numbers())
+        self.assertEqual([1, 2], self.numbers())  # страница — история: прослушанное бледным
+        self.assertEqual((True, False), (self.message(1).heard, self.message(2).heard))
 
     def test_title_of_created_and_listed_message_is_kept_without_text(self) -> None:
         """Заголовок сервера — в сообщении сразу, текст ещё не скачан."""
@@ -3574,15 +3577,16 @@ class PlayerFeedTest(PlayerCase):
         self.player.apply_prefs(self.prefs)
         self.heard_days_ago(2)
         self.listed([1])
-        self.assertNotIn(1, self.numbers())
+        self.assertTrue(self.message(1).heard)
 
     def test_heard_number_survives_kill_without_shutdown(self) -> None:
         """Плеер убит без shutdown (kill -9, сбой питания): прослушанное не возвращается новым."""
         self.heard_first()
         self.restart()
         self.player.message_created(SERVER, "S", MessageInfo(1, "reply", AT))
-        self.listed([1])
         self.assertNotIn(1, self.numbers())
+        self.listed([1])
+        self.assertTrue(self.message(1).heard)
 
     def test_unheard_messages_survive_kill_after_hearing(self) -> None:
         self.start_with(A0)
@@ -3678,7 +3682,8 @@ class PlayerFeedTest(PlayerCase):
         self.assertEqual([2], self.numbers())
         self.player.message_created(SERVER, "S", MessageInfo(1, "reply", AT))
         self.listed([1, 2, 3])
-        self.assertEqual([2, 3], self.numbers())
+        self.assertEqual([1, 2, 3], self.numbers())
+        self.assertEqual([True, False, False], [self.message(n).heard for n in (1, 2, 3)])
 
     def test_opening_session_shows_newest_page_and_older_pages_go_before(self) -> None:
         self.assertEqual([(SERVER, "S")], self.feed.older_calls)
@@ -3768,3 +3773,60 @@ class PlayerFeedTest(PlayerCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlayerTrackBarTest(PlayerCase):
+    """Колонка ▲ точки ▼ (view.track_bar) на настоящем ядре: сообщения приходят как от сервера
+    (FeedPort: страница при открытии, message_created), стрелки — по снимку player.state()."""
+    TAIL = 3
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.player.start()
+        self.player.apply_prefs(Prefs(tail=self.TAIL))
+        self.track = TrackWindow()
+        self.open_session("S")
+        self.player.select_session(key("S"))
+
+    def bar(self) -> tuple[bool, bool, int]:
+        bar = track_bar(self.state(), self.track)
+        return bar.up, bar.down, len(bar.dots)
+
+    def arrive(self, number: int) -> None:
+        self.player.message_created(SERVER, "S", MessageInfo(number, "reply", AT, f"m{number}"))
+
+    def test_arrows_follow_number_of_messages_arrived(self) -> None:
+        self.player.messages_listed(SERVER, "S", [], True)  # сессия на сервере пуста
+        self.assertEqual((False, False, 0), self.bar())
+        for number in range(1, self.TAIL + 1):
+            self.arrive(number)
+            self.assertEqual((False, False, number), self.bar(), number)
+        self.arrive(self.TAIL + 1)  # больше окна: ▲ сдвигает к первому
+        self.assertEqual((True, False, self.TAIL + 1), self.bar())
+        self.assertFalse(self.track.up())
+        self.assertEqual((False, True), self.bar()[:2])
+
+    def test_heard_history_is_paged_back_with_up(self) -> None:
+        """Как у пользователя: всё старое прослушано, в очереди — хвост, на сервере — ещё страницы.
+        ▲ доступна, у края просит страницу, пришедшие прослушанные встают в окно бледными."""
+        self.player._heard[SERVER] = {n: time.time() for n in range(1, 21)}
+        self.player.messages_listed(SERVER, "S", [MessageInfo(n, "reply", AT) for n in range(11, 21)], False)
+        self.assertEqual((True, False), self.bar()[:2])
+        while not self.track.up():
+            self.bar()
+        self.player.older()
+        self.assertEqual((SERVER, "S"), self.feed.older_calls[-1])
+        self.player.messages_listed(SERVER, "S", [MessageInfo(n, "reply", AT) for n in range(1, 11)], True)
+        shown = track_bar(self.state(), self.track)
+        top = [m.number for m in self.state().messages][self.track.frame(self.state()).start]
+        self.assertEqual((10, True), (top, shown.up))  # страница пришла — окно на одно старше
+        self.assertTrue(all(m.heard for m in self.state().messages))
+        self.assertEqual("idle", self.state().status)  # прослушанное само не играет
+
+    def test_page_on_open_with_more_than_tail_enables_up(self) -> None:
+        self.player.messages_listed(SERVER, "S", [MessageInfo(n, "reply", AT) for n in range(1, 11)], False)
+        self.assertEqual((True, False), self.bar()[:2])
+
+    def test_page_on_open_with_whole_short_session_disables_arrows(self) -> None:
+        self.player.messages_listed(SERVER, "S", [MessageInfo(n, "reply", AT) for n in (1, 2)], True)
+        self.assertEqual((False, False, 2), self.bar())
