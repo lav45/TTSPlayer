@@ -1,7 +1,7 @@
 """Модель отображения: PlayerState и TextState -> то, что показывает окно. Без Gtk."""
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from tts_player.model import Message
 from tts_player.player import PlayerState
@@ -76,6 +76,8 @@ class SessionRow:
     title: str  # "<project> · <id[:8]>"; project пуст — NO_PROJECT
     open: bool
     id: SessionKey
+    up: bool = False  # у открытой: ▲ доступна (TrackWindow.can_up)
+    down: bool = False  # у открытой: ▼ доступна (TrackWindow.can_down)
 
 
 def rows(state: PlayerState) -> list[MessageRow]:
@@ -104,13 +106,91 @@ def session_rows(state: PlayerState) -> list[SessionRow]:
     ]
 
 
-def tree_rows(state: PlayerState) -> list[SessionRow | MessageRow]:
-    """Папки сессий по порядку списка; дорожки — сразу за заголовком открытой."""
+class TrackWindow:
+    """Окно дорожек открытой папки: не больше state.tail сообщений подряд (хвост очереди из
+    настроек). Обычно — последние; ▲ (up) сдвигает окно на одно сообщение старше, ▼ (down) — на
+    одно новее. Сдвинутое окно держится за своё верхнее сообщение: новые его не двигают. Текущее,
+    сменившееся и ушедшее за окно (автопереход, клик), возвращает окно к себе. Другая папка, ▼ до
+    конца или пропавшее верхнее сообщение — снова последние. ▲ у верхнего края загруженного,
+    пока у сессии есть страницы назад (state.older), просит страницу (up возвращает True — окно
+    зовёт Player.older): когда она придёт, окно сдвинется на одно сообщение, как от ▲."""
+
+    def __init__(self) -> None:
+        self._top: Message | None = None  # верхнее сообщение сдвинутого окна; None — последние
+        self._session: SessionKey | None = None
+        self._current: Message | None = None
+        self._waiting: int | None = None  # ▲ у края: ждёт страницу назад; число сообщений при просьбе
+        self._messages: list[Message] = []
+        self._tail = 0
+        self._shown = range(0)
+
+    @staticmethod
+    def _index(messages: list[Message], message: Message | None) -> int | None:
+        return next((i for i, m in enumerate(messages) if m is message), None)
+
+    def frame(self, state: PlayerState) -> range:
+        """Места показываемых сообщений в state.messages."""
+        if state.active != self._session:
+            self._session = state.active
+            self._top = None
+            self._waiting = None
+            self._current = None
+        messages, tail = state.messages, state.tail
+        last = max(len(messages) - tail, 0)  # начало окна последних
+        top = None if self._top is None else self._index(messages, self._top)
+        start = last if top is None else min(top, last)
+        if self._waiting is not None and len(messages) > self._waiting and start > 0:  # пришла страница назад
+            self._waiting = None
+            start -= 1
+        if state.current is not self._current:
+            self._current = state.current
+            index = self._index(messages, state.current)
+            if index is not None and index < start:
+                start = index
+            elif index is not None and index >= start + tail:
+                start = min(index - tail + 1, last)
+        self._top = None if start >= last else messages[start]
+        self._messages, self._tail = messages, tail
+        self._shown = range(start, min(start + tail, len(messages)))
+        return self._shown
+
+    def can_up(self, state: PlayerState) -> bool:
+        return self._shown.start > 0 or state.older
+
+    def can_down(self) -> bool:
+        return self._shown.start < len(self._messages) - self._tail
+
+    def up(self) -> bool:
+        """▲: окно на одно сообщение старше. True — окно у верхнего края загруженного: нужна
+        страница назад (Player.older)."""
+        if self._shown.start > 0:
+            self._top = self._messages[self._shown.start - 1]
+            return False
+        self._waiting = len(self._messages)
+        return True
+
+    def down(self) -> None:
+        """▼: окно на одно сообщение новее; дошло до последних — снова держится за конец."""
+        self._waiting = None
+        start = self._shown.start + 1
+        self._top = None if start >= len(self._messages) - self._tail else self._messages[start]
+
+
+def tree_rows(state: PlayerState, track: TrackWindow | None = None) -> list[SessionRow | MessageRow]:
+    """Папки сессий по порядку списка; дорожки — сразу за заголовком открытой: все или, с track,
+    только его окно, а у заголовка — доступность ▲ и ▼."""
     tree: list[SessionRow | MessageRow] = []
     for folder in session_rows(state):
+        if not folder.open:
+            tree.append(folder)
+            continue
+        tracks = rows(state)
+        if track is not None:
+            shown = track.frame(state)
+            tracks = tracks[shown.start:shown.stop]
+            folder = replace(folder, up=track.can_up(state), down=track.can_down())
         tree.append(folder)
-        if folder.open:
-            tree += rows(state)
+        tree += tracks
     return tree
 
 

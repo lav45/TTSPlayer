@@ -71,6 +71,8 @@ class PlayerState:
     active: SessionKey | None  # активная сессия; None — не выбрана
     autoplay: bool = True  # кнопка автовоспроизведения ⏩: последний apply_prefs
     error: str = ""  # последний сбой синтеза; "" — нет или следующее предложение уже готово
+    tail: int = Prefs.tail  # хвост очереди из настроек: столько дорожек в окне открытой папки
+    older: bool = False  # у активной сессии на сервере, возможно, есть страницы назад (older)
 
 
 class Player:
@@ -251,6 +253,7 @@ class Player:
         self._names: dict[SessionKey, tuple[str, float]] = {}
         self._fetching: set[Message] = set()  # текст запрошен, ответа нет
         self._send_on_text: set[Message] = set()  # начаты без текста: текст — сразу в синтез
+        self._older_done: set[SessionKey] = set()  # листание назад дошло до начала сессии
         self._listed: set[SessionKey] = set()  # новая страница уже запрошена в этом запуске
         self._synthesizer = synthesizer
         synthesizer.on_sentence = self.take_sentence
@@ -491,11 +494,13 @@ class Player:
                         older_done: bool) -> None:
         """FeedPort: страница сообщений сессии (older). Прослушанные и уже известные пропускаются,
         остальные — отложенными на место по номеру; столько же мест сверх tail у очереди
-        (MessageQueue.paged). older_done ядру не нужен: дальше источник сам отвечает пусто."""
+        (MessageQueue.paged). older_done — страниц назад больше нет (PlayerState.older)."""
         session_key = SessionKey(server, session_id)
         queue = self._queues.get(session_key)
         if queue is None:
             return
+        if older_done:
+            self._older_done.add(session_key)
         heard = self._heard.get(server, {})
         fresh = [item for item in items if item.id not in heard and not queue.has_number(item.id)]
         for item in fresh:
@@ -523,7 +528,7 @@ class Player:
         self._changed()
 
     def older(self) -> None:
-        """Прокрутка списка вверх: следующая страница назад открытой сессии."""
+        """▲ у верхнего края окна дорожек: следующая страница назад открытой сессии."""
         session_key = self._sessions.active
         if session_key is not None:
             self._source.older(session_key.server, session_key.id)
@@ -572,6 +577,7 @@ class Player:
             self._reset_cursor()
         self._queues.pop(session_key).clear()
         self._listed.discard(session_key)  # открыта снова — снова самая новая страница
+        self._older_done.discard(session_key)
         return was_active
 
     def select_session(self, session_key: SessionKey) -> None:
@@ -616,6 +622,7 @@ class Player:
         self._queue.paged = 0
         self._source.forget_older(session_key.server, session_key.id)
         self._listed.discard(session_key)
+        self._older_done.discard(session_key)
 
     def close_session(self) -> None:
         """Клик по открытой папке: звук стоп, активной нет, пока пользователь не выберет
@@ -785,7 +792,8 @@ class Player:
         sessions = self._sessions.sessions
         return PlayerState(self._status, current, self._now(), length,
                            messages, self._output_down, lengths,
-                           sessions, self._sessions.active, self._autoplay, self._error)
+                           sessions, self._sessions.active, self._autoplay, self._error,
+                           self._tail, self._sessions.active not in (None, *self._older_done))
 
     def toggle_play_pause(self) -> None:
         """Кнопка play/pause: playing — пауза с запомненной позицией; paused — с неё дальше;

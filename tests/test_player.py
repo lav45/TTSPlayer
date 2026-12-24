@@ -3681,6 +3681,14 @@ class PlayerFeedTest(PlayerCase):
         self.player.older()
         self.assertEqual([(SERVER, "S")] * 2, self.feed.older_calls)
 
+    def test_state_says_whether_older_pages_remain_and_window_tail(self) -> None:
+        self.assertEqual((True, 5), (self.state().older, self.state().tail))
+        self.listed([1, 2], done=True)
+        self.assertFalse(self.state().older)
+        self.player.close_session()
+        self.player.select_session(key("S"))  # открыта снова — листание сначала
+        self.assertTrue(self.state().older)
+
     def test_message_of_session_closed_here_opens_it_again(self) -> None:
         self.player.remove_session(key("S"))
         self.player.message_created(SERVER, "S", MessageInfo(7, "reply", AT))

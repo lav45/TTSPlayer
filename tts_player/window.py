@@ -29,7 +29,8 @@ from tts_player.tts_client import CatalogVoice, TtsClient, TtsError, Voice  # no
 from tts_player.view import (CatalogRow, MessageRow, ServerListed, SessionRow, catalog_rows,  # noqa: E402
                              dragged_rows, drop_gap, gap_row, play_pause_enabled,
                              play_pause_label, position_label, stop_enabled, text_play_enabled,
-                             text_play_pause_label, text_position_label, tree_rows, with_server)
+                             text_play_pause_label, text_position_label, tree_rows, with_server,
+                             TrackWindow)
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +48,13 @@ REMOVE_SESSION_QUESTION = "Удалить сессию «{title}»?"
 REMOVE_SESSION_DETAIL = "Сообщения сессии и их звук будут удалены."
 REMOVE_SESSION_CANCEL = "Отмена"
 REMOVE_SESSION_ACCEPT = "Удалить"
+# стрелки окна дорожек открытой папки — ссылки левее «[ удалить ]» (view.TrackWindow)
+TRACK_UP = "track-up"  # имена виджетов стрелок
+TRACK_DOWN = "track-down"
+TRACK_UP_LINK = "▲"
+TRACK_DOWN_LINK = "▼"
+TRACK_UP_TIP = "Сообщение раньше"
+TRACK_DOWN_TIP = "Сообщение позже"
 TEXT_SCREEN_TITLE = "Озвучка текста"  # заголовок экрана "text"
 SAVED_TEXT = "Настройки сохранены"
 VOICE_MISSING_TEXT = "Голоса «{chosen}» нет в TTS сервисе — звучит «{voice}»"
@@ -160,8 +168,9 @@ class PlayerWindow(Gtk.Window):
 
     "main" сверху вниз: ряд служебных значков — слева «Настройки», справа «Озвучить свой
     текст»; дерево сессий — папки (открыта одна или ни одной: открытая — активная), дорожки
-    открытой — под её заголовком с отступом, справа в строке папки — ссылка «[ удалить ]»
-    (после подтверждения); папку перетаскивают за заголовок вверх или вниз
+    открытой — под её заголовком с отступом, окном из «Хвост очереди» сообщений (TrackWindow:
+    последние, ▲ ▼ левее ссылки «[ удалить ]» сдвигают его на одно), справа в строке папки —
+    ссылка «[ удалить ]» (после подтверждения); папку перетаскивают за заголовок вверх или вниз
     (Player.move_session); ползунок позиции; строка сбоя синтеза (PlayerState.error); ряд со
     временем слева, ⏹, play/pause и ⏩ автовоспроизведения справа (⏩ — крайняя справа):
     нажатая ⏩ открывает новые сессии и сессию, где вводят текст; отжатая — нет.
@@ -223,6 +232,7 @@ class PlayerWindow(Gtk.Window):
         # сообщения последнего состояния: строки равны по тексту, а объекты Message могут быть
         # новыми, поэтому снимок обновляется на каждом состоянии, а не только при перестройке
         self._shown_messages: list[Message] = []
+        self._track = TrackWindow()  # какие дорожки открытой папки видны
         self.set_default_size(self.DEFAULT_WIDTH, self.DEFAULT_HEIGHT)
         self.set_icon_name(APP_ICON)
 
@@ -269,7 +279,6 @@ class PlayerWindow(Gtk.Window):
         self.tree.connect("button-release-event", self._on_tree_release)
         scrolled = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         scrolled.add(self.tree)
-        scrolled.connect("edge-reached", self._on_list_edge)
         self.main_error = self._status_label()
         self.main_error.get_style_context().add_class(STATUS_ERROR)
 
@@ -814,10 +823,15 @@ class PlayerWindow(Gtk.Window):
         self._player.apply_prefs(prefs)
         return adopted
 
-    def _on_list_edge(self, _scrolled: Gtk.ScrolledWindow, position: Gtk.PositionType) -> None:
-        """Список докручен до верхнего края — страница сообщений открытой сессии назад."""
-        if position == Gtk.PositionType.TOP:
+    def _track_up(self) -> None:
+        """▲: окно дорожек на одно сообщение старше; у верхнего края — страница назад."""
+        if self._track.up():
             self._player.older()
+        self._show_state(self._player.state())
+
+    def _track_down(self) -> None:
+        self._track.down()
+        self._show_state(self._player.state())
 
     def _save_settings(self) -> None:
         """Хвост, флажок паузы, пауза до и после речи, сроки хранения, список серверов, голос и
@@ -939,7 +953,7 @@ class PlayerWindow(Gtk.Window):
         self.main_error.set_text(state.error)
         self.main_error.set_visible(bool(state.error))
         self._shown_messages = state.messages
-        self._show_rows(tree_rows(state))
+        self._show_rows(tree_rows(state, self._track))
 
     def _on_row_activated(self, _list, row: Gtk.ListBoxRow) -> None:
         """Клик по заголовку закрытой папки открывает её сессию, открытой — закрывает; клик по
@@ -1102,8 +1116,9 @@ class PlayerWindow(Gtk.Window):
         label.set_attributes(attributes)
 
     def _folder_row(self, item: SessionRow) -> Gtk.Box:
-        """▾/▸, значок папки, «проект · id» (открытая — жирным), справа ссылка «[ удалить ]».
-        Щелчок по ссылке строку не активирует: папка не открывается и не закрывается."""
+        """▾/▸, значок папки, «проект · id» (открытая — жирным), справа ссылка «[ удалить ]», у
+        открытой левее неё — стрелки окна дорожек ▲ ▼ (недоступная — бледная). Щелчок по ссылке
+        строку не активирует: папка не открывается и не закрывается."""
         arrow = Gtk.Label(label=FOLDER_OPEN_ARROW if item.open else FOLDER_CLOSED_ARROW)
         icon = Gtk.Image.new_from_icon_name(
             FOLDER_OPEN_ICON if item.open else FOLDER_CLOSED_ICON, Gtk.IconSize.MENU)
@@ -1115,6 +1130,11 @@ class PlayerWindow(Gtk.Window):
         line.pack_start(icon, False, False, 0)
         line.pack_start(title, True, True, 0)
         line.pack_end(self._session_link(item), False, False, 0)
+        if item.open:
+            line.pack_end(self._link(TRACK_DOWN, TRACK_DOWN_LINK, TRACK_DOWN_TIP,
+                                     self._track_down if item.down else None), False, False, 0)
+            line.pack_end(self._link(TRACK_UP, TRACK_UP_LINK, TRACK_UP_TIP,
+                                     self._track_up if item.up else None), False, False, 0)
         return line
 
     def _session_link(self, item: SessionRow) -> Gtk.EventBox:
@@ -1122,17 +1142,27 @@ class PlayerWindow(Gtk.Window):
         убирает сессию из списка (Player.remove_session), даже если её чат ещё открыт. Вид — цвет ссылки
         из темы без подчёркивания (состояние LINK, а не <a>: у <a> GTK3 подчёркивает), щелчок принимает EventBox поверх текста: нажатие и отпускание не
         доходят до строки списка, и папка не открывается и не закрывается."""
-        command = lambda: self._confirm_remove(item)  # noqa: E731
-        label = Gtk.Label(label=REMOVE_SESSION_LINK, xalign=1.0)
-        label.set_state_flags(Gtk.StateFlags.LINK, False)
+        return self._link(SESSION_LINK, REMOVE_SESSION_LINK, REMOVE_SESSION_TIP,
+                          lambda: self._confirm_remove(item))
+
+    def _link(self, name: str, text: str, tip: str,
+              command: Callable[[], None] | None) -> Gtk.EventBox:
+        """Ссылка в строке папки (см. _session_link); command None — недоступна: бледная, щелчок
+        поглощается и ничего не делает."""
+        label = Gtk.Label(label=text, xalign=1.0)
         link = Gtk.EventBox(above_child=True)  # своё окно: курсор только над ссылкой
-        link.set_name(SESSION_LINK)
+        link.set_name(name)
         link.add(label)
-        link.set_tooltip_text(REMOVE_SESSION_TIP)
+        link.set_tooltip_text(tip)
         link.connect("button-press-event", self._on_link_press)
+        action = command or (lambda: None)
         link.connect("button-release-event",
-                     lambda _box, event: self._on_link_release(event, command))
-        link.connect("realize", self._on_link_realize)
+                     lambda _box, event: self._on_link_release(event, action))
+        if command is None:
+            label.set_sensitive(False)
+        else:
+            label.set_state_flags(Gtk.StateFlags.LINK, False)
+            link.connect("realize", self._on_link_realize)
         return link
 
     def _confirm_remove(self, item: SessionRow) -> None:

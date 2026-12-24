@@ -34,7 +34,7 @@ from tts_player.sessions import Session  # noqa: E402
 from tts_player.tts_client import CatalogVoice, TtsError, Voice  # noqa: E402
 from tts_player.view import play_pause_label, position_label  # noqa: E402
 from tts_player import window as window_module  # noqa: E402
-from tts_player.window import (EMPTY_RANGE_S, SESSION_LINK, TEXT_PADDING,  # noqa: E402
+from tts_player.window import (EMPTY_RANGE_S, SESSION_LINK, TEXT_PADDING, TRACK_DOWN, TRACK_UP,  # noqa: E402
                                PlayerWindow, TrayIcon, tray_click, tray_menu)
 
 if not Gtk.init_check(None)[0]:
@@ -727,13 +727,44 @@ class PlayerWindowTest(unittest.TestCase):
             scrolled = scrolled.get_parent()
         return scrolled
 
-    def test_scroll_to_top_of_list_asks_older_messages(self) -> None:
-        """Прокрутка списка до верхнего края — страница сообщений назад (Player.older); нижний край — нет."""
-        scrolled = self.message_list()
-        scrolled.emit("edge-reached", Gtk.PositionType.BOTTOM)
+    def test_scroll_to_top_of_list_does_not_ask_older_messages(self) -> None:
+        """Страницу назад просит ▲, а не прокрутка списка."""
+        self.message_list().emit("edge-reached", Gtk.PositionType.TOP)
         self.assertEqual([], self.player.calls)
-        scrolled.emit("edge-reached", Gtk.PositionType.TOP)
+
+    def arrow(self, name: str) -> Gtk.EventBox:
+        box = self.row_box(0)
+        return next(child for child in box.get_children() if child.get_name() == name)
+
+    def track_titles(self) -> list[str]:
+        return [self.texts(i)[0] for i in range(1, len(self.window.tree.get_children()) - 1)]  # без закрытой папки
+
+    def test_open_folder_shows_tail_tracks_and_arrows_move_window_by_one(self) -> None:
+        messages = [replace(message(str(i)), text=f"m{i}") for i in range(7)]
+        self.player.change(replace(self.open_first(None, "idle", messages), tail=3, older=True))
+        flush()
+        self.assertEqual(["m4", "m5", "m6"], self.track_titles())
+        up, down = self.arrow(TRACK_UP), self.arrow(TRACK_DOWN)
+        self.assertEqual((True, False), (up.get_child().get_sensitive(), down.get_child().get_sensitive()))
+        self.player.calls.clear()
+        self.click(down)  # недоступная — ничего
+        self.assertEqual(["m4", "m5", "m6"], self.track_titles())
+        self.click(self.arrow(TRACK_UP))
+        self.assertEqual(["m3", "m4", "m5"], self.track_titles())
+        self.assertTrue(self.arrow(TRACK_DOWN).get_child().get_sensitive())
+        for _ in range(3):
+            self.click(self.arrow(TRACK_UP))
+        self.assertEqual(["m0", "m1", "m2"], self.track_titles())
+        self.assertEqual([], self.player.calls)
+        self.click(self.arrow(TRACK_UP))  # у верхнего края — страница назад
         self.assertEqual([("older",)], self.player.calls)
+        self.click(self.arrow(TRACK_DOWN))
+        self.assertEqual(["m1", "m2", "m3"], self.track_titles())
+
+    def test_closed_folder_has_no_arrows(self) -> None:
+        names = [child.get_name() for child in self.row_box(4).get_children()]
+        self.assertNotIn(TRACK_UP, names)
+        self.assertNotIn(TRACK_DOWN, names)
 
     def test_main_screen_order_top_to_bottom(self) -> None:
         w = self.window

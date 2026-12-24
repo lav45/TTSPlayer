@@ -8,7 +8,10 @@ from tts_player.player import PlayerState
 from tts_player.sessions import Session, SessionKey
 from tts_player.text_speaker import TextState
 from tts_player.tts_client import CatalogVoice
-from tts_player.view import (CatalogRow, MessageRow, ServerListed, SessionRow, catalog_rows, dragged_rows, drop_gap,
+from dataclasses import replace
+
+from tts_player.view import (CatalogRow, MessageRow, ServerListed, SessionRow, TrackWindow, catalog_rows,
+                             dragged_rows, drop_gap,
                              format_size, gap_row, play_pause_enabled,
                              play_pause_label, position_label, rows, session_rows,
                              stop_enabled, text_play_enabled,
@@ -144,6 +147,87 @@ class TreeRowsTest(unittest.TestCase):
 
     def test_empty(self):
         self.assertEqual(tree_rows(state()), [])
+
+
+class TrackWindowTest(unittest.TestCase):
+    """Окно дорожек открытой папки: 8 сообщений, хвост 3."""
+    SESSIONS = SessionRowsTest.SESSIONS
+
+    def setUp(self):
+        self.messages = [message(str(i)) for i in range(8)]
+        self.track = TrackWindow()
+        self.state = state(messages=self.messages, sessions=self.SESSIONS, active=self.SESSIONS[0].key)
+        self.state = replace(self.state, tail=3, older=False)
+
+    def frame(self, **changes) -> list[int]:
+        self.state = replace(self.state, **changes)
+        return list(self.track.frame(self.state))
+
+    def test_default_is_last_tail_messages_down_disabled_up_enabled(self):
+        self.assertEqual([5, 6, 7], self.frame())
+        self.assertEqual((True, False), (self.track.can_up(self.state), self.track.can_down()))
+
+    def test_up_moves_one_older_and_down_returns(self):
+        self.frame()
+        self.assertFalse(self.track.up())
+        self.assertEqual([4, 5, 6], self.frame())
+        self.assertTrue(self.track.can_down())
+        self.track.down()
+        self.assertEqual([5, 6, 7], self.frame())
+        self.assertFalse(self.track.can_down())
+
+    def test_at_top_up_asks_older_only_while_server_has_more(self):
+        for _ in range(5):
+            self.frame()
+            self.track.up()
+        self.assertEqual([0, 1, 2], self.frame())
+        self.assertFalse(self.track.can_up(self.state))
+        self.assertTrue(self.track.can_up(replace(self.state, older=True)))
+        self.assertTrue(self.track.up())
+
+    def test_page_arriving_after_up_at_top_moves_one_older(self):
+        short = self.messages[5:]
+        self.assertEqual([0, 1, 2], self.frame(messages=short))
+        self.assertTrue(self.track.up())
+        self.assertEqual([4, 5, 6], self.frame(messages=self.messages))
+
+    def test_down_before_page_arrives_cancels_waiting(self):
+        for _ in range(6):
+            self.frame()
+            self.track.up()
+        self.assertEqual([0, 1, 2], self.frame())
+        self.track.down()
+        self.assertEqual([1, 2, 3], self.frame())
+        self.assertEqual([1, 2, 3], self.frame())
+
+    def test_shifted_window_stays_on_new_messages(self):
+        self.frame()
+        self.track.up()
+        self.frame()
+        self.assertEqual([4, 5, 6], self.frame(messages=[*self.messages, message("new")]))
+
+    def test_current_leaving_window_brings_it_back(self):
+        self.assertEqual([2, 3, 4], self.frame(current=self.messages[2]))
+        self.assertEqual([3, 4, 5], self.frame(current=self.messages[5]))
+        self.assertEqual([5, 6, 7], self.frame(current=self.messages[7]))
+
+    def test_same_current_does_not_pull_window(self):
+        self.frame(current=self.messages[7])
+        self.track.up()
+        self.assertEqual([4, 5, 6], self.frame())
+
+    def test_other_folder_resets_to_last(self):
+        self.frame()
+        self.track.up()
+        self.frame()
+        self.frame(active=self.SESSIONS[1].key)
+        self.assertEqual([5, 6, 7], self.frame(active=self.SESSIONS[0].key))
+
+    def test_tree_rows_shows_window_and_arrows_on_open_folder(self):
+        tree = tree_rows(self.state, self.track)
+        self.assertEqual([5, 6, 7], [r.index for r in tree if isinstance(r, MessageRow)])
+        self.assertEqual([(True, False), (False, False)],
+                         [(r.up, r.down) for r in tree if isinstance(r, SessionRow)])
 
 
 class DropTest(unittest.TestCase):
