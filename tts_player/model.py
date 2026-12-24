@@ -53,7 +53,8 @@ class Message:
     voice — голос, которым озвучен (или озвучивается) кэш: сравнивается с голосом настроек при
     начале проигрывания. received_at — время сообщения на сервере (at), по нему строка списка и
     срок кэша. Сравнивается по идентичности: два объекта — два разных сообщения очереди.
-    project — папка его сессии.
+    project — папка его сессии. title — заголовок сервера (начало текста, длинный обрезан с «…»):
+    приходит с message.created и страницей, строка списка показывает его и без текста; "" — не пришёл.
     heard — сообщение прослушано (MessageQueue.mark_heard): его поздние предложения
     не добавляются.
     speech — предложения текста для синтеза (SentenceSplitter: speech_sentences); None — ещё не
@@ -87,4 +88,5 @@ class Message:
     speech: list[str] | None = None
     pieces: dict[str, int] = field(default_factory=dict)
     failed: set[int] = field(default_factory=set)
+    title: str = ""
 

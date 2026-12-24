@@ -6,7 +6,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from tts_server.store import Store
+from tts_server.store import TITLE_CHARS, Store, title
 
 
 class StoreTestCase(unittest.TestCase):
@@ -68,7 +68,7 @@ class AddMessageTest(StoreTestCase):
         self.assertEqual(["session.opened", "message.created"], [event.type for event in events])
         self.assertEqual(events[1].n, number)
         self.assertEqual(
-            {"id": number, "session_id": "s1", "kind": "reply", "at": events[1].at},
+            {"id": number, "session_id": "s1", "kind": "reply", "title": "привет", "at": events[1].at},
             events[1].data,
         )
         self.assertEqual(
@@ -307,7 +307,8 @@ class PageTest(StoreTestCase):
         self.assertEqual(numbers[15:], self.ids(page))
         self.assertEqual((str(numbers[-1]), f"-{numbers[15]}", False), (page["iterator"], page["prevIterator"], page["done"]))
         events = {event.n: event for event in self.events()}
-        self.assertEqual({"id": numbers[15], "kind": "reply", "at": events[numbers[15]].at}, page["data"][0])
+        self.assertEqual({"id": numbers[15], "kind": "reply", "title": "сообщение 15", "at": events[numbers[15]].at},
+                         page["data"][0])
 
     def test_minus_iterator_steps_back_until_done(self):
         numbers = self.fill(25)
@@ -576,6 +577,17 @@ class PersistenceTest(StoreTestCase):
         self.assertNotIn("text", created.data)
         self.assertEqual("раз", self.store.message("s1", number)["text"])
 
+    def test_message_created_without_title_gets_it_from_text_on_open(self):
+        """Журнал, записанный до заголовков: message.created получает title из текста сообщения."""
+        number = self.store.add_message("s1", "reply", "раз\nдва")
+        with self.store.transaction() as db:
+            db.execute("UPDATE events SET data = json_remove(data, '$.title') WHERE type = 'message.created'")
+        self.assertNotIn("title", self.events()[-1].data)
+
+        self.reopen()
+
+        self.assertEqual((number, "раз два"), (self.events()[-1].data["id"], self.events()[-1].data["title"]))
+
     def test_sessions_messages_and_events_survive_reopening(self):
         self.store.open_session("s1", "/proj", "opencode")
         number = self.store.add_message("s1", "reply", "раз")
@@ -623,3 +635,27 @@ class TransactionIsolationTest(StoreTestCase):
         self.assertEqual([], self.events())
         self.assertEqual([], self.rows("SELECT session_id FROM sessions"))
         self.assertEqual([], self.rows("SELECT id FROM messages"))
+
+
+class TitleTest(unittest.TestCase):
+    def test_short_text_is_one_line(self):
+        self.assertEqual("раз два три", title("  раз\n\nдва\tтри "))
+
+    def test_long_text_is_cut_by_word_with_mark_within_limit(self):
+        text = " ".join(f"слово{i}," for i in range(60))
+
+        cut = title(text)
+
+        self.assertLessEqual(len(cut), TITLE_CHARS)
+        self.assertTrue(cut.endswith("…"))
+        self.assertTrue(text.startswith(cut.removesuffix("…")))
+        self.assertTrue(cut.removesuffix("…")[-1].isdigit())  # без запятой перед «…»
+        self.assertGreater(len(cut), TITLE_CHARS - 12)
+
+    def test_text_of_limit_length_is_whole(self):
+        self.assertEqual("я" * TITLE_CHARS, title("я" * TITLE_CHARS))
+
+    def test_word_longer_than_limit_is_cut_by_chars(self):
+        cut = title("я" * (TITLE_CHARS * 2))
+
+        self.assertEqual(("я" * (TITLE_CHARS - 1)) + "…", cut)

@@ -72,6 +72,13 @@ class MessagesTest(ServerApiTestCase):
             iterator="5", prev_iterator="-4", done=False,
         ))
 
+    def test_page_item_title_is_read_and_missing_one_is_empty(self) -> None:
+        from tts_player.server_api import MessageInfo
+        self.route("/sessions/s1/messages", {**PAGE, "data": [{"id": 4, "kind": "reply", "at": "t4", "title": "Готово…"},
+                                                               {"id": 5, "kind": "reply", "at": "t5"}]})
+        self.assertEqual([MessageInfo(4, "reply", "t4", "Готово…"), MessageInfo(5, "reply", "t5", "")],
+                         self.api.messages("s1").items)
+
     def test_page_without_neighbours_has_none_iterators(self) -> None:
         self.route("/sessions/s1/messages", {"data": [], "iterator": None, "prevIterator": None, "done": True})
         page = self.api.messages("s1")

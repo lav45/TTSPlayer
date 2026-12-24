@@ -112,6 +112,7 @@ class SavedMessages:
             "session_id": message.session_id,
             "number": message.number,
             "project": message.project,
+            "title": message.title,
             "text": message.text,
             "no_text": message.no_text,
             "voice": None if message.voice is None else vars(message.voice),
@@ -132,6 +133,7 @@ class SavedMessages:
             session_id=self._text(item["session_id"]),
             number=self._count(item["number"]),
             project=self._optional_text(item["project"]),
+            title=self._text(item.get("title", "")),  # файл до заголовков — без него
             text=self._optional_text(item["text"]),
             no_text=bool(item["no_text"]),
             voice=self._voice(item["voice"]),

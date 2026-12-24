@@ -73,6 +73,15 @@ class RowsTest(unittest.TestCase):
         m = message(received_at=CREATED_AT, project="p", no_text=True)
         self.assertEqual("нет текста", rows(state(messages=[m]))[0].title)
 
+    def test_title_from_server_before_and_after_text(self):
+        """Заголовок сервера показывается сразу, без текста, и не меняется, когда текст скачан."""
+        m = message(received_at=CREATED_AT, project="p", title="Причина в принудительном gc…")
+        self.assertEqual("Причина в принудительном gc…", rows(state(messages=[m]))[0].title)
+        m.text = "Причина в принудительном gc после каждого запроса"
+        self.assertEqual("Причина в принудительном gc…", rows(state(messages=[m]))[0].title)
+        m.no_text = True
+        self.assertEqual("нет текста", rows(state(messages=[m]))[0].title)
+
     def test_title_is_first_words_of_text(self):
         m = message(received_at=CREATED_AT, project="p", text="Готово:  тесты\nпрошли.")
         self.assertEqual("Готово: тесты прошли.", rows(state(messages=[m]))[0].title)

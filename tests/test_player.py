@@ -3532,6 +3532,15 @@ class PlayerFeedTest(PlayerCase):
         self.listed([1, 2])
         self.assertEqual([2], self.numbers())
 
+    def test_title_of_created_and_listed_message_is_kept_without_text(self) -> None:
+        """Заголовок сервера — в сообщении сразу, текст ещё не скачан."""
+        self.player.start()
+        self.open_session("S")
+        self.player.message_created(SERVER, "S", MessageInfo(5, "reply", AT, "Новое…"))
+        self.player.messages_listed(SERVER, "S", [MessageInfo(3, "reply", AT, "Старое")], False)
+        titles = {m.number: (m.title, m.text) for m in self.player._queues[key("S", SERVER)].messages}
+        self.assertEqual({3: ("Старое", None), 5: ("Новое…", None)}, titles)
+
     def heard_first(self) -> None:
         """Сообщение 1 дослушано: его номер запомнен."""
         self.start_with(A0)

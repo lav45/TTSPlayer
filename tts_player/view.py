@@ -58,10 +58,12 @@ def _project(message: Message) -> str:
 
 
 def _subject(message: Message) -> str:
-    """Первые TITLE_WORDS слов озвученного текста одной строкой; сервер текста не отдал — NO_TEXT;
-    без текста — проект."""
+    """Сервер текста не отдал — NO_TEXT; заголовок сервера (title) — он; без него — первые TITLE_WORDS
+    слов текста одной строкой; без текста — проект."""
     if message.no_text:
         return NO_TEXT
+    if message.title:
+        return message.title
     words = (message.text or "").split()
     if not words:
         return _project(message)

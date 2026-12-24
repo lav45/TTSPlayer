@@ -28,8 +28,9 @@ verified: 2026-12-19T15:42:44Z
 | `messages(session_id, iterator, limit)` | `GET /sessions/{sid}/messages?limit=&iterator=` | `Page(items, iterator, prev_iterator, done)`      |
 | `message(session_id, message_id)`       | `GET /sessions/{sid}/messages/{id}`             | `Message(id, session_id, kind, text, at)`         |
 
-`items` — `MessageInfo(id, kind, at)` без текста; `cwd` может быть `None`. `session_id` в пути кодируется целиком (`/` и
-пробел тоже). `iterator` и `limit` уходят в запрос как есть, без них — не уходят; их допустимость решает сервер (400).
+`items` — `MessageInfo(id, kind, at, title)` без текста (`title` — заголовок сервера, нет в ответе — `""`; необязательны
+поля со значением по умолчанию); `cwd` может быть `None`. `session_id` в пути кодируется целиком (`/` и пробел тоже).
+`iterator` и `limit` уходят в запрос как есть, без них — не уходят; их допустимость решает сервер (400).
 
 ## Ошибки
 

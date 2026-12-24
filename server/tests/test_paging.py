@@ -54,7 +54,7 @@ class MessagesPageTest(PagingTestCase):
         self.assertEqual(200, status)
         created = self.store.events_after(0)[-1]
         self.assertEqual(
-            {"data": [{"id": number, "kind": "reply", "at": created.at}],
+            {"data": [{"id": number, "kind": "reply", "title": "текст 0", "at": created.at}],
              "iterator": str(number), "prevIterator": f"-{number}", "done": True},
             body,
         )

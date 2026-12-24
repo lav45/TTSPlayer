@@ -5,6 +5,7 @@ ServerApi.sessions, messages и message разбирают ответы серв
 любой другой сбой — ServerError с причиной. Только стандартная библиотека.
 """
 import contextlib
+import dataclasses
 import http.client
 import json
 import typing
@@ -35,6 +36,7 @@ class MessageInfo:
     id: int
     kind: str
     at: str
+    title: str = ""  # заголовок сервера: начало текста одной строкой, длинный обрезан с «…»; "" — не пришёл
 
 
 @dataclass(frozen=True)
@@ -99,10 +101,13 @@ class ServerApi:
 
     @staticmethod
     def build(kind: type, item):
-        """kind из известных полей объекта item; лишние поля игнорируются."""
+        """kind из известных полей объекта item; лишние поля игнорируются, поля со значением по умолчанию
+        необязательны (сервер до них их не отдаёт)."""
         if not isinstance(item, dict):
             raise TypeError(f"{kind.__name__}: {item!r} не объект")
-        return kind(**{name: field(item, name, hint) for name, hint in typing.get_type_hints(kind).items()})
+        optional = {f.name for f in dataclasses.fields(kind) if f.default is not dataclasses.MISSING}
+        return kind(**{name: field(item, name, hint) for name, hint in typing.get_type_hints(kind).items()
+                       if name in item or name not in optional})
 
     @contextlib.contextmanager
     def expect_shape(self) -> Iterator[None]:

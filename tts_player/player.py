@@ -543,7 +543,7 @@ class Player:
         """Сообщение сервера без текста: папка — имя сессии, время — at сервера."""
         project = next((s.project for s in self._sessions.sessions if s.key == session_key), "")
         return Message(session_key.server, session_key.id, item.id, project=project or None,
-                       received_at=self._time_of(item.at), sent=False)
+                       received_at=self._time_of(item.at), sent=False, title=item.title)
 
     @staticmethod
     def _time_of(at: str) -> float | None:

@@ -14,6 +14,8 @@ type Kind = Literal["reply", "intermediate", "question"]
 
 # Сессию открыло сообщение, а не клиент: каким harness'ом, неизвестно.
 UNKNOWN_HARNESS = "unknown"
+TITLE_CHARS = 120  # заголовок сообщения (title) не длиннее, с CUT_MARK
+CUT_MARK = "…"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -102,8 +104,8 @@ class Store:
                 "INSERT INTO messages (id, session_id, kind, text, at) VALUES (?, ?, ?, ?, ?)",
                 (number, session_id, kind, text, at),
             )
-            # текст — только по номеру (message): в журнале и потоке событий его нет
-            data = {"id": number, "session_id": session_id, "kind": kind, "at": at}
+            # текст — только по номеру (message): в журнале и потоке событий — его заголовок
+            data = {"id": number, "session_id": session_id, "kind": kind, "title": title(text), "at": at}
             self._record(number, "message.created", data, at)
             return number
 
@@ -172,10 +174,11 @@ class Store:
                 return None
             # на одну строку больше страницы: есть ли что-то дальше в сторону запроса
             rows = self._db.execute(
-                f"SELECT id, kind, at FROM messages WHERE session_id = ? {condition} ORDER BY id {order} LIMIT ?",
+                f"SELECT id, kind, text, at FROM messages WHERE session_id = ? {condition} ORDER BY id {order} LIMIT ?",
                 (session_id, *bound, limit + 1),
             ).fetchall()
-        items = sorted(({"id": number, "kind": kind, "at": at} for number, kind, at in rows[:limit]),
+        items = sorted(({"id": number, "kind": kind, "title": title(text), "at": at}
+                        for number, kind, text, at in rows[:limit]),
                        key=lambda item: item["id"])
         return Page(
             data=items,
@@ -297,12 +300,21 @@ class Store:
     def _migrate(self) -> None:
         """Файл, записанный до отметки закрытия: колонка добавляется, его сессии — активные (закрытые тогда
         удалялись). Файл без номера и времени открытия: они берутся из последнего session.opened сессии. Журнал до К6
-        хранил текст в message.created: текст убирается, он отдаётся только по номеру сообщения."""
+        хранил текст в message.created: текст убирается, он отдаётся только по номеру сообщения. message.created без
+        заголовка получает его из текста сообщения."""
         with self.transaction():
             self._db.execute(
                 "UPDATE events SET data = json_remove(data, '$.text') "
                 "WHERE type = 'message.created' AND json_type(data, '$.text') IS NOT NULL"
             )
+            untitled = self._db.execute(
+                "SELECT events.n, messages.text FROM events JOIN messages ON messages.id = events.n "
+                "WHERE events.type = 'message.created' AND json_type(events.data, '$.title') IS NULL"
+            ).fetchall()
+            for number, text in untitled:
+                self._db.execute(
+                    "UPDATE events SET data = json_set(data, '$.title', ?) WHERE n = ?", (title(text), number)
+                )
             columns = {row[1] for row in self._db.execute("PRAGMA table_info(sessions)")}
             if "closed" not in columns:
                 self._db.execute("ALTER TABLE sessions ADD COLUMN closed INTEGER NOT NULL DEFAULT 0")
@@ -369,3 +381,15 @@ def _events(rows: list[tuple]) -> list[Event]:
 
 def _now() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat()
+
+
+def title(text: str) -> str:
+    """Заголовок сообщения: текст одной строкой (пробелы и переводы строк — один пробел) не длиннее TITLE_CHARS;
+    длиннее — обрезан по последнему пробелу (слова без пробелов — по TITLE_CHARS) и кончается CUT_MARK."""
+    line = " ".join(text.split())
+    if len(line) <= TITLE_CHARS:
+        return line
+    head = line[: TITLE_CHARS - len(CUT_MARK) + 1]
+    cut = head.rfind(" ")
+    head = head[:cut] if cut > 0 else head[:-1]
+    return head.rstrip(" ,.;:—-") + CUT_MARK

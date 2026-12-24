@@ -35,7 +35,7 @@ class SavedMessagesTest(unittest.TestCase):
         return Sentence(int(name[:19]), "aa", "S", "aa", index, path)
 
     def snapshot(self) -> QueueSnapshot:
-        unheard = Message(SERVER, "S", 10, project="/w/p", text="Привет", voice=VOICE,
+        unheard = Message(SERVER, "S", 10, project="/w/p", text="Привет", voice=VOICE, title="Привет",
                           task_ids={"aa", "bb"},
                           sentences=[self.sentence(S0, 0), self.sentence(S1, 1)],
                           received_at=5.0)
@@ -51,7 +51,7 @@ class SavedMessagesTest(unittest.TestCase):
         return (message.server, message.session_id, message.number, message.no_text, message.project, message.text, message.voice,
                 message.task_ids, message.sentences, message.received_at,
                 message.sent, message.heard, message.deferred,
-                message.played_indices, message.pieces)
+                message.played_indices, message.pieces, message.title)
 
     def test_round_trip_and_file_kept_after_load(self):
         """Файл остаётся после чтения: процесс, убитый до следующей записи, найдёт его снова."""
