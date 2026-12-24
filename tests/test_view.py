@@ -241,9 +241,19 @@ class TrackWindowTest(unittest.TestCase):
         bar = track_bar(replace(self.state, current=self.messages[6]), self.track)
         self.assertEqual(TrackBar(True, False, ("hidden",) * 5 + ("shown", "current", "shown")), bar)
 
-    def test_arrows_disabled_while_messages_fit_tail_even_with_older_pages(self):
+    def test_queue_trimmed_to_tail_with_older_pages_on_server_has_up(self):
+        """Очередь держит не больше хвоста: ▲ доступна по страницам назад на сервере, а не по длине очереди."""
         bar = track_bar(replace(self.state, messages=self.messages[:3], older=True), self.track)
+        self.assertEqual(TrackBar(True, False, ("shown",) * 3), bar)
+
+    def test_arrows_disabled_when_whole_session_fits_window(self):
+        bar = track_bar(replace(self.state, messages=self.messages[:3], older=False), self.track)
         self.assertEqual(TrackBar(False, False, ("shown",) * 3), bar)
+
+    def test_many_messages_give_ten_dots_by_share_of_queue(self):
+        many = [message(str(i)) for i in range(10000)]
+        bar = track_bar(replace(self.state, messages=many, current=many[5000]), self.track)
+        self.assertEqual(("hidden",) * 5 + ("current",) + ("hidden",) * 3 + ("shown",), bar.dots)
 
     def test_track_bar_without_open_folder_is_empty(self):
         self.assertEqual(TrackBar(), track_bar(replace(self.state, active=None), self.track))

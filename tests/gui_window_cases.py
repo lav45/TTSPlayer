@@ -773,13 +773,23 @@ class PlayerWindowTest(unittest.TestCase):
         self.assertEqual(self.message_list(), area.get_children()[0])
         self.assertEqual([self.window.track_bar], area.get_children()[1:])
 
-    def test_arrows_disabled_while_messages_fit_tail(self) -> None:
+    def test_arrows_disabled_while_whole_session_fits_window(self) -> None:
         messages = [replace(message(str(i)), text=f"m{i}") for i in range(3)]
-        self.player.change(replace(self.open_first(messages[2], "playing", messages), tail=3, older=True))
+        self.player.change(replace(self.open_first(messages[2], "playing", messages), tail=3, older=False))
         flush()
         self.assertEqual((False, False), (self.arrow(TRACK_UP).get_child().get_sensitive(),
                                           self.arrow(TRACK_DOWN).get_child().get_sensitive()))
         self.assertEqual(("shown", "shown", "current"), self.window.shown_bar.dots)
+
+    def test_queue_trimmed_to_tail_up_asks_older_page(self) -> None:
+        """Очередь держит хвост (3 из 3), на сервере есть страницы назад: ▲ доступна и просит страницу."""
+        messages = [replace(message(str(i)), text=f"m{i}") for i in range(3)]
+        self.player.change(replace(self.open_first(None, "idle", messages), tail=3, older=True))
+        flush()
+        self.assertTrue(self.arrow(TRACK_UP).get_child().get_sensitive())
+        self.player.calls.clear()
+        self.click(self.arrow(TRACK_UP))
+        self.assertEqual([("older",)], self.player.calls)
 
     def test_no_open_folder_arrows_disabled_no_dots(self) -> None:
         self.player.change(state("idle", None, [], sessions=SESSIONS))

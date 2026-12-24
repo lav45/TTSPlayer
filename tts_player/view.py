@@ -155,8 +155,9 @@ class TrackWindow:
         return self._shown
 
     def can_up(self, state: PlayerState) -> bool:
-        """Сообщений не больше окна — ▲ недоступна, даже если на сервере есть страницы назад."""
-        return len(self._messages) > self._tail and (self._shown.start > 0 or state.older)
+        """Выше окна есть загруженные сообщения или у сессии на сервере есть страницы назад (state.older).
+        Очередь держит не больше хвоста (MessageQueue.trim): длина загруженного о сессии не говорит."""
+        return self._shown.start > 0 or state.older
 
     def can_down(self) -> bool:
         return self._shown.start < len(self._messages) - self._tail
@@ -180,15 +181,17 @@ class TrackWindow:
 DOT_SHOWN = "shown"  # сообщение в окне дорожек
 DOT_HIDDEN = "hidden"  # за окном: ▲ ▼ до него доведут
 DOT_CURRENT = "current"  # текущее (звучит, на паузе), в окне или нет
+DOT_LIMIT = 10  # точек не больше: точка — доля очереди, а не сообщение
 
 
 @dataclass(frozen=True)
 class TrackBar:
-    """Колонка справа от списка, как полоса прокрутки: ▲ сверху, ▼ снизу, между ними по точке на
-    сообщение очереди открытой папки, старые сверху. Нет открытой — стрелки недоступны, точек нет."""
+    """Колонка справа от списка, как полоса прокрутки: ▲ сверху, ▼ снизу, между ними точки очереди
+    открытой папки, старые сверху: до DOT_LIMIT сообщений — по точке на сообщение, больше — точка
+    на долю очереди (где окно и текущее: сверху, посередине, снизу). Нет открытой — стрелки недоступны, точек нет."""
     up: bool = False  # ▲ доступна (TrackWindow.can_up)
     down: bool = False  # ▼ доступна (TrackWindow.can_down)
-    dots: tuple[str, ...] = ()  # DOT_SHOWN, DOT_HIDDEN, DOT_CURRENT по порядку state.messages
+    dots: tuple[str, ...] = ()  # DOT_SHOWN, DOT_HIDDEN, DOT_CURRENT сверху вниз, не больше DOT_LIMIT
 
 
 def track_bar(state: PlayerState, track: TrackWindow) -> TrackBar:
@@ -196,9 +199,18 @@ def track_bar(state: PlayerState, track: TrackWindow) -> TrackBar:
     if state.active is None:
         return TrackBar()
     shown = track.frame(state)
-    dots = tuple(DOT_CURRENT if message is state.current else DOT_SHOWN if index in shown else DOT_HIDDEN
-                 for index, message in enumerate(state.messages))
-    return TrackBar(track.can_up(state), track.can_down(), dots)
+    messages = state.messages
+    count = min(len(messages), DOT_LIMIT)
+    dots = []
+    for dot in range(count):  # точка — доля очереди: сообщений больше DOT_LIMIT — по несколько на точку
+        part = range(dot * len(messages) // count, (dot + 1) * len(messages) // count)
+        if any(messages[index] is state.current for index in part):
+            dots.append(DOT_CURRENT)
+        elif part.start < shown.stop and shown.start < part.stop:
+            dots.append(DOT_SHOWN)
+        else:
+            dots.append(DOT_HIDDEN)
+    return TrackBar(track.can_up(state), track.can_down(), tuple(dots))
 
 
 def tree_rows(state: PlayerState, track: TrackWindow | None = None) -> list[SessionRow | MessageRow]:
