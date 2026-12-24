@@ -1,7 +1,7 @@
 """Модель отображения: PlayerState и TextState -> то, что показывает окно. Без Gtk."""
 import os
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from tts_player.model import Message
 from tts_player.player import PlayerState
@@ -76,8 +76,6 @@ class SessionRow:
     title: str  # "<project> · <id[:8]>"; project пуст — NO_PROJECT
     open: bool
     id: SessionKey
-    up: bool = False  # у открытой: ▲ доступна (TrackWindow.can_up)
-    down: bool = False  # у открытой: ▼ доступна (TrackWindow.can_down)
 
 
 def rows(state: PlayerState) -> list[MessageRow]:
@@ -155,7 +153,8 @@ class TrackWindow:
         return self._shown
 
     def can_up(self, state: PlayerState) -> bool:
-        return self._shown.start > 0 or state.older
+        """Сообщений не больше окна — ▲ недоступна, даже если на сервере есть страницы назад."""
+        return len(self._messages) > self._tail and (self._shown.start > 0 or state.older)
 
     def can_down(self) -> bool:
         return self._shown.start < len(self._messages) - self._tail
@@ -176,20 +175,42 @@ class TrackWindow:
         self._top = None if start >= len(self._messages) - self._tail else self._messages[start]
 
 
+DOT_SHOWN = "shown"  # сообщение в окне дорожек
+DOT_HIDDEN = "hidden"  # за окном: ▲ ▼ до него доведут
+DOT_CURRENT = "current"  # текущее (звучит, на паузе), в окне или нет
+
+
+@dataclass(frozen=True)
+class TrackBar:
+    """Колонка справа от списка, как полоса прокрутки: ▲ сверху, ▼ снизу, между ними по точке на
+    сообщение очереди открытой папки, старые сверху. Нет открытой — стрелки недоступны, точек нет."""
+    up: bool = False  # ▲ доступна (TrackWindow.can_up)
+    down: bool = False  # ▼ доступна (TrackWindow.can_down)
+    dots: tuple[str, ...] = ()  # DOT_SHOWN, DOT_HIDDEN, DOT_CURRENT по порядку state.messages
+
+
+def track_bar(state: PlayerState, track: TrackWindow) -> TrackBar:
+    """Колонка ▲ точки ▼ для окна дорожек track (frame — тот же, что у tree_rows)."""
+    if state.active is None:
+        return TrackBar()
+    shown = track.frame(state)
+    dots = tuple(DOT_CURRENT if message is state.current else DOT_SHOWN if index in shown else DOT_HIDDEN
+                 for index, message in enumerate(state.messages))
+    return TrackBar(track.can_up(state), track.can_down(), dots)
+
+
 def tree_rows(state: PlayerState, track: TrackWindow | None = None) -> list[SessionRow | MessageRow]:
     """Папки сессий по порядку списка; дорожки — сразу за заголовком открытой: все или, с track,
-    только его окно, а у заголовка — доступность ▲ и ▼."""
+    только его окно."""
     tree: list[SessionRow | MessageRow] = []
     for folder in session_rows(state):
+        tree.append(folder)
         if not folder.open:
-            tree.append(folder)
             continue
         tracks = rows(state)
         if track is not None:
             shown = track.frame(state)
             tracks = tracks[shown.start:shown.stop]
-            folder = replace(folder, up=track.can_up(state), down=track.can_down())
-        tree.append(folder)
         tree += tracks
     return tree
 

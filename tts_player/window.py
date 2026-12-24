@@ -1,6 +1,7 @@
 """Окно плеера и значок в трее. Что показывать — решает tts_player.view над player.state();
 команды уходят в Player только через его методы."""
 import logging
+import math
 import threading
 from dataclasses import replace
 from typing import Callable
@@ -30,7 +31,7 @@ from tts_player.view import (CatalogRow, MessageRow, ServerListed, SessionRow, c
                              dragged_rows, drop_gap, gap_row, play_pause_enabled,
                              play_pause_label, position_label, stop_enabled, text_play_enabled,
                              text_play_pause_label, text_position_label, tree_rows, with_server,
-                             TrackWindow)
+                             TrackWindow, TrackBar, track_bar, DOT_CURRENT, DOT_HIDDEN)
 
 log = logging.getLogger(__name__)
 
@@ -48,9 +49,13 @@ REMOVE_SESSION_QUESTION = "Удалить сессию «{title}»?"
 REMOVE_SESSION_DETAIL = "Сообщения сессии и их звук будут удалены."
 REMOVE_SESSION_CANCEL = "Отмена"
 REMOVE_SESSION_ACCEPT = "Удалить"
-# стрелки окна дорожек открытой папки — ссылки левее «[ удалить ]» (view.TrackWindow)
+# колонка справа от списка, как полоса прокрутки: ▲, точки сообщений, ▼ (view.TrackBar)
 TRACK_UP = "track-up"  # имена виджетов стрелок
 TRACK_DOWN = "track-down"
+DOT_STEP = 14  # шаг точек, px; не помещаются — сжимаются
+DOT_RADIUS = 3.0
+DOT_WIDTH = 16  # ширина колонки точек
+DOT_HIDDEN_ALPHA = 0.3  # точка за окном дорожек — бледная
 TRACK_UP_LINK = "▲"
 TRACK_DOWN_LINK = "▼"
 TRACK_UP_TIP = "Сообщение раньше"
@@ -169,7 +174,8 @@ class PlayerWindow(Gtk.Window):
     "main" сверху вниз: ряд служебных значков — слева «Настройки», справа «Озвучить свой
     текст»; дерево сессий — папки (открыта одна или ни одной: открытая — активная), дорожки
     открытой — под её заголовком с отступом, окном из «Хвост очереди» сообщений (TrackWindow:
-    последние, ▲ ▼ левее ссылки «[ удалить ]» сдвигают его на одно), справа в строке папки —
+    последние; справа от списка колонка, как полоса прокрутки: ▲ ▼ сдвигают окно на одно — доступны,
+    когда сообщений больше хвоста, — между ними точки сообщений), справа в строке папки —
     ссылка «[ удалить ]» (после подтверждения); папку перетаскивают за заголовок вверх или вниз
     (Player.move_session); ползунок позиции; строка сбоя синтеза (PlayerState.error); ряд со
     временем слева, ⏹, play/pause и ⏩ автовоспроизведения справа (⏩ — крайняя справа):
@@ -279,6 +285,20 @@ class PlayerWindow(Gtk.Window):
         self.tree.connect("button-release-event", self._on_tree_release)
         scrolled = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         scrolled.add(self.tree)
+        # справа от списка — колонка ▲ точки ▼ окна дорожек (TrackBar)
+        self.shown_bar: TrackBar | None = None
+        self._up_slot = Gtk.Box()
+        self._down_slot = Gtk.Box()
+        self.track_dots = Gtk.DrawingArea()
+        self.track_dots.set_size_request(DOT_WIDTH, -1)
+        self.track_dots.connect("draw", self._draw_dots)
+        self.track_bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.track_bar.pack_start(self._up_slot, False, False, 0)
+        self.track_bar.pack_start(self.track_dots, True, True, 0)
+        self.track_bar.pack_end(self._down_slot, False, False, 0)
+        list_area = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        list_area.pack_start(scrolled, True, True, 0)
+        list_area.pack_start(self.track_bar, False, False, 0)
         self.main_error = self._status_label()
         self.main_error.get_style_context().add_class(STATUS_ERROR)
 
@@ -289,7 +309,7 @@ class PlayerWindow(Gtk.Window):
 
         main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=SCREEN_MARGIN)
         main.pack_start(tools, False, False, 0)
-        main.pack_start(scrolled, True, True, 0)
+        main.pack_start(list_area, True, True, 0)
         main.pack_start(self.scale, False, False, 0)
         main.pack_start(self.main_error, False, False, 0)
         main.pack_start(buttons, False, False, 0)
@@ -954,6 +974,7 @@ class PlayerWindow(Gtk.Window):
         self.main_error.set_visible(bool(state.error))
         self._shown_messages = state.messages
         self._show_rows(tree_rows(state, self._track))
+        self._show_bar(track_bar(state, self._track))
 
     def _on_row_activated(self, _list, row: Gtk.ListBoxRow) -> None:
         """Клик по заголовку закрытой папки открывает её сессию, открытой — закрывает; клик по
@@ -1117,7 +1138,7 @@ class PlayerWindow(Gtk.Window):
 
     def _folder_row(self, item: SessionRow) -> Gtk.Box:
         """▾/▸, значок папки, «проект · id» (открытая — жирным), справа ссылка «[ удалить ]», у
-        открытой левее неё — стрелки окна дорожек ▲ ▼ (недоступная — бледная). Щелчок по ссылке
+        Щелчок по ссылке
         строку не активирует: папка не открывается и не закрывается."""
         arrow = Gtk.Label(label=FOLDER_OPEN_ARROW if item.open else FOLDER_CLOSED_ARROW)
         icon = Gtk.Image.new_from_icon_name(
@@ -1130,12 +1151,46 @@ class PlayerWindow(Gtk.Window):
         line.pack_start(icon, False, False, 0)
         line.pack_start(title, True, True, 0)
         line.pack_end(self._session_link(item), False, False, 0)
-        if item.open:
-            line.pack_end(self._link(TRACK_DOWN, TRACK_DOWN_LINK, TRACK_DOWN_TIP,
-                                     self._track_down if item.down else None), False, False, 0)
-            line.pack_end(self._link(TRACK_UP, TRACK_UP_LINK, TRACK_UP_TIP,
-                                     self._track_up if item.up else None), False, False, 0)
         return line
+
+    def _show_bar(self, bar: TrackBar) -> None:
+        """Колонка справа: стрелки пересоздаются и точки перерисовываются, только когда изменились.
+        Недоступная стрелка — бледная, щелчок по ней ничего не делает."""
+        if bar == self.shown_bar:
+            return
+        self.shown_bar = bar
+        for slot, name, text, tip, command in (
+                (self._up_slot, TRACK_UP, TRACK_UP_LINK, TRACK_UP_TIP, self._track_up if bar.up else None),
+                (self._down_slot, TRACK_DOWN, TRACK_DOWN_LINK, TRACK_DOWN_TIP,
+                 self._track_down if bar.down else None)):
+            for child in slot.get_children():
+                slot.remove(child)
+            link = self._link(name, text, tip, command)
+            link.get_child().set_xalign(0.5)
+            slot.pack_start(link, True, True, 0)
+            slot.show_all()
+        self.track_dots.queue_draw()
+
+    def _draw_dots(self, area: Gtk.DrawingArea, cr) -> bool:
+        """Точки сообщений открытой папки столбиком по центру колонки, старые сверху: в окне
+        дорожек — цветом текста, за окном — бледные, текущее — цветом выделения темы."""
+        dots = self.shown_bar.dots if self.shown_bar is not None else ()
+        if not dots:
+            return False
+        width, height = area.get_allocated_width(), area.get_allocated_height()
+        step = min(DOT_STEP, height / len(dots))
+        radius = max(min(DOT_RADIUS, step / 2 - 0.5), 0.5)
+        top = (height - step * len(dots)) / 2 + step / 2
+        style = area.get_style_context()
+        text = style.get_color(Gtk.StateFlags.NORMAL)
+        found, selected = style.lookup_color("theme_selected_bg_color")
+        for index, dot in enumerate(dots):
+            color = selected if dot == DOT_CURRENT and found else text
+            alpha = DOT_HIDDEN_ALPHA if dot == DOT_HIDDEN else 1.0
+            cr.set_source_rgba(color.red, color.green, color.blue, alpha)
+            cr.arc(width / 2, top + index * step, radius, 0, 2 * math.pi)
+            cr.fill()
+        return False
 
     def _session_link(self, item: SessionRow) -> Gtk.EventBox:
         """«[ удалить ]» спрашивает подтверждение (_confirm_remove), и только «Удалить» в нём
@@ -1147,7 +1202,7 @@ class PlayerWindow(Gtk.Window):
 
     def _link(self, name: str, text: str, tip: str,
               command: Callable[[], None] | None) -> Gtk.EventBox:
-        """Ссылка в строке папки (см. _session_link); command None — недоступна: бледная, щелчок
+        """Ссылка в строке папки или колонке ▲ ▼ (см. _session_link); command None — недоступна: бледная, щелчок
         поглощается и ничего не делает."""
         label = Gtk.Label(label=text, xalign=1.0)
         link = Gtk.EventBox(above_child=True)  # своё окно: курсор только над ссылкой

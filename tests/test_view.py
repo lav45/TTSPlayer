@@ -10,7 +10,8 @@ from tts_player.text_speaker import TextState
 from tts_player.tts_client import CatalogVoice
 from dataclasses import replace
 
-from tts_player.view import (CatalogRow, MessageRow, ServerListed, SessionRow, TrackWindow, catalog_rows,
+from tts_player.view import (CatalogRow, MessageRow, ServerListed, SessionRow, TrackBar, TrackWindow, track_bar,
+                             catalog_rows,
                              dragged_rows, drop_gap,
                              format_size, gap_row, play_pause_enabled,
                              play_pause_label, position_label, rows, session_rows,
@@ -223,11 +224,20 @@ class TrackWindowTest(unittest.TestCase):
         self.frame(active=self.SESSIONS[1].key)
         self.assertEqual([5, 6, 7], self.frame(active=self.SESSIONS[0].key))
 
-    def test_tree_rows_shows_window_and_arrows_on_open_folder(self):
+    def test_tree_rows_shows_window_of_open_folder(self):
         tree = tree_rows(self.state, self.track)
         self.assertEqual([5, 6, 7], [r.index for r in tree if isinstance(r, MessageRow)])
-        self.assertEqual([(True, False), (False, False)],
-                         [(r.up, r.down) for r in tree if isinstance(r, SessionRow)])
+
+    def test_track_bar_dots_per_message_window_shown_current_marked(self):
+        bar = track_bar(replace(self.state, current=self.messages[6]), self.track)
+        self.assertEqual(TrackBar(True, False, ("hidden",) * 5 + ("shown", "current", "shown")), bar)
+
+    def test_arrows_disabled_while_messages_fit_tail_even_with_older_pages(self):
+        bar = track_bar(replace(self.state, messages=self.messages[:3], older=True), self.track)
+        self.assertEqual(TrackBar(False, False, ("shown",) * 3), bar)
+
+    def test_track_bar_without_open_folder_is_empty(self):
+        self.assertEqual(TrackBar(), track_bar(replace(self.state, active=None), self.track))
 
 
 class DropTest(unittest.TestCase):

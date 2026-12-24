@@ -733,8 +733,10 @@ class PlayerWindowTest(unittest.TestCase):
         self.assertEqual([], self.player.calls)
 
     def arrow(self, name: str) -> Gtk.EventBox:
-        box = self.row_box(0)
-        return next(child for child in box.get_children() if child.get_name() == name)
+        """Стрелка колонки справа от списка."""
+        slots = self.window.track_bar.get_children()
+        return next(link for slot in slots if isinstance(slot, Gtk.Box)
+                    for link in slot.get_children() if link.get_name() == name)
 
     def track_titles(self) -> list[str]:
         return [self.texts(i)[0] for i in range(1, len(self.window.tree.get_children()) - 1)]  # без закрытой папки
@@ -760,22 +762,39 @@ class PlayerWindowTest(unittest.TestCase):
         self.assertEqual([("older",)], self.player.calls)
         self.click(self.arrow(TRACK_DOWN))
         self.assertEqual(["m1", "m2", "m3"], self.track_titles())
+        self.assertEqual(("hidden", "shown", "shown", "shown", "hidden", "hidden", "hidden"),
+                         self.window.shown_bar.dots)
 
-    def test_closed_folder_has_no_arrows(self) -> None:
-        names = [child.get_name() for child in self.row_box(4).get_children()]
+    def test_arrows_right_of_list_not_in_folder_row(self) -> None:
+        names = [child.get_name() for i in (0, 4) for child in self.row_box(i).get_children()]
         self.assertNotIn(TRACK_UP, names)
         self.assertNotIn(TRACK_DOWN, names)
+        area = self.window.track_bar.get_parent()
+        self.assertEqual(self.message_list(), area.get_children()[0])
+        self.assertEqual([self.window.track_bar], area.get_children()[1:])
+
+    def test_arrows_disabled_while_messages_fit_tail(self) -> None:
+        messages = [replace(message(str(i)), text=f"m{i}") for i in range(3)]
+        self.player.change(replace(self.open_first(messages[2], "playing", messages), tail=3, older=True))
+        flush()
+        self.assertEqual((False, False), (self.arrow(TRACK_UP).get_child().get_sensitive(),
+                                          self.arrow(TRACK_DOWN).get_child().get_sensitive()))
+        self.assertEqual(("shown", "shown", "current"), self.window.shown_bar.dots)
+
+    def test_no_open_folder_arrows_disabled_no_dots(self) -> None:
+        self.player.change(state("idle", None, [], sessions=SESSIONS))
+        self.assertEqual((False, False), (self.arrow(TRACK_UP).get_child().get_sensitive(),
+                                          self.arrow(TRACK_DOWN).get_child().get_sensitive()))
+        self.assertEqual((), self.window.shown_bar.dots)
 
     def test_main_screen_order_top_to_bottom(self) -> None:
         w = self.window
         main = w.stack.get_child_by_name("main")
         tools = w.settings_button.get_parent()
-        scrolled = w.tree.get_parent()
-        while scrolled.get_parent() is not main:  # ListBox в ScrolledWindow через Viewport
-            scrolled = scrolled.get_parent()
+        area = w.track_bar.get_parent()  # список и справа колонка ▲ точки ▼
         transport = w.play_pause_button.get_parent()
-        self.assertEqual([tools, scrolled, w.scale, w.main_error, transport], main.get_children())
-        self.assertTrue(main.child_get_property(scrolled, "expand"))
+        self.assertEqual([tools, area, w.scale, w.main_error, transport], main.get_children())
+        self.assertTrue(main.child_get_property(area, "expand"))
 
     def test_play_pause_label_and_sensitivity_per_state(self) -> None:
         w = self.window
