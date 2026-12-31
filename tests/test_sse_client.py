@@ -185,6 +185,24 @@ class EventStreamTest(unittest.TestCase):
         self.assertGreaterEqual(gap, 0.5)
         self.assertLess(gap, 1.5)
 
+    def test_on_online_true_while_stream_open_false_after_it_ends(self) -> None:
+        stub = self.serve(Script([frame("e:1", "session.opened", "{}")]), Script(status=503), Script([HOLD]))
+        seen: list[bool] = []
+        stream = EventStream(stub.url, on_online=seen.append)
+        stream.retry_ms = 50
+        with self.assertLogs("tts_player.sse_client", level="WARNING"):
+            stop = threading.Event()
+            worker = threading.Thread(target=lambda: list(stream.follow(stop)))
+            worker.start()
+            deadline = time.monotonic() + WATCHDOG
+            while len(stub.requests) < 3 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            time.sleep(0.1)
+            self.assertEqual([True, False, True], seen, "ответ 503 онлайн не даёт")
+            stop.set()
+            worker.join(WATCHDOG)
+        self.assertEqual([True, False, True, False], seen)
+
     def test_retry_default_is_3000(self) -> None:
         self.assertEqual(3000, EventStream("http://127.0.0.1:1").retry_ms)
 

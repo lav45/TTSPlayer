@@ -4,7 +4,6 @@ from dataclasses import dataclass
 
 from tts_player.model import Message
 from tts_player.player import PlayerState
-from tts_player.server_address import parse_server_address
 from tts_player.sessions import SessionKey
 from tts_player.text_speaker import SOUNDING_STATUSES, TextState
 from tts_player.tts_client import CatalogVoice
@@ -255,20 +254,6 @@ class CatalogRow:
     size: str  # "123 МБ"
     installed: bool
     action: str  # у установленного — удалить, у неустановленного — скачать
-
-
-class ServerListed(Exception):
-    """«Добавить» адрес, который уже в списке серверов: текст — строка для окна."""
-
-
-def with_server(servers: list[str], address: str) -> list[str]:
-    """Список серверов после «Добавить»: адрес без пробелов по краям в конце списка. Не http://хост:порт —
-    ValueError с причиной; уже в списке — ServerListed; список прежний."""
-    address = address.strip()
-    parse_server_address(address)
-    if address in servers:
-        raise ServerListed(f"{address} уже в списке")
-    return [*servers, address]
 
 
 def format_size(size: int) -> str:

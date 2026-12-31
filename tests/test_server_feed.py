@@ -91,10 +91,14 @@ def block(event_id: str | None, event: str | None = None, data: dict | None = No
 
 
 class RecordingPort:
-    """FeedPort: каждый вызов — кортеж (метод, аргументы...) в порядке прихода."""
+    """FeedPort: каждый вызов — кортеж (метод, аргументы...) в порядке прихода; server_online — отдельно, в online."""
 
     def __init__(self) -> None:
         self.calls: list[tuple] = []
+        self.online: list[tuple[str, bool]] = []
+
+    def server_online(self, server: str, online: bool) -> None:
+        self.online.append((server, online))
 
     def __getattr__(self, name: str):
         return lambda *args: self.calls.append((name, *args))
@@ -323,6 +327,14 @@ class ServersTest(ServerFeedTestCase):
                           ("server_reset", first.url, False)], self.port.calls)
         feed.stop()
         self.assertEqual({second.url: "g:1"}, json.loads(self.cursors.read_text()))
+
+    def test_open_stream_is_reported_online_and_removed_server_offline(self) -> None:
+        stub = self.serve([[block("e:1"), HOLD]])
+        stub.route("/sessions", [])
+        feed = self.start_feed([stub.url])
+        self.wait_for(lambda: self.port.online == [(stub.url, True)], "онлайн после открытия потока")
+        feed.set_servers([])
+        self.assertEqual([(stub.url, True), (stub.url, False)], self.port.online)
 
     def test_stop_ends_all_threads_within_a_second(self) -> None:
         stub = self.serve([[block("e:1"), HOLD]])

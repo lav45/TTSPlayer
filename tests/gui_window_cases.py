@@ -312,8 +312,21 @@ class PlayerWindowTest(unittest.TestCase):
     def test_top_row_has_settings_and_text_only(self) -> None:
         w = self.window
         row = w.settings_button.get_parent()
-        self.assertEqual([w.settings_button, w.text_button], row.get_children())
+        self.assertEqual([w.settings_button, w.online_label, w.text_button], row.get_children())
         self.assertFalse(hasattr(w, "clear_button"))
+
+    def test_online_label_green_when_state_online_grey_otherwise(self) -> None:
+        w = self.window
+
+        def look() -> tuple[str, bool, bool]:
+            context = w.online_label.get_style_context()
+            return w.online_label.get_text(), context.has_class("online-on"), context.has_class("online-off")
+
+        self.assertEqual(("Online", False, True), look())
+        self.player.change(replace(self.player.snapshot, online=True))
+        self.assertEqual(("Online", True, False), look())
+        self.player.change(replace(self.player.snapshot, online=False))
+        self.assertEqual(("Online", False, True), look())
 
     def session_link(self, index: int) -> Gtk.EventBox:
         """Ссылка справа в строке папки."""
@@ -1291,96 +1304,50 @@ class SettingsScreenTest(unittest.TestCase):
         self.assertEqual("Настройки сохранены", w.settings_status.get_text())
         self.assertEqual({"success"}, css_classes(w.settings_status))
 
-    def listed_servers(self) -> list[str]:
-        """Адреса в списке серверов экрана настроек, сверху вниз."""
-        return [row.get_child().get_children()[0].get_text()
-                for row in self.window.servers_box.get_children()]
-
-    def remove_server(self, index: int) -> None:
-        row = self.window.servers_box.get_children()[index]
-        row.get_child().get_children()[1].clicked()
-
-    def add_server(self, address: str) -> None:
-        self.window.server_entry.set_text(address)
-        self.window.server_add_button.clicked()
-
     def test_no_api_fields_on_settings_screen(self) -> None:
         w = self.window
         self.assertFalse(hasattr(w, "listen_host_entry") or hasattr(w, "listen_port_spin"))
 
-    def test_servers_listed_on_open_and_reloaded_on_each_open(self) -> None:
+    def test_server_field_shows_server_from_file_on_each_open(self) -> None:
         w = self.window
-        self.prefs.loaded = Prefs(tail=7, servers=("http://a:1", "http://b:2"))
+        self.prefs.loaded = Prefs(tail=7, servers=("http://a:1",))
         w.settings_button.clicked()
-        self.assertEqual(["http://a:1", "http://b:2"], self.listed_servers())
-        self.add_server("http://c:3")  # не сохранено: следующий вход читает файл заново
+        self.assertEqual("http://a:1", w.server_entry.get_text())
+        w.server_entry.set_text("http://c:3")  # не сохранено: следующий вход читает файл заново
         w.back_button.clicked()
         w.settings_button.clicked()
-        self.assertEqual(["http://a:1", "http://b:2"], self.listed_servers())
+        self.assertEqual("http://a:1", w.server_entry.get_text())
 
-    def test_added_server_is_listed_and_saved_with_apply(self) -> None:
+    def test_settings_have_one_server_field_without_add_or_remove(self) -> None:
+        w = self.window
+        self.assertFalse(hasattr(w, "servers_box") or hasattr(w, "server_add_button"))
+
+    def test_entered_server_saved_with_apply(self) -> None:
         w = self.window
         w.settings_button.clicked()
-        self.add_server(" http://10.0.0.5:8737 ")
-        self.assertEqual(["http://127.0.0.1:8737", "http://10.0.0.5:8737"], self.listed_servers())
-        self.assertEqual("", w.server_entry.get_text())
+        w.server_entry.set_text(" http://10.0.0.5:8737 ")
         self.assertEqual([], self.player.calls)  # до «Сохранить» плеер не трогается
         w.save_button.clicked()
-        expected = Prefs(tail=7, servers=("http://127.0.0.1:8737", "http://10.0.0.5:8737"))
+        expected = Prefs(tail=7, servers=("http://10.0.0.5:8737",))
         self.assertEqual(("save", expected), self.prefs.calls[-1])
         self.assertEqual([("apply_prefs", expected)], self.player.calls)
 
-    def test_enter_in_address_field_adds_server(self) -> None:
+    def test_empty_server_field_saves_no_server(self) -> None:
         w = self.window
         w.settings_button.clicked()
-        w.server_entry.set_text("http://h:9")
-        w.server_entry.activate()
-        self.assertEqual(["http://127.0.0.1:8737", "http://h:9"], self.listed_servers())
-
-    def test_bad_address_shows_error_and_changes_nothing(self) -> None:
-        w = self.window
-        w.settings_button.clicked()
-        self.add_server("example.com")
-        self.assertEqual(["http://127.0.0.1:8737"], self.listed_servers())
-        self.assertEqual("адрес сервера: нужен http://хост:порт без пути, а не 'example.com'",
-                         w.settings_status.get_text())
-        self.assertEqual({"error"}, css_classes(w.settings_status))
-        self.assertEqual("example.com", w.server_entry.get_text())
-
-    def test_server_already_listed_shows_neutral_line_and_changes_nothing(self) -> None:
-        w = self.window
-        w.settings_button.clicked()
-        self.add_server("http://127.0.0.1:8737")
-        self.assertEqual(["http://127.0.0.1:8737"], self.listed_servers())
-        self.assertEqual(("http://127.0.0.1:8737 уже в списке", set()),
-                         (w.settings_status.get_text(), css_classes(w.settings_status)))
-
-    def test_any_server_can_be_removed_and_save_applies_the_rest(self) -> None:
-        w = self.window
-        self.prefs.loaded = Prefs(tail=7, servers=("http://a:1", "http://b:2", "http://c:3"))
-        w.settings_button.clicked()
-        self.remove_server(1)
-        self.assertEqual(["http://a:1", "http://c:3"], self.listed_servers())
-        w.save_button.clicked()
-        expected = Prefs(tail=7, servers=("http://a:1", "http://c:3"))
-        self.assertEqual([("apply_prefs", expected)], self.player.calls)
-
-    def test_last_server_can_be_removed(self) -> None:
-        w = self.window
-        w.settings_button.clicked()
-        self.remove_server(0)
-        self.assertEqual([], self.listed_servers())
+        w.server_entry.set_text("  ")
         w.save_button.clicked()
         self.assertEqual(Prefs(tail=7, servers=()), self.player.calls[-1][1])
 
-    def test_save_error_keeps_servers_in_list(self) -> None:
+    def test_save_error_keeps_entered_server(self) -> None:
         w = self.window
         w.settings_button.clicked()
-        self.add_server("http://h:9")
+        w.server_entry.set_text("http://h:9")
         self.prefs.save_error = SettingsError("не записать")
         w.save_button.clicked()
-        self.assertEqual(["http://127.0.0.1:8737", "http://h:9"], self.listed_servers())
+        self.assertEqual("http://h:9", w.server_entry.get_text())
         self.assertEqual({"error"}, css_classes(w.settings_status))
+        self.assertEqual([], self.player.calls)
 
     def test_cache_spins_loaded_on_open_and_saved(self) -> None:
         w = self.window
@@ -1412,8 +1379,7 @@ class SettingsScreenTest(unittest.TestCase):
 
     def test_settings_with_servers_and_cache_fit_420(self) -> None:
         w = self.window
-        self.prefs.loaded = Prefs(tail=7, servers=("http://очень-длинное-имя-хоста-" * 6 + ":8737",
-                                                    "http://b:2"))
+        self.prefs.loaded = Prefs(tail=7, servers=("http://очень-длинное-имя-хоста-" * 6 + ":8737",))
         self.open_settings()
         w.show_all()
         flush()
@@ -1423,7 +1389,7 @@ class SettingsScreenTest(unittest.TestCase):
     def test_window_shrinks_in_height_on_any_screen(self) -> None:
         """Экран настроек выше окна по умолчанию: поля прокручиваются, окно не упирается в его высоту."""
         w = self.window
-        self.prefs.loaded = Prefs(tail=7, servers=("http://a:1", "http://b:2", "http://c:3"))
+        self.prefs.loaded = Prefs(tail=7, servers=("http://a:1",))
         self.open_settings()
         w.show_all()
         flush()
@@ -1445,9 +1411,9 @@ class SettingsScreenTest(unittest.TestCase):
         collect(self.window.stack.get_child_by_name("settings"))
         self.assertEqual({"Настройки", "Голос", "Говорящий", "Язык", "Скорость", "Хвост очереди",
                           "Ставить другие плееры на паузу",
-                          "Пауза до и после речи, мс", "Серверы",
+                          "Пауза до и после речи, мс", "Сервер",
                           "Текст, сообщений", "Текст, дней", "Озвучка, сообщений", "Озвучка, дней",
-                          "Добавить", "Сохранить", "Голоса в каталоге"},
+                          "Сохранить", "Голоса в каталоге"},
                          {text for text in labels if text})
 
     def wait_ms(self, ms: int) -> None:
@@ -1558,7 +1524,7 @@ class TextScreenTest(unittest.TestCase):
         self.assertEqual("text-x-generic-symbolic", icon_name(button))
         self.assertEqual("Озвучить свой текст", button.get_tooltip_text())
         row = w.settings_button.get_parent()
-        self.assertEqual([w.settings_button, button], row.get_children())
+        self.assertEqual([w.settings_button, w.online_label, button], row.get_children())
         self.assertEqual(Gtk.PackType.END, row.child_get_property(button, "pack-type"))
 
     def test_click_opens_text_screen(self) -> None:

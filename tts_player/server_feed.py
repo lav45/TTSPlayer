@@ -43,6 +43,9 @@ class FeedPort(Protocol):
 
     def message_created(self, server: str, session_id: str, item: MessageInfo) -> None: ...
 
+    def server_online(self, server: str, online: bool) -> None:
+        """Поток К3 сервера открыт (True) или кончился (False); сервер убран из настроек — False."""
+
     def server_reset(self, server: str, epoch_changed: bool) -> None:
         """stream.reset: кэш этого сервера забыт; epoch_changed — хранилище сервера пересоздано (эпоха курсора другая),
         номера прослушанного этого сервера тоже забыты."""
@@ -149,7 +152,7 @@ class ServerLink:
         self.thread.start()
 
     def run(self) -> None:
-        stream = EventStream(self.url, self.cursor, on_cursor_block=self.end_of_state)
+        stream = EventStream(self.url, self.cursor, on_cursor_block=self.end_of_state, on_online=self.report_online)
         if self.cursor is None and not self.sync_sessions():
             return
         for event in stream.follow(self.stop):
@@ -158,6 +161,10 @@ class ServerLink:
             self.handle(event)
             if event.id is not None:  # событие пропущено или передано — курсор встаёт за ним после вызова ядра
                 self.post_cursor(event.id, at_once=False)
+
+    def report_online(self, online: bool) -> None:
+        """Связь — не данные сервера: идёт ядру сразу, не дожидаясь эпохи после stream.reset."""
+        self.deliver_later(self.port.server_online, self.url, online)
 
     def end_of_state(self, cursor: str) -> None:
         """Блок с одним id кончает состояние потока: сессии, которых в нём нет, закрылись между GET и потоком."""
@@ -351,6 +358,7 @@ class ServerFeed:
     def drop(self, link: ServerLink) -> None:
         link.cancel()
         self.cursors.forget(link.url)
+        self.port.server_online(link.url, False)  # остановленная связь своё False ядру уже не доставит
         self.port.server_reset(link.url, False)  # ядро забывает сервер целиком; эпоха не сравнивалась
 
     def forget_older(self, server: str, session_id: str) -> None:

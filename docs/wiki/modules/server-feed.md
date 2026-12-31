@@ -7,7 +7,7 @@ sources:
   - resource: ../../../tests/test_server_feed.py
   - resource: ../../../tts_player/throttled_write.py
   - resource: ../../../tests/test_throttled_write.py
-verified: 2026-12-19T19:02:06Z
+verified: 2026-12-31T22:45:38Z
 ---
 
 # Источник серверов К7
@@ -21,8 +21,8 @@ GLib, в порядке прихода. Остановленная или убр
 
 Ядро реализует: `session_opened(server, SessionInfo)`, `session_closed(server, session_id)`,
 `session_selected(server, session_id)`, `message_created(server, session_id, MessageInfo)`,
-`messages_listed(server, session_id, items, older_done)`, `server_reset(server, epoch_changed)`. `server` — адрес как в
-настройках.
+`messages_listed(server, session_id, items, older_done)`, `server_reset(server, epoch_changed)`,
+`server_online(server, online)`. `server` — адрес как в настройках.
 
 ## ServerFeed
 
@@ -41,9 +41,11 @@ GLib, в порядке прихода. Остановленная или убр
 - `stream.reset` → забыты сессии и листание сервера, заново `GET /sessions`. Вызовы ядра после сброса ждут первого id
   (событие или блок конца состояния): он называет эпоху, и ядру первым идёт `server_reset(server, epoch_changed)` —
   `True`, если эпоха не та, что у последнего id этого сервера (или в файле курсоров), — затем отложенные вызовы.
+- `server_online`: `on_online` потока К3 — сразу ядру, не дожидаясь эпохи после `stream.reset` (связь — не данные
+  сервера).
 - `set_servers(servers)`: новые адреса стартуют, убранные останавливаются без ожидания потока, их курсор стирается, ядру
-  — `server_reset(server, False)` (вызывается в главном цикле: из него и зовётся; ядро забывает сервер целиком).
-  Остальные связи не трогаются.
+  — `server_online(server, False)` и `server_reset(server, False)` (вызывается в главном цикле: из него и зовётся; ядро
+  забывает сервер целиком). Остальные связи не трогаются.
 - `stop()`: все связи останавливаются, недоставленные вызовы ядра отбрасываются (их курсор не сдвинут — события придут
   снова при следующем запуске); потоки связей кончаются меньше чем за секунду (общий срок `STOP_JOIN_SECONDS`), файл
   курсоров дописывается. Запросы `older` и `fetch_text` в полёте досиживают свой тайм-аут (5 с) в потоках-демонах, их

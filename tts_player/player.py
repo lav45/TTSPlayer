@@ -73,6 +73,7 @@ class PlayerState:
     error: str = ""  # последний сбой синтеза; "" — нет или следующее предложение уже готово
     tail: int = Prefs.tail  # хвост очереди из настроек: столько дорожек в окне открытой папки
     older: bool = False  # у активной сессии на сервере, возможно, есть страницы назад (older)
+    online: bool = False  # поток К3 открыт у каждого сервера из настроек
 
 
 class Player:
@@ -244,6 +245,7 @@ class Player:
         self._saved = SavedMessages(saved_file, store.store)
         self._saver = ThrottledWrite(SAVE_INTERVAL, self._save_running)
         self._servers = defaults.servers  # адреса серверов из настроек (apply_prefs)
+        self._online: set[str] = set()  # серверы с открытым потоком К3 (server_online)
         # сроки кэша текста и озвучки: сколько сообщений и дней (apply_prefs)
         self._text_count, self._text_days = defaults.text_cache_count, defaults.text_cache_days
         self._audio_count, self._audio_days = defaults.audio_cache_count, defaults.audio_cache_days
@@ -511,6 +513,14 @@ class Player:
             queue.insert(message)
         queue.paged += len(fresh)
         log.info("listed %s %d of %d %s", session_id, len(fresh), len(items), server)
+        self._changed()
+
+    def server_online(self, server: str, online: bool) -> None:
+        """FeedPort: поток К3 сервера открыт или кончился — надпись «Online» окна."""
+        if online:
+            self._online.add(server)
+        else:
+            self._online.discard(server)
         self._changed()
 
     def server_reset(self, server: str, epoch_changed: bool) -> None:
@@ -795,7 +805,8 @@ class Player:
         return PlayerState(self._status, current, self._now(), length,
                            messages, self._output_down, lengths,
                            sessions, self._sessions.active, self._autoplay, self._error,
-                           self._tail, self._sessions.active not in (None, *self._older_done))
+                           self._tail, self._sessions.active not in (None, *self._older_done),
+                           bool(self._servers) and self._online.issuperset(self._servers))
 
     def toggle_play_pause(self) -> None:
         """Кнопка play/pause: playing — пауза с запомненной позицией; paused — с неё дальше;

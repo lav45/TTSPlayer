@@ -105,10 +105,12 @@ class _FrameParser:
 class EventStream:
     """Поток К3 одного сервера: GET {url}/events, курсор last_event_id, пауза retry_ms между подключениями.
 
-    on_cursor_block(id) зовётся в читающем потоке на блок с одним id (сервер кончает им состояние), между событиями."""
+    on_cursor_block(id) зовётся в читающем потоке на блок с одним id (сервер кончает им состояние), между событиями;
+    on_online(True) — сервер ответил 200 и поток открыт, on_online(False) — открытый поток кончился (обрыв, остановка)."""
 
     def __init__(self, url: str, last_event_id: str | None = None, *, read_timeout: float = READ_TIMEOUT,
-                 on_cursor_block: Callable[[str], None] | None = None) -> None:
+                 on_cursor_block: Callable[[str], None] | None = None,
+                 on_online: Callable[[bool], None] | None = None) -> None:
         self.host, self.port = parse_server_address(url)
         self.url = url
         self.last_event_id = last_event_id
@@ -116,6 +118,7 @@ class EventStream:
         self.read_timeout = read_timeout
         self.failing = False
         self.on_cursor_block = on_cursor_block  # блок с одним id: события нет, курсор встал — слушателю сказать об этом
+        self.on_online = on_online or (lambda online: None)
 
     def follow(self, stop: threading.Event) -> Iterator[ServerEvent]:
         """События сервера, пока stop не выставлен; обрыв и недоступность сервера исключений не бросают."""
@@ -128,6 +131,7 @@ class EventStream:
         connection = http.client.HTTPConnection(self.host, self.port, timeout=self.read_timeout)
         finished = threading.Event()
         response = None
+        online = False
         try:
             connection.sock = self.connect(stop)
             if connection.sock is None:
@@ -141,6 +145,8 @@ class EventStream:
             if response.status != 200:
                 self.report_failure(f"сервер {self.url} ответил {response.status} {response.reason}")
                 return
+            online = True
+            self.on_online(True)
             parser = _FrameParser(self.set_retry)
             while chunk := response.read1(READ_CHUNK):
                 for frame in parser.feed(chunk):
@@ -167,6 +173,8 @@ class EventStream:
                 self.report_failure(f"поток событий {self.url} прервался: {error!r}")
         finally:
             finished.set()
+            if online:
+                self.on_online(False)
             # ответ с Connection: close владеет сокетом: connection.close() его не закрывает, пока открыт ответ
             if response is not None:
                 response.close()

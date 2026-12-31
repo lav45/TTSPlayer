@@ -7,7 +7,7 @@ sources:
   - resource: ../../../tests/gui_window_cases.py
   - resource: ../../../tests/test_player_e2e.py
   - resource: ../../../tests/test_media_keys_e2e.py
-verified: 2026-12-31T13:53:40Z
+verified: 2026-12-31T22:45:38Z
 ---
 
 # GUI-тесты окна и e2e плеера

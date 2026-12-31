@@ -27,10 +27,10 @@ from tts_player.synthesizer import pick_voice  # noqa: E402
 from tts_player.text_speaker import (MARKED_STATUSES, SOUNDING_STATUSES,  # noqa: E402
                                      TextSpeaker, TextState)
 from tts_player.tts_client import CatalogVoice, TtsClient, TtsError, Voice  # noqa: E402
-from tts_player.view import (CatalogRow, MessageRow, ServerListed, SessionRow, catalog_rows,  # noqa: E402
+from tts_player.view import (CatalogRow, MessageRow, SessionRow, catalog_rows,  # noqa: E402
                              dragged_rows, drop_gap, gap_row, play_pause_enabled,
                              play_pause_label, position_label, stop_enabled, text_play_enabled,
-                             text_play_pause_label, text_position_label, tree_rows, with_server,
+                             text_play_pause_label, text_position_label, tree_rows,
                              TrackWindow, TrackBar, track_bar, DOT_CURRENT, DOT_HIDDEN)
 
 log = logging.getLogger(__name__)
@@ -108,6 +108,14 @@ label.bar { padding: 3px 12px; border-radius: 0; border-width: 1px 0 0 0; }
 # промежуток, куда встанет перетаскиваемая папка: полоса цвета выделения, раздвигает строки
 DROP_ABOVE = "drop-above"
 DROP_BELOW = "drop-below"
+# надпись «Online» в ряду значков: зелёная — поток К3 сервера открыт, серая — ещё нет
+ONLINE_TEXT = "Online"
+ONLINE_ON = "online-on"
+ONLINE_OFF = "online-off"
+ONLINE_CSS = b"""
+label.online-on { color: #2e7d32; }
+label.online-off { color: #808080; }
+"""
 DROP_CSS = b"""
 row.drop-above { border-top: 3px solid @theme_selected_bg_color; }
 row.drop-below { border-bottom: 3px solid @theme_selected_bg_color; }
@@ -171,7 +179,8 @@ class SeekSlider:
 class PlayerWindow(Gtk.Window):
     """Три экрана в одном Gtk.Stack.
 
-    "main" сверху вниз: ряд служебных значков — слева «Настройки», справа «Озвучить свой
+    "main" сверху вниз: ряд служебных значков — слева «Настройки» и за ним «Online» (зелёная — поток К3
+    каждого сервера открыт, серая — нет), справа «Озвучить свой
     текст»; дерево сессий — папки (открыта одна или ни одной: открытая — активная), дорожки
     открытой — под её заголовком с отступом, окном из «Хвост очереди» сообщений (TrackWindow:
     последние; справа от списка колонка, как полоса прокрутки: ▲ ▼ сдвигают окно на одно — доступны,
@@ -302,9 +311,15 @@ class PlayerWindow(Gtk.Window):
         self.main_error = self._status_label()
         self.main_error.get_style_context().add_class(STATUS_ERROR)
 
-        # ряд служебных значков наверху: «Озвучка текста» прижат к правому краю
+        self.online_label = Gtk.Label(label=ONLINE_TEXT, margin_start=6)
+        online_css = Gtk.CssProvider()
+        online_css.load_from_data(ONLINE_CSS)
+        self.online_label.get_style_context().add_provider(online_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        # ряд служебных значков наверху: «Настройки», справа от них «Online»; «Озвучка текста» прижат к правому краю
         tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         tools.pack_start(self.settings_button, False, False, 0)
+        tools.pack_start(self.online_label, False, False, 0)
         tools.pack_end(self.text_button, False, False, 0)
 
         main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=SCREEN_MARGIN)
@@ -376,12 +391,9 @@ class PlayerWindow(Gtk.Window):
         self.text_days_spin = self._cache_spin()
         self.audio_count_spin = self._cache_spin()
         self.audio_days_spin = self._cache_spin()
-        self._servers: list[str] = []  # список экрана: в файл и в плеер — по «Сохранить»
-        self.servers_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        # один сервер: адрес в файл и в плеер — по «Сохранить»; пустое поле — без сервера
         self.server_entry = Gtk.Entry(placeholder_text="http://хост:порт")
         self.server_entry.set_width_chars(8)  # узкое: Gtk.Entry по умолчанию просит ~20 знаков
-        self.server_entry.connect("activate", lambda _entry: self._add_server())
-        self.server_add_button = self._button("Добавить", self._add_server)
         self.save_button = self._button("Сохранить", self._save_settings)
         self.settings_status = self._status_label()
         self.settings_status.get_style_context().add_class(STATUS_BAR)
@@ -403,7 +415,8 @@ class PlayerWindow(Gtk.Window):
         rows += [("Текст, сообщений", self.text_count_spin),
                  ("Текст, дней", self.text_days_spin),
                  ("Озвучка, сообщений", self.audio_count_spin),
-                 ("Озвучка, дней", self.audio_days_spin)]
+                 ("Озвучка, дней", self.audio_days_spin),
+                 ("Сервер", self.server_entry)]
         for row, (label, widget) in enumerate(rows):
             if label:
                 fields.attach(Gtk.Label(label=label, xalign=0.0), 0, row, 1, 1)
@@ -418,7 +431,6 @@ class PlayerWindow(Gtk.Window):
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         body.pack_start(fields, False, False, 0)
-        body.pack_start(self._servers_block(), False, False, 0)
         body.pack_start(self._catalog_block(), True, True, 0)
         # поля прокручиваются: экраны лежат в одном Gtk.Stack, и без прокрутки высота настроек
         # стала бы наименьшей высотой окна на любом экране
@@ -442,51 +454,6 @@ class PlayerWindow(Gtk.Window):
         spin.set_digits(0)
         spin.set_width_chars(self.CACHE_DIGITS)
         return spin
-
-    def _servers_block(self) -> Gtk.Box:
-        """Заголовок, список адресов серверов (у каждого «убрать») и поле с кнопкой «Добавить»."""
-        adding = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        adding.pack_start(self.server_entry, True, True, 0)
-        adding.pack_start(self.server_add_button, False, False, 0)
-        block = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        block.pack_start(Gtk.Label(label="Серверы", xalign=0.0), False, False, 0)
-        block.pack_start(self.servers_box, False, False, 0)
-        block.pack_start(adding, False, False, 0)
-        return block
-
-    def _show_servers(self) -> None:
-        """Список экрана — в строки: адрес (длинный обрезается) и значок «убрать»."""
-        for row in self.servers_box.get_children():
-            self.servers_box.remove(row)
-        for address in self._servers:
-            label = Gtk.Label(label=address, xalign=0.0, hexpand=True,
-                              ellipsize=Pango.EllipsizeMode.END)
-            label.set_tooltip_text(address)
-            remove = self._icon_button("list-remove-symbolic", "Убрать сервер",
-                                       lambda address=address: self._remove_server(address))
-            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            line.pack_start(label, True, True, 0)
-            line.pack_start(remove, False, False, 0)
-            self.servers_box.add(line)
-        self.servers_box.show_all()
-
-    def _add_server(self) -> None:
-        """Адрес из поля — в список экрана; не http://хост:порт — красная строка с причиной, уже в
-        списке — нейтральная строка; в обоих случаях поле остаётся как набрано."""
-        try:
-            self._servers = with_server(self._servers, self.server_entry.get_text())
-        except ValueError as error:
-            self._show_status(str(error), STATUS_ERROR)
-            return
-        except ServerListed as listed:
-            self._show_status(str(listed), STATUS_NOTE)
-            return
-        self.server_entry.set_text("")
-        self._show_servers()
-
-    def _remove_server(self, address: str) -> None:
-        self._servers = [server for server in self._servers if server != address]
-        self._show_servers()
 
     def _catalog_block(self) -> Gtk.Box:
         """Заголовок и список голосов каталога: у каждого размер и кнопка «Скачать» или «Удалить»."""
@@ -709,9 +676,7 @@ class PlayerWindow(Gtk.Window):
         self.text_days_spin.set_value(loaded_prefs.text_cache_days)
         self.audio_count_spin.set_value(loaded_prefs.audio_cache_count)
         self.audio_days_spin.set_value(loaded_prefs.audio_cache_days)
-        self._servers = list(loaded_prefs.servers)
-        self._show_servers()
-        self.server_entry.set_text("")
+        self.server_entry.set_text(next(iter(loaded_prefs.servers), ""))
         self.speed_spin.set_value(loaded_prefs.speed)
         self._voices = []
         self._fill_combo(self.voice_combo, [loaded_prefs.voice], loaded_prefs.voice)
@@ -854,7 +819,7 @@ class PlayerWindow(Gtk.Window):
         self._show_state(self._player.state())
 
     def _save_settings(self) -> None:
-        """Хвост, флажок паузы, пауза до и после речи, сроки хранения, список серверов, голос и
+        """Хвост, флажок паузы, пауза до и после речи, сроки хранения, адрес сервера, голос и
         скорость, говорящий и язык — в файл плеера и в плеер. Адрес TTS сервиса остаётся из файла.
         Экран остаётся, итог — в блоке внизу."""
         try:
@@ -873,7 +838,7 @@ class PlayerWindow(Gtk.Window):
                             text_cache_days=self.text_days_spin.get_value_as_int(),
                             audio_cache_count=self.audio_count_spin.get_value_as_int(),
                             audio_cache_days=self.audio_days_spin.get_value_as_int(),
-                            servers=tuple(self._servers),
+                            servers=self._entered_servers(),
                             voice=self.voice_combo.get_active_id(),
                             speaker=int(self.speaker_combo.get_active_id()),
                             lang=self.lang_combo.get_active_id(),
@@ -885,6 +850,12 @@ class PlayerWindow(Gtk.Window):
             self._show_status(str(e), STATUS_ERROR)
             return
         self._show_status(SAVED_TEXT, STATUS_SUCCESS)
+
+    def _entered_servers(self) -> tuple[str, ...]:
+        """Адрес сервера из поля без пробелов по краям; пустое поле — серверов нет. Адрес проверяет
+        PlayerSettings.save."""
+        address = self.server_entry.get_text().strip()
+        return (address,) if address else ()
 
     def _clear_status_classes(self) -> Gtk.StyleContext:
         context = self.settings_status.get_style_context()
@@ -969,12 +940,20 @@ class PlayerWindow(Gtk.Window):
         self.scale.set_sensitive(state.current is not None)
         self.slider.show(state.position_s, state.length_s)
         self._show_autoplay(state.autoplay)
+        self._show_online(state.online)
         # сбой синтеза сообщения (TTS сервис): строка, пока следующее предложение не готово
         self.main_error.set_text(state.error)
         self.main_error.set_visible(bool(state.error))
         self._shown_messages = state.messages
         self._show_rows(tree_rows(state, self._track))
         self._show_bar(track_bar(state, self._track))
+
+    def _show_online(self, online: bool) -> None:
+        context = self.online_label.get_style_context()
+        context.remove_class(ONLINE_OFF if online else ONLINE_ON)
+        context.add_class(ONLINE_ON if online else ONLINE_OFF)
+        self.online_label.set_tooltip_text("Поток событий сервера подключён" if online
+                                           else "Поток событий сервера ещё не подключён")
 
     def _on_row_activated(self, _list, row: Gtk.ListBoxRow) -> None:
         """Клик по заголовку закрытой папки открывает её сессию, открытой — закрывает; клик по

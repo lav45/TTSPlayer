@@ -3719,6 +3719,16 @@ class PlayerFeedTest(PlayerCase):
         self.restart()
         self.assertEqual([key("S")], [s.key for s in self.state().sessions])
 
+    def test_online_while_stream_of_every_server_is_open(self) -> None:
+        self.player.apply_prefs(Prefs(servers=(SERVER, OTHER)))
+        self.assertFalse(self.state().online)
+        self.player.server_online(SERVER, True)
+        self.assertFalse(self.state().online, "второй сервер ещё не подключён")
+        self.player.server_online(OTHER, True)
+        self.assertTrue(self.state().online)
+        self.player.server_online(OTHER, False)
+        self.assertFalse(self.state().online)
+
     def test_server_reset_forgets_sessions_of_that_server_only(self) -> None:
         self.open_session("X", server=OTHER)
         self.announce("aa")
