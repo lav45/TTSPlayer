@@ -6,7 +6,7 @@
 разбираются по одной, по порядку прихода.
 
 Место прочитанного — байт transcript, до которого разбор дошёл; оно и записи об ответах Stop лежат в таблице
-`transcripts` базы хранилища и меняются в транзакции разборщика вместе с сообщениями.
+`transcripts` базы хранилища, одна строка на сессию, и меняются в транзакции разборщика вместе с сообщениями.
 """
 
 import hashlib
@@ -17,22 +17,24 @@ from typing import NamedTuple
 
 from tts_server.store import Store
 
+# Состояние — по сессии, а не по пути: EnterWorktree и ExitWorktree переносят тот же файл transcript в папку проектов
+# worktree и обратно, хуки несут новый путь, а место прочитанного и ответы Stop остаются в силе. По пути (до 2026-12-31)
+# повторный вход в тот же worktree брал отставшее место этого пути, и ответ Stop, записанный под другим путём, читался
+# снова.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS transcripts (
-    session_id TEXT NOT NULL,
-    path       TEXT NOT NULL,
+    session_id TEXT NOT NULL PRIMARY KEY,
     offset     INTEGER NOT NULL DEFAULT 0,
     turn       TEXT NOT NULL DEFAULT '',
     reply_turn TEXT,
     reply_key  TEXT,
     pending    TEXT NOT NULL DEFAULT '[]',
     read_turn  TEXT,
-    read_keys  TEXT,
-    PRIMARY KEY (session_id, path)
+    read_keys  TEXT
 )
 """
-# Прочитанные строки ассистента с текстом (uuid строки transcript) — по сессии, а не по пути: EnterWorktree и
-# ExitWorktree переносят transcript в другую папку проектов, и место прочитанного у прежнего пути отстаёт.
+# Прочитанные строки ассистента с текстом (uuid строки transcript) — по сессии: такие строки не читаются снова, даже
+# если место прочитанного не совпало с файлом под новым путём.
 READ_SCHEMA = """
 CREATE TABLE IF NOT EXISTS transcript_lines (
     session_id TEXT NOT NULL,
@@ -94,6 +96,7 @@ class TranscriptReader:
     def __init__(self, store: Store) -> None:
         self._store = store
         with store.transaction() as db:
+            _migrate_by_path(db)
             db.execute(SCHEMA)
             db.execute(READ_SCHEMA)
         store.on_sessions_removed(self._forget_removed)
@@ -124,13 +127,13 @@ class TranscriptReader:
         transcript в своём ходе; True — записан впервые."""
         reply = key(text)
         with self._store.transaction():
-            state = self._state(session_id, transcript_path)
+            state = self._state(session_id)
             turn = prompt_id or current_turn(transcript_path, state)
             if (state.reply_turn, state.reply_key) == (turn, reply) or [turn, reply] in state.pending:
                 return False
             if turn and state.read_turn == turn and reply in json.loads(state.read_keys or "[]"):
                 return False
-            self._save(session_id, transcript_path, state._replace(
+            self._save(session_id, state._replace(
                 reply_turn=turn, reply_key=reply, pending=[*state.pending, [turn, reply]],
             ))
             return True
@@ -143,12 +146,12 @@ class TranscriptReader:
             db.execute("DELETE FROM transcript_lines WHERE session_id = ?", (session_id,))
 
     def _read(self, session_id: str, transcript_path: str) -> list[Message]:
-        """Непрочитанные сообщения без записанных ответов Stop и строк, прочитанных под другим путём; место сдвигается."""
+        """Непрочитанные сообщения без записанных ответов Stop и уже прочитанных строк; место сдвигается."""
         with self._store.transaction() as db:
             if not transcript_path:
                 _report("в JSON хука нет transcript_path, текст пропущен")
                 return []
-            state = self._state(session_id, transcript_path)
+            state = self._state(session_id)
             try:
                 lines, offset = read_lines(transcript_path, state.offset)
             except OSError as error:
@@ -169,29 +172,55 @@ class TranscriptReader:
                 if not resolved:
                     pending.append([turn, reply])
             last = messages[-1] if messages else None
-            self._save(session_id, transcript_path, state._replace(
+            self._save(session_id, state._replace(
                 offset=offset, turn=found.turn, pending=pending,
                 read_turn=last.turn if last else state.read_turn,
                 read_keys=json.dumps(last.tail_keys()) if last else state.read_keys,
             ))
             return messages
 
-    def _state(self, session_id: str, transcript_path: str) -> State:
+    def _state(self, session_id: str) -> State:
         with self._store.transaction() as db:
             row = db.execute(
                 "SELECT offset, turn, reply_turn, reply_key, pending, read_turn, read_keys FROM transcripts"
-                " WHERE session_id = ? AND path = ?",
-                (session_id, transcript_path),
+                " WHERE session_id = ?",
+                (session_id,),
             ).fetchone()
         return State(*row[:4], json.loads(row[4]), *row[5:]) if row else NEW
 
-    def _save(self, session_id: str, transcript_path: str, state: State) -> None:
+    def _save(self, session_id: str, state: State) -> None:
         with self._store.transaction() as db:
             db.execute(
-                "INSERT OR REPLACE INTO transcripts (session_id, path, offset, turn, reply_turn, reply_key, pending,"
-                " read_turn, read_keys) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (session_id, transcript_path, *state[:4], json.dumps(state.pending), *state[5:]),
+                "INSERT OR REPLACE INTO transcripts (session_id, offset, turn, reply_turn, reply_key, pending,"
+                " read_turn, read_keys) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (session_id, *state[:4], json.dumps(state.pending), *state[5:]),
             )
+
+
+def _migrate_by_path(db: sqlite3.Connection) -> None:
+    """База с состоянием по (сессия, путь): строки сессии сводятся в одну — место, ход и прочитанное берутся у строки с
+    самым дальним местом, ответы Stop, строки которых ещё не легли, — со всех её путей."""
+    if "path" not in {row[1] for row in db.execute("PRAGMA table_info(transcripts)")}:
+        return
+    rows = db.execute(
+        "SELECT session_id, offset, turn, reply_turn, reply_key, pending, read_turn, read_keys FROM transcripts"
+        " ORDER BY session_id, offset DESC"
+    ).fetchall()
+    merged: dict[str, list] = {}
+    for session_id, *state in rows:
+        pending = json.loads(state[4])
+        if session_id not in merged:
+            merged[session_id] = [*state[:4], pending, *state[5:]]
+            continue
+        kept = merged[session_id][4]
+        kept.extend(item for item in pending if item not in kept)
+    db.execute("DROP TABLE transcripts")
+    db.execute(SCHEMA)
+    db.executemany(
+        "INSERT INTO transcripts (session_id, offset, turn, reply_turn, reply_key, pending, read_turn, read_keys)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [(session_id, *state[:4], json.dumps(state[4]), *state[5:]) for session_id, state in merged.items()],
+    )
 
 
 def _report(text: str) -> None:

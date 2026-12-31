@@ -110,6 +110,24 @@ class NewTextTest(TranscriptTestCase):
         with contextlib.closing(sqlite3.connect(self.database)) as db:
             self.assertEqual([("kept",)], db.execute("SELECT session_id FROM transcripts").fetchall())
 
+    def test_state_by_path_merges_into_one_per_session(self):
+        """База с состоянием по (сессия, путь): место — у пути, дочитанного дальше, ответы Stop — со всех путей."""
+        with contextlib.closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("DROP TABLE transcripts")
+            db.execute("CREATE TABLE transcripts (session_id TEXT NOT NULL, path TEXT NOT NULL, offset INTEGER NOT NULL"
+                       " DEFAULT 0, turn TEXT NOT NULL DEFAULT '', reply_turn TEXT, reply_key TEXT, pending TEXT NOT NULL"
+                       " DEFAULT '[]', read_turn TEXT, read_keys TEXT, PRIMARY KEY (session_id, path))")
+            db.executemany("INSERT INTO transcripts (session_id, path, offset, turn, pending) VALUES (?, ?, ?, ?, ?)",
+                           [("s1", "main", 10, "p1", '[["p1", "a"]]'), ("s1", "worktree", 30, "p2", '[["p2", "b"]]'),
+                            ("s2", "main", 5, "p9", "[]")])
+
+        self.open_reader()
+
+        with contextlib.closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual([("s1", 30, "p2", '[["p2", "b"], ["p1", "a"]]'), ("s2", 5, "p9", "[]")],
+                             db.execute("SELECT session_id, offset, turn, pending FROM transcripts"
+                                        " ORDER BY session_id").fetchall())
+
     def test_place_survives_restart(self):
         """Перезапуск сервера с той же базой: прочитанное не повторяется, непрочитанное не теряется."""
         self.transcript.append("prompt", "intermediate")
@@ -249,6 +267,21 @@ class NoteReplyTest(TranscriptTestCase):
         self.transcript.append("other-reply")
 
         self.assertEqual("", self.new_text())
+
+    def test_reply_noted_before_second_entry_into_same_worktree_is_not_read_again(self):
+        """Сессия входит в тот же worktree второй раз: хуки снова несут его путь, а место прочитанного — одно на сессию,
+        не прежнее место этого пути; ответ Stop, записанный под основным путём, не читается вместе с новым текстом."""
+        worktree = self.root / "worktree.jsonl"
+        self.transcript.append("prompt", "intermediate")
+        self.new_text()
+        self.transcript.path.rename(worktree)
+        self.reader.new_text("s1", str(worktree))
+        worktree.rename(self.transcript.path)
+        self.note()
+        self.transcript.append("reply", "next-prompt", "other-reply")
+        self.transcript.path.rename(worktree)
+
+        self.assertEqual("Ответ на второй вопрос готов.", self.reader.new_text("s1", str(worktree)))
 
     def test_without_prompt_id_turn_is_the_transcript_one(self):
         """Stop без prompt_id: ход — последний запрос в transcript; те же слова в другом ходе — новый ответ."""
