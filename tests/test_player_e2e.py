@@ -18,6 +18,7 @@ import unittest
 import urllib.parse
 import uuid
 import wave
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from gi.repository import GLib
@@ -30,7 +31,8 @@ QUIET = 1.0
 RATE = 8000
 SECONDS = 0.25
 PROTOCOL = ("playing ", "error ")
-AT = "2026-12-19T10:00:00+00:00"
+# Время сообщений сервера — час назад от запуска: фиксированная дата устаревала по срокам кэша.
+AT = (datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)).isoformat()
 BROKEN = "Битый."  # на это предложение заглушка TTS отвечает WAV с испорченными данными
 # строка журнала плеера о задаче синтеза: «piece <сессия> i/n <id>» или «whole <сессия> n <id>»
 SYNTHESIS_LINE = re.compile(r"^(?:piece|whole) (?P<session>\S+) \S+ (?P<task>[0-9a-f]+)$")

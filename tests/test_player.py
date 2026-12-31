@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 import wave
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from dataclasses import replace
 from typing import Callable
@@ -44,8 +45,10 @@ GAP = "_gap_over"
 RESUME = "_resume_others"
 SERVER = "http://127.0.0.1:8737"
 OTHER = "http://10.0.0.2:8737"
-AT = "2026-12-19T10:00:00+00:00"
-AT_S = 1797674400.0  # AT в секундах
+# Время сообщений сервера — час назад от запуска: фиксированная дата через audio_cache_days (7) делала их просроченными.
+_AT = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
+AT = _AT.isoformat()
+AT_S = _AT.timestamp()  # AT в секундах
 
 
 def key(session: str, server: str = SERVER) -> SessionKey:
