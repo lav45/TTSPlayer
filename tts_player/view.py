@@ -1,6 +1,5 @@
 """Модель отображения: PlayerState и TextState -> то, что показывает окно. Без Gtk."""
 import os
-import time
 from dataclasses import dataclass
 
 from tts_player.model import Message
@@ -24,7 +23,6 @@ REMOVE_ACTION = "Удалить"
 class MessageRow:
     """Дорожка внутри открытой папки сессии."""
     title: str  # первые слова текста; без текста — проект
-    time: str  # "HH:MM:SS" прихода
     duration: str  # "M:SS"
     current: bool
     heard: bool
@@ -38,18 +36,6 @@ def format_seconds(seconds: float) -> str:
     if hours:
         return f"{hours}:{minutes:02d}:{secs:02d}"
     return f"{minutes}:{secs:02d}"
-
-
-def _start_time(message: Message) -> str:
-    """Время — прихода задачи хука: оно есть с появления строки и не прыгает ни с первым
-    предложением, ни с переозвучкой. Без него (сообщения тестов) — первое предложение."""
-    if message.received_at is not None:
-        stamp = message.received_at
-    elif message.sentences:
-        stamp = message.sentences[0].recv_ns / 1e9
-    else:
-        return "--:--:--"
-    return time.strftime("%H:%M:%S", time.localtime(stamp))
 
 
 def _project(message: Message) -> str:
@@ -85,7 +71,6 @@ def rows(state: PlayerState) -> list[MessageRow]:
     return [
         MessageRow(
             title=_subject(m),
-            time=_start_time(m),
             duration=format_seconds(length_s),
             current=m is state.current,
             heard=m.heard,

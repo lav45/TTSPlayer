@@ -1266,16 +1266,14 @@ class PlayerWindow(Gtk.Window):
         box.get_window().set_cursor(Gdk.Cursor.new_from_name(display, "pointer"))
 
     def _message_row(self, item: MessageRow) -> Gtk.Box:
-        """С отступом под заголовком папки: первые слова, справа время и длительность."""
+        """С отступом под заголовком папки: первые слова, справа длительность."""
         title = Gtk.Label(label=item.title, xalign=0.0, ellipsize=Pango.EllipsizeMode.END)
-        time_label = Gtk.Label(label=item.time, xalign=1.0)
         duration = Gtk.Label(label=item.duration, xalign=1.0)
         line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, margin=4,
                        margin_start=self.TRACK_INDENT)
         line.pack_start(title, True, True, 0)
         line.pack_end(duration, False, False, 0)
-        line.pack_end(time_label, False, False, 0)
-        for label in (title, time_label, duration):
+        for label in (title, duration):
             if item.current:
                 self._bold(label)
             if item.heard:

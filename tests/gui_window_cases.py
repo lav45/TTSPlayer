@@ -416,17 +416,15 @@ class PlayerWindowTest(unittest.TestCase):
         self.assertIsNotNone(title_open.get_attributes())  # открытая — жирным
         self.assertIsNone(title_closed.get_attributes())
 
-    def test_track_row_is_indented_title_then_time_and_duration_at_right(self) -> None:
+    def test_track_row_is_indented_title_then_duration_at_right_without_time(self) -> None:
         box = self.row_box(1)
         self.assertEqual(self.window.TRACK_INDENT, box.get_margin_start())
         self.assertEqual(4, self.row_box(0).get_margin_start())
-        title, time_label, duration = box.get_children()
+        title, duration = box.get_children()
         self.assertTrue(box.query_child_packing(title)[0])  # заголовок забирает ширину
-        for label in (time_label, duration):
-            self.assertEqual(Gtk.PackType.END, box.child_get_property(label, "pack-type"))
+        self.assertEqual(Gtk.PackType.END, box.child_get_property(duration, "pack-type"))
         self.assertEqual(["0:10"], [duration.get_text()])
-        self.assertRegex(time_label.get_text(), r"^\d\d:\d\d:\d\d$")
-        self.assertNotIn(":", title.get_text().split()[0][:3])  # время не в заголовке
+        self.assertNotIn(":", title.get_text().split()[0][:3])  # времени нет и в заголовке
 
     def test_closed_folder_click_opens_its_session(self) -> None:
         self.player.calls.clear()

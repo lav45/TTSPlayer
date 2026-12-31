@@ -1,5 +1,4 @@
 import tests  # noqa: F401 — окружение тестов (tests/__init__.py)
-import time
 import unittest
 from pathlib import Path
 
@@ -19,10 +18,6 @@ from tts_player.view import (CatalogRow, MessageRow, ServerListed, SessionRow, T
                              text_play_pause_label, text_position_label, tree_rows, with_server)
 
 CREATED_AT = 1_700_000_000.0
-
-
-def hms(seconds: float) -> str:
-    return time.strftime("%H:%M:%S", time.localtime(seconds))
 
 
 SERVER = "http://127.0.0.1:8737"
@@ -53,10 +48,10 @@ class RowsTest(unittest.TestCase):
         self.assertEqual([r.current for r in result], [False, True])
         self.assertEqual([r.heard for r in result], [True, False])
 
-    def test_time_is_own_column(self):
+    def test_row_is_title_and_duration_without_time(self):
         m = message(received_at=CREATED_AT, project="p", text="Готово")
-        row = rows(state(messages=[m]))[0]
-        self.assertEqual(("Готово", hms(CREATED_AT)), (row.title, row.time))
+        row = rows(state(messages=[m], lengths=[4.0]))[0]
+        self.assertEqual(MessageRow("Готово", "0:04", False, False, 0), row)
 
     def test_title_without_text_is_project(self):
         for text in (None, "", "  \n"):
@@ -91,21 +86,6 @@ class RowsTest(unittest.TestCase):
         m = message(received_at=CREATED_AT, project="p", text=text)
         self.assertEqual("один два три четыре пять шесть семь восемь…",
                          rows(state(messages=[m]))[0].title)
-
-    def test_time_without_hook_task_arrival_is_first_sentence(self):
-        m = message(sentences=[sentence(CREATED_AT), sentence(CREATED_AT + 500)], project="p")
-        self.assertEqual(hms(CREATED_AT), rows(state(messages=[m]))[0].time)
-
-    def test_time_is_hook_task_arrival_before_and_after_sentences(self):
-        """Сообщение есть в списке с прихода задачи хука; время не прыгает ни с первым
-        предложением, ни с переозвучкой."""
-        m = message(received_at=CREATED_AT, project="p")
-        self.assertEqual(hms(CREATED_AT), rows(state(messages=[m]))[0].time)
-        m.sentences.append(sentence(CREATED_AT + 700))
-        self.assertEqual(hms(CREATED_AT), rows(state(messages=[m]))[0].time)
-
-    def test_time_unknown(self):
-        self.assertEqual("--:--:--", rows(state(messages=[message()]))[0].time)
 
     def test_duration_has_no_pending_mark(self):
         growing, deferred = message("a"), message("b", deferred=True)
